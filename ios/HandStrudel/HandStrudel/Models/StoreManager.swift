@@ -1,6 +1,72 @@
 import Foundation
 import RevenueCat
 
+enum StoreConfiguration {
+    static let productionAPIKey = "appl_AtnBabtuGJDXfdcQzvFykpDHfwf"
+
+    static var shouldConfigurePurchases: Bool {
+        #if DEBUG
+        let isDebug = true
+        #else
+        let isDebug = false
+        #endif
+        #if targetEnvironment(simulator)
+        let isSimulator = true
+        #else
+        let isSimulator = false
+        #endif
+        return shouldConfigurePurchases(
+            isDebug: isDebug,
+            isSimulator: isSimulator,
+            isXCTest: NSClassFromString("XCTestCase") != nil,
+            isDeviceTestingProfile: isDeviceTestingProfile(
+                Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+                    .flatMap { try? Data(contentsOf: $0) }
+            ),
+            arguments: ProcessInfo.processInfo.arguments,
+            environment: ProcessInfo.processInfo.environment
+        )
+    }
+
+    static func shouldConfigurePurchases(
+        isDebug: Bool,
+        isSimulator: Bool,
+        isXCTest: Bool,
+        isDeviceTestingProfile: Bool = false,
+        arguments: [String],
+        environment: [String: String]
+    ) -> Bool {
+        guard !isDebug, !isSimulator, !isXCTest, !isDeviceTestingProfile else { return false }
+        guard !arguments.contains("--uitesting") else { return false }
+        let testEnvironmentKeys = [
+            "XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier",
+            "HANDSTRUDEL_DEMO_SCRIPT"
+        ]
+        guard !testEnvironmentKeys.contains(where: { environment[$0] != nil }) else { return false }
+        let disabledValues: Set<String> = ["1", "true", "yes"]
+        let disabledEnvironmentKeys = [
+            "HANDSTRUDEL_DISABLE_REVENUECAT", "HANDSTRUDEL_OFFLINE_SMOKE",
+            "XCODE_RUNNING_FOR_PREVIEWS", "CI"
+        ]
+        return !disabledEnvironmentKeys.contains {
+            disabledValues.contains(environment[$0, default: ""].lowercased())
+        }
+    }
+
+    static func isDeviceTestingProfile(_ profile: Data?) -> Bool {
+        guard let profile else { return false }
+        // CMS provisioning profiles wrap an XML plist. Device lists distinguish
+        // development/ad-hoc installs without disabling App Review's sandbox.
+        let text = String(decoding: profile, as: UTF8.self)
+        guard let start = text.range(of: "<plist"),
+              let end = text.range(of: "</plist>", range: start.lowerBound..<text.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: Data(text[start.lowerBound..<end.upperBound].utf8), options: [], format: nil
+              ) as? [String: Any] else { return true }
+        return plist["ProvisionedDevices"] != nil || plist["ProvisionsAllDevices"] as? Bool == true
+    }
+}
+
 @MainActor
 final class StoreManager: ObservableObject {
 
@@ -46,7 +112,13 @@ final class StoreManager: ObservableObject {
     // MARK: - Init
 
     convenience init() {
-        self.init(restoreCustomerInfo: { try await Purchases.shared.restorePurchases() })
+        self.init(restoreCustomerInfo: {
+            guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
+            return try await Purchases.shared.restorePurchases()
+        })
+
+        // Never initialize RevenueCat just to render a test paywall or store screen.
+        guard Purchases.isConfigured else { return }
 
         // Initial fetch
         Task { await refreshCustomerInfo() }
@@ -73,6 +145,10 @@ final class StoreManager: ObservableObject {
     func loadProducts() async {
         isLoading = true
         defer { isLoading = false }
+        guard Purchases.isConfigured else {
+            products = []
+            return
+        }
 
         // Fetch ALL products (subscriptions + one-time packs/kits/pro) directly
         // from StoreKit via RevenueCat. Just loading offerings.current would only
@@ -92,14 +168,17 @@ final class StoreManager: ObservableObject {
 
     enum StoreError: LocalizedError {
         case productNotFound(String)
+        case purchasesUnavailable
         var errorDescription: String? {
             switch self {
             case .productNotFound(let id): return "Product unavailable: \(id)"
+            case .purchasesUnavailable: return "Purchases are unavailable in this test build."
             }
         }
     }
 
     func purchase(_ product: StoreProduct) async throws {
+        guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
         let result = try await Purchases.shared.purchase(product: product)
         apply(result.customerInfo)
     }
@@ -107,6 +186,7 @@ final class StoreManager: ObservableObject {
     /// Convenience: purchase by product ID. Fetches the product on demand if it
     /// hasn't been loaded yet (instead of failing silently).
     func purchase(productId: String) async throws {
+        guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
         if let product = products.first(where: { $0.productIdentifier == productId }) {
             try await purchase(product)
             return
@@ -167,6 +247,7 @@ final class StoreManager: ObservableObject {
     // MARK: - Refresh
 
     private func refreshCustomerInfo() async {
+        guard Purchases.isConfigured else { return }
         do {
             let info = try await Purchases.shared.customerInfo()
             apply(info)

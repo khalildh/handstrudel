@@ -259,11 +259,32 @@ struct StoreView: View {
                 .stroke(storeManager.hasProAccess ? Color.green.opacity(0.3) : Color.white.opacity(0.06), lineWidth: 1)
         )
         .sheet(isPresented: $showPaywall) {
-            PaywallView(displayCloseButton: true)
+            if Purchases.isConfigured {
+                PaywallView(displayCloseButton: true)
+            } else {
+                purchasesUnavailable
+            }
         }
         .sheet(isPresented: $showCustomerCenter) {
-            CustomerCenterView()
+            if Purchases.isConfigured {
+                CustomerCenterView()
+            } else {
+                purchasesUnavailable
+            }
         }
+    }
+
+    private var purchasesUnavailable: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "testtube.2")
+                .font(.largeTitle)
+            Text("Purchases unavailable")
+                .font(.title2.bold())
+            Text("This test build does not connect to the live store.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .padding(32)
     }
 
     private func featureItem(_ text: String) -> some View {

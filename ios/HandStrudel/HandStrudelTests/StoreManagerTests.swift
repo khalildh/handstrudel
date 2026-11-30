@@ -5,6 +5,100 @@ import XCTest
 @MainActor
 final class StoreManagerTests: XCTestCase {
 
+    // MARK: - Production analytics isolation
+
+    func testStoreConfiguration_allowsNormalDeviceRelease() {
+        XCTAssertTrue(shouldConfigurePurchases())
+    }
+
+    func testStoreConfiguration_blocksDebugSimulatorAndXCTest() {
+        XCTAssertFalse(shouldConfigurePurchases(isDebug: true))
+        XCTAssertFalse(shouldConfigurePurchases(isSimulator: true))
+        XCTAssertFalse(shouldConfigurePurchases(isXCTest: true))
+        XCTAssertFalse(shouldConfigurePurchases(isDeviceTestingProfile: true))
+    }
+
+    func testStoreConfiguration_distinguishesDeviceTestingFromAppStoreSigning() throws {
+        func profile(_ values: [String: Any]) throws -> Data {
+            let plist = try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
+            return Data([0xff, 0x01]) + plist + Data([0xff])
+        }
+        XCTAssertFalse(StoreConfiguration.isDeviceTestingProfile(nil))
+        XCTAssertFalse(StoreConfiguration.isDeviceTestingProfile(try profile(["Entitlements": ["beta-reports-active": true]])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(try profile(["ProvisionedDevices": ["test-phone"]])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(try profile(["ProvisionsAllDevices": true])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(Data("invalid profile".utf8)))
+    }
+
+    func testStoreConfiguration_blocksUIAutomationInRelease() {
+        XCTAssertFalse(shouldConfigurePurchases(arguments: ["HandStrudel", "--uitesting"]))
+    }
+
+    func testStoreConfiguration_blocksTestHostsAndDemoScripts() {
+        for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier", "HANDSTRUDEL_DEMO_SCRIPT"] {
+            XCTAssertFalse(shouldConfigurePurchases(environment: [key: "fixture"]), key)
+        }
+    }
+
+    func testStoreConfiguration_blocksOfflineCIAndPreviews() {
+        for key in ["HANDSTRUDEL_DISABLE_REVENUECAT", "HANDSTRUDEL_OFFLINE_SMOKE", "CI", "XCODE_RUNNING_FOR_PREVIEWS"] {
+            for value in ["1", "true", "TRUE", "yes"] {
+                XCTAssertFalse(shouldConfigurePurchases(environment: [key: value]), "\(key)=\(value)")
+            }
+            XCTAssertTrue(shouldConfigurePurchases(environment: [key: "0"]), key)
+        }
+    }
+
+    func testStoreConfiguration_cannotEnableProductionFromTests() {
+        XCTAssertFalse(shouldConfigurePurchases(isDebug: true, environment: ["HANDSTRUDEL_DISABLE_REVENUECAT": "0"]))
+        XCTAssertFalse(shouldConfigurePurchases(isSimulator: true, environment: ["HANDSTRUDEL_DISABLE_REVENUECAT": "0"]))
+        XCTAssertFalse(StoreConfiguration.shouldConfigurePurchases)
+        XCTAssertFalse(Purchases.isConfigured, "The XCTest host must not configure the live RevenueCat project.")
+    }
+
+    func testUnconfiguredStore_loadsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        await store.loadProducts()
+        XCTAssertTrue(store.products.isEmpty)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(Purchases.isConfigured)
+    }
+
+    func testUnconfiguredStore_purchaseFailsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        do {
+            try await store.purchase(productId: StoreManager.pro)
+            XCTFail("An offline test build must not initiate a purchase.")
+        } catch StoreManager.StoreError.purchasesUnavailable {
+            XCTAssertFalse(Purchases.isConfigured)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testUnconfiguredStore_restoreFailsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        let outcome = await store.restorePurchases()
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertFalse(store.isRestoring)
+        XCTAssertFalse(Purchases.isConfigured)
+    }
+
+    private func shouldConfigurePurchases(
+        isDebug: Bool = false,
+        isSimulator: Bool = false,
+        isXCTest: Bool = false,
+        isDeviceTestingProfile: Bool = false,
+        arguments: [String] = ["HandStrudel"],
+        environment: [String: String] = [:]
+    ) -> Bool {
+        StoreConfiguration.shouldConfigurePurchases(
+            isDebug: isDebug, isSimulator: isSimulator, isXCTest: isXCTest,
+            isDeviceTestingProfile: isDeviceTestingProfile,
+            arguments: arguments, environment: environment
+        )
+    }
+
     // MARK: - Product ID constants
 
     func testAllProductIds_containsAllPacks() {
