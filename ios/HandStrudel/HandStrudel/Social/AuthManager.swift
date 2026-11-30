@@ -58,7 +58,9 @@ final class AuthManager: NSObject, ObservableObject {
         if changed {
             async let profileRefresh: Void = refreshProfile()
             // RevenueCat purchases follow the account across devices.
-            _ = try? await Purchases.shared.logIn(session.user.id.uuidString)
+            if Purchases.isConfigured {
+                _ = try? await Purchases.shared.logIn(session.user.id.uuidString)
+            }
             await profileRefresh
         }
     }
@@ -197,7 +199,9 @@ final class AuthManager: NSObject, ObservableObject {
 
     func signOut() async {
         try? await supabase.auth.signOut()
-        _ = try? await Purchases.shared.logOut()
+        if Purchases.isConfigured {
+            _ = try? await Purchases.shared.logOut()
+        }
     }
 
     enum AccountDeletionResult: Equatable {

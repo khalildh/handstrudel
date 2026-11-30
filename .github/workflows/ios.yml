@@ -11,7 +11,7 @@ on:
       - "ios/**"
       - ".github/workflows/ios.yml"
 
-# Keep the simulator gate independent of Supabase, a camera, or an Apple ID.
+# Keep the simulator gate independent of Supabase, RevenueCat, a camera, or an Apple ID.
 jobs:
   test:
     name: Build & Test
@@ -24,6 +24,7 @@ jobs:
       SCHEME: HandStrudel
       PROJECT: HandStrudel.xcodeproj
       TEST_RUNNER_HANDSTRUDEL_OFFLINE_SMOKE: "1"
+      TEST_RUNNER_HANDSTRUDEL_DISABLE_REVENUECAT: "1"
       TEST_RUNNER_SUPABASE_URL: "http://127.0.0.1:1"
       TEST_RUNNER_SUPABASE_ANON_KEY: "offline-ci"
       TEST_RUNNER_MEDIA_BASE_URL: "http://127.0.0.1:1"
@@ -56,6 +57,7 @@ jobs:
             -only-testing:HandStrudelUITests/HandStrudelUITests/testMusicSettingsDashboardShowsOnlyTheSelectedControls \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testFeedSearchOpensWithoutAccount \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testMusic_privateDraftsOpensWithoutAccount \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStoreOfflineBuildDoesNotOpenRevenueCatPaywall \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 90 \
