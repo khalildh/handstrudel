@@ -8,7 +8,7 @@ plugins {
 
 android {
     namespace = "com.handstrudel.core"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         minSdk = 26
@@ -28,7 +28,10 @@ android {
 dependencies {
     // UniFFI-generated Kotlin uses JNA. JNA needs the @aar variant on Android
     // (the plain jar has no JNI libs for Android targets).
-    implementation("net.java.dev.jna:jna:5.14.0@aar")
+    // 5.17.0: the first release whose libjnidispatch.so loads on 16 KB-page devices. 5.14/5.15
+    // x86_64 have 4 KB LOAD alignment; 5.16 has 16 KB LOAD alignment but its RELRO ends 8 KB
+    // into a segment, and Android 16's linker refuses it ("program alignment (8192)").
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
 }
 
 // ---------------------------------------------------------------------------

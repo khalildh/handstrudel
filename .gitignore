@@ -44,3 +44,7 @@ android/core/src/main/kotlin/uniffi/
 # Rust core
 core/target/
 core/Cargo.lock
+
+# Android signing keys (the Play upload key stays with the owner)
+*.jks
+*.keystore
