@@ -199,6 +199,11 @@ class HandTrackingManager(context: Context) {
     } catch (e: Exception) {
         Log.w(TAG, "Failed to init on $delegate, trying fallback", e)
         null
+    } catch (e: UnsatisfiedLinkError) {
+        // MediaPipe 0.10.26.1 ships arm64-v8a and armeabi-v7a only; on an x86/x86_64 device
+        // the native library is missing. Degrade to touch play instead of crashing at launch.
+        Log.w(TAG, "MediaPipe native library unavailable on this ABI", e)
+        null
     }
 
     /**

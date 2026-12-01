@@ -29,16 +29,16 @@ fun buildConfigString(value: String): String =
 
 android {
     namespace = "com.handstrudel"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.handstrudel.app"
         // 29: AudioPlaybackCaptureConfiguration (app-audio recording/loops) and
         // scoped MediaStore writes without storage permission.
         minSdk = 29
-        targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.0.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "SUPABASE_URL",
@@ -73,8 +73,25 @@ android {
         }
     }
 
+    // Play upload key (docs/android-play-release.md). Nothing is committed: the owner sets
+    // these in ~/.gradle/gradle.properties or the environment. Without them the release
+    // APK/AAB is built unsigned, to be signed with apksigner/jarsigner.
+    val uploadStoreFile = configValue("handstrudel.uploadStoreFile", "", env = "HANDSTRUDEL_UPLOAD_STORE_FILE")
+    val uploadSigning = uploadStoreFile.isNotEmpty() && file(uploadStoreFile).isFile
+    if (uploadSigning) {
+        signingConfigs {
+            create("upload") {
+                storeFile = file(uploadStoreFile)
+                storePassword = configValue("handstrudel.uploadStorePassword", "", env = "HANDSTRUDEL_UPLOAD_STORE_PASSWORD")
+                keyAlias = configValue("handstrudel.uploadKeyAlias", "upload", env = "HANDSTRUDEL_UPLOAD_KEY_ALIAS")
+                keyPassword = configValue("handstrudel.uploadKeyPassword", "", env = "HANDSTRUDEL_UPLOAD_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            if (uploadSigning) signingConfig = signingConfigs.getByName("upload")
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -158,7 +175,10 @@ dependencies {
     implementation("androidx.camera:camera-view:$cameraVersion")
 
     // MediaPipe hand landmarks
-    implementation("com.google.mediapipe:tasks-vision:0.10.18")
+    // 0.10.26.1: the oldest release whose native library is linked for 16 KB pages
+    // (LOAD alignment 0x4000; 0.10.18-0.10.21 are 0x1000). 0.10.26 has the same
+    // alignment but ships arm64-v8a only; .1 restores armeabi-v7a.
+    implementation("com.google.mediapipe:tasks-vision:0.10.26.1")
 
     // Core
     implementation("androidx.core:core-ktx:1.15.0")

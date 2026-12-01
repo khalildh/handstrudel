@@ -21,3 +21,8 @@ add_library(handstrudel_tsf SHARED
 
 find_library(log-lib log)
 target_link_libraries(handstrudel_tsf android ${log-lib})
+
+# Google Play requires 16 KB page support (Android 15+ devices with 16 KB pages
+# refuse to load a library whose LOAD segments are 4 KB-aligned). NDK r27, which
+# AGP uses here, still links with 4 KB alignment by default; r28+ defaults to 16 KB.
+target_link_options(handstrudel_tsf PRIVATE "-Wl,-z,max-page-size=16384")

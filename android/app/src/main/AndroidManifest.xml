@@ -34,6 +34,14 @@
             android:screenOrientation="portrait"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|keyboard|keyboardHidden|navigation|uiMode"
             android:windowSoftInputMode="adjustResize">
+            <!-- Android 16 (targetSdk 36) ignores screenOrientation on large screens (sw >= 600dp:
+                 tablets, foldables' inner display), so the stage would open in landscape, where
+                 the wheel overflows the controls and the camera preview is not laid out. Keep the
+                 portrait (letterboxed) layout there, as before. This opt-out is removed at
+                 targetSdk 37: the stage needs a landscape/large-screen layout before then. -->
+            <property
+                android:name="android.window.PROPERTY_COMPAT_ALLOW_RESTRICTED_RESIZABILITY"
+                android:value="true" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
