@@ -5,7 +5,12 @@ Written 2026-12-03 from a local, unpushed merge of `origin/claude/android-parity
 
 Paths: `iOS/` means `ios/HandStrudel/HandStrudel/`. `AND/` means
 `android/app/src/main/java/com/handstrudel/`. `AT/` means `android/app/src/test/java/com/handstrudel/`.
-Line numbers are for the merged tree.
+Line numbers are for the merged tree; in `AND/` files they are from before the seams commits and can be off by a
+few lines.
+
+Revised by the Seams agent when it landed the shared stubs on `android/1.0.2`: section 3 now describes the code
+as built (what changed from the first draft is listed in 3.5), and the briefs in section 2 name the files that
+replaced the marked blocks. Where sections 2 and 3 disagree, section 3 wins.
 
 ## 0. Rules for every implementer
 
@@ -777,8 +782,9 @@ Scripts and content only (`scripts/seed-official/`, `promo/`). Nothing to port. 
 ## 2. Workstream briefs
 
 Each brief lists what to create or change, the tests to write, and what only a device can prove. "Seam" names
-refer to section 3.2. The Seams agent lands the stubs in 3.3 on `android/1.0.2` before the five branches start;
-if a stub is missing on your branch, create exactly the signature in 3.2 and report it.
+refer to section 3.2. The stubs listed in 3.3 are on `android/1.0.2`; branch from there. Shared files are frozen
+(3.1): you fill the file that carries your name, not the file that calls it. If a seam is missing, leave
+`// TODO(<owner>): …` at your call site and report it.
 
 ### 2.1 store — #109, the paywall half of #105, release config
 
@@ -794,11 +800,14 @@ if a stub is missing on your branch, create exactly the signature in 3.2 and rep
   before fetching (growth relies on it after an invite reward). `purchase` calls `Funnel.purchaseStarted(productId)`
   before the purchase and `Funnel.purchaseCompleted(productId)` when it finished and was not cancelled.
 - `AND/store/StoreGate.kt`: implement the new members the Seams agent declared (S4). Keep `UnconfiguredStoreGate`
-  safe: nothing unlocked beyond free, no crash, store screen shows `Purchases unavailable`.
+  safe: nothing unlocked beyond free, no crash, store screen shows `Purchases unavailable`. Any further member
+  you add to `StoreGate` needs a default body (stage's `AND/engine/debug/EngineDebugReceiver.kt` implements it).
 - `AND/store/PackInfo.kt`: delete the pack copy that the new screen no longer uses.
-- `AND/store/LockedSoundOffer.kt`, `AND/store/StreakThemeLoan.kt`: own them after the Seams agent creates them.
+- `AND/store/LockedSoundOffer.kt`, `AND/store/StreakThemeLoan.kt`: they exist, complete, and are yours from here.
+  `LockedSoundOffer` stays a plain class (S4).
 - `AND/ui/store/StoreScreen.kt`: rewrite as the two-card screen in 1.5 with parameters
-  `highlight: StoreOffer?, headline: String, detail: String, unlocks: String?`; auto-dismiss when `unlocks` becomes
+  `highlight: StoreOffer?, headline: String, detail: String, unlocks: String?` (all with defaults: stage's control
+  sheet calls `StoreScreen(onDismiss = …)` and must keep compiling); auto-dismiss when `unlocks` becomes
   unlocked; `Funnel.storeViewed()` once per appearance. Free-trial text comes from the RevenueCat subscription
   option's free phase; yearly per-month and `Save N%` from the two plans' prices.
 - `AND/ui/store/PaywallSheet.kt`: keep the signature `PaywallSheet(packId, onDismiss, store)` (studio code calls it)
@@ -808,15 +817,16 @@ if a stub is missing on your branch, create exactly the signature in 3.2 and rep
   `Restoring Purchases…`.
 - `AND/ui/store/ProBadge.kt`: add a `PLUS` variant; the lock capsules on filters and hand themes read `PLUS`
   (the capsule composables live in `AND/ui/studio/sheet/SheetComponents.kt:153-165` and
-  `AND/ui/studio/common/StudioComponents.kt:176-190`, owned by stage: give stage a
-  `fun lockBadgeText(packId: String?): String` in `AND/store/Entitlements.kt` returning `PLUS` or `PRO`, and stage
-  calls it).
-- `AND/ui/nav/DefaultAppNavigator.kt`, **only inside the `// --- store (locked sounds) ---` block**: `offerUnlock`,
-  `lockedSound`, `onLockedSoundDismissed`, `hasPendingUnlock` exactly as 1.2. Record
+  `AND/ui/studio/common/StudioComponents.kt:176-190`, owned by stage: `fun lockBadgeText(packId: String?): String`
+  exists in `AND/store/Entitlements.kt` as a stub returning `PRO`; make it return `PLUS` or `PRO`. Stage calls it).
+- `AND/ui/nav/LockedSoundFlow.kt` (yours; `DefaultAppNavigator.kt` is frozen and delegates to it, S3): implement
+  `offer(setup)`, the `offer` state, `hasPendingUnlock` and `onDismissed()` exactly as 1.2, keeping the four
+  signatures. On close while the sound is still locked call `navigator.dropPendingAction()`; after an unlock call
+  `navigator.trySharedSound(setup)`. Record
   `AppAnalyticsEvent.LOCKED_SOUND_TAPPED` / `LOCKED_SOUND_UNLOCKED` through `services.analytics.record(...)`
   (this is the "locked-sound logging helper": put the two calls in `AND/store/LockedSoundLog.kt` so tests can fake it).
-- `android/app/build.gradle.kts`, **only** the store dependency block, `versionCode`/`versionName`, and a new
-  `// --- store (release config) ---` block:
+- `android/app/build.gradle.kts` (you are its only editor, 3.4): `versionCode`/`versionName`, and the
+  `// --- store (release config) ---` block, which exists, empty, after the `android {}` block:
   - `versionName = "1.0.2"`, `versionCode = 3`.
   - A release guard: when the task graph contains an `:app` task whose name starts with `assemble`, `bundle`,
     `package` or `install` and contains `Release`, and any of these is missing — the upload keystore
@@ -839,10 +849,15 @@ if a stub is missing on your branch, create exactly the signature in 3.2 and rep
   unlocks one premium theme until expiry and not after.
 - `LockedSoundTest`: `isLocked` for free, pro-scale, pro-instrument, invalid setup (invalid is never "locked").
   `LockedSoundOffer` title/detail strings for a SoundFont, a synth and an unknown instrument.
+  `AT/store/StoreSeamTest.kt` already has these cases against the interface defaults; extend it for `StoreManager`.
 - `PurchaseDetailTest`: product id → funnel detail mapping; cancelled purchase records started but not completed.
-- Navigator: locked setup → offer after 350 ms (use a test dispatcher), not shown if a session started meanwhile;
-  dismiss while still locked clears the pending action; dismiss after unlock records the event and starts the sound;
-  fallback start (`useCurrentSoundAsFallback = true`) never offers.
+- Navigator, in `AT/ui/nav/LockedSoundFlowTest.kt` with `AT/ui/nav/NavigatorTestSupport.kt` (`testNavigator`,
+  `FakeSessionEngine`, `PRO_SETUP`, a `StoreGate` fake you can flip to unlocked; virtual time with `advanceTimeBy`).
+  Replace the test that pins the stub. Locked setup → offer after 350 ms, not shown if a session started meanwhile;
+  dismiss while still locked clears the pending action (an action given to `trySharedSound(setup) { … }` never
+  runs); dismiss after unlock records the event, starts the sound and runs the waiting action once; an ordinary
+  Start while an offer is outstanding does not run the waiting action;
+  fallback start (`useCurrentSoundAsFallback = true`) never offers (this test exists).
 - Store screen logic as pure functions: card order, Pro card state, `Save N%` (floor, hidden under 5), per-month
   price, trial wording singular/plural, missing price `—`.
 - Gradle guard: document in the report the four commands you ran and their results:
@@ -901,11 +916,15 @@ after the feed sheet closes, cross-platform entitlement (an iOS subscriber signi
     `AND/ui/capture/PostComposerSheet.kt` (the two caption texts in 1.1).
   - Lesson start: `AND/engine/notes/LearnFromPost.kt` — fetch the track with the app's `SupabaseRest`
     (`videos?select=note_track&id=eq.<id>&limit=1`), validate, build the song, switch to Learn, load it; the two error
-    strings of 1.1. Wire it in `DefaultAppNavigator`'s `// --- stage (learn) ---` block:
-    `learnToPlay(request) = trySharedSound(request.setup) { learnFromPost.begin(request) }`; cancel the load when the
-    session ends.
+    strings of 1.1. Call it from `AND/ui/nav/LearnFlow.kt` (yours; `DefaultAppNavigator.kt` is frozen and already does
+    `learnToPlay(request) = trySharedSound(request.setup) { learn.begin(request) }`): `begin` starts the load in the
+    flow's scope, `onSessionEnded` cancels it, errors go through
+    `navigator.showError(DefaultAppNavigator.ALERT_TITLE, …)`.
 - Stage also owns the files in `AND/capture/`, `AND/ui/capture/` and `AND/ui/studio/`. The slot calls the Seams agent
-  placed there (reply toggle, reply pill, daily hint, daily card) stay where they are; do not move or remove them.
+  placed there (reply toggle, reply pill, daily hint, daily card, the draft's challenge button) stay where they
+  are; do not move or remove them. The reply plumbing of S5 is already in these files (`replyTo` in the draft,
+  `reply_to_id` in the fields, `onPosted(videoId, wasReply)`, `PostEvents`, the push milestone call): add
+  `noteTrack` next to it with defaults and keep `AT/capture/ReplyPostPlumbingTest.kt` green.
 - Hand theme tiles (`AND/ui/studio/sheet/CaptureTab.kt`): lock from `store.isThemeUnlocked(...)`, tag
   `hand-theme-<id>`, state description `Locked` / `Unlocked`, badge text from `lockBadgeText(packId)`.
 
@@ -927,6 +946,9 @@ after the feed sheet closes, cross-platform entitlement (an iOS subscriber signi
 - `DraftStoreTest` / `VideoUploaderStateTest`: `capturedNotes` survive save and reload; `note_track` is in the
   submit fields only when the preset is shared; `sharedNotes` rules.
 - Rust: wedge index and lane for 12 targets in Split, Radial and Grid.
+- `AT/ui/nav/LearnFlowTest.kt` (exists, with `AT/ui/nav/NavigatorTestSupport.kt`): extend it with the lesson load
+  — a loaded track switches to Learn and loads the song; both error texts; a session that ends cancels the load;
+  a lesson never starts when the sound did not open.
 
 **Needs a device**: the sound of 7ths on every wheel (hand and touch); 12 melody wedges being hittable; octave band
 touches in Scale mode and that only the touched band lights; TalkBack actions; a recorded take producing a note
@@ -960,7 +982,10 @@ Discovery is the primary owner of `AND/ui/social/feed/` and `AND/social/data/Fee
   (`pro-sound-badge`); button `Unlock & play` / `Play this sound` with `Funnel.playThisSoundTapped()`;
   `Learn to play` (`learn-clip-notes`) when `LearnToPlayRequest.from(video) != null`; `Play along`; place the growth
   slots `ChallengeCard` (when `challenged`), `ReplyCredit`, `ReplyWithTakeButton` (hidden when challenged),
-  `ReplyStrip` (when `replyCount > 0`); share goes through `GrowthSlots.ShareMenu` (S2).
+  `ReplyStrip` (when `replyCount > 0`); share goes through `GrowthSlots.ShareMenu` (S2). The sheet already takes
+  `onStart: ((PerformanceStart) -> Unit)?`, `allowsPlayAlong` and `challenged` (S3): a new action calls
+  `onStart(PerformanceStart.Learn(request))` and so on, and is hidden when `onStart` is null. Keep the parameter
+  list source-compatible: growth's `AccountTab.kt` calls it.
 - `AND/ui/social/feed/PerformanceLibraryScreen.kt`: source-sound actions (`challenge-play-sound`, `This sound uses Pro.`,
   `challenge-learn-notes`).
 - `AND/ui/social/feed/PublicCreatorScreen.kt`: place `GrowthSlots.PublicIntroBadge(userId)`. The streak strip is
@@ -992,9 +1017,9 @@ Discovery is the primary owner of `AND/ui/social/feed/` and `AND/social/data/Fee
   every listed SoundFont, waveform, scale and progression exists in the Android catalog **and is free**; and that
   the five theme-loan ids exist in `HandThemes`.
 - `StreakThemeLoanTest`: active until expiry on the monotonic clock; device clock changes do not extend it.
-- Model: `Video` decodes `has_note_track`, a `videos` row with `note_track`, and the reply columns
-  (extend `AT/social/SocialModelSeamTest.kt`).
-- `LearnToPlayRequest.from`: needs notes and a setup; both titles.
+- Model: `Video` decodes `has_note_track`, a `videos` row with `note_track`, and the reply columns;
+  `LearnToPlayRequest.from` needs notes and a setup, both titles. Both are already covered by
+  `AT/social/VideoSeamFieldsTest.kt` (yours from here); extend it when you add fields.
 
 **Needs a device**: sound page layout (3 vs 2 columns at large font), paging and sort switching, opening a take
 with the grid as playlist, the daily card on Music home in all states, the countdown reaching zero, the theme loan
@@ -1023,10 +1048,10 @@ Growth is the primary owner of `AND/ui/social/account/`, `AND/ui/social/auth/` a
 
 **Change**
 
-- `AND/ui/nav/DefaultAppNavigator.kt`, only the `// --- growth (reply) ---` block: `replyWithTake(request)` =
-  `Funnel.replyStarted()` then `trySharedSound(request.setup) { _replyTarget.value = request.target }`; clear the
-  target when the session stops; `cancelReply()`.
-- Invite links: from your `AppServices.create` block, set `LinkHooks.inviteCapture` (S7) to a function that calls
+- `AND/ui/nav/ReplyFlow.kt` (yours; `DefaultAppNavigator.kt` is frozen and delegates to it): already complete.
+  `start(request)` = `Funnel.replyStarted()` then `trySharedSound(request.setup) { target = request.target }`; the
+  target is cleared when the session stops and by `cancel()`. Change it only where the Swift disagrees.
+- Invite links: from `GrowthLaunch.start` (`AND/app/launch/GrowthLaunch.kt`), set `LinkHooks.inviteCapture` (S7) to a function that calls
   `InviteManager.capture(url)` and returns true for an invite-only link. `Funnel.challengeLinkOpened()` is already
   called by the navigator. You own `AND/app/DeepLinkRouter.kt` and `AND/social/model/PerformanceLink.kt` after the
   Seams agent; keep their tests complete.
@@ -1038,10 +1063,11 @@ Growth is the primary owner of `AND/ui/social/account/`, `AND/ui/social/auth/` a
 - Upload ban message: confirm `AND/capture/upload/VideoUploader.kt` shows the server's `error` text for a 403 from
   `sign-upload` / `publish-upload` (it has `FunctionHttpException.detail`); if it falls back to the generic text,
   report it to stage with the exact line.
-- Draft editor's published row (`AND/ui/capture/DraftEditor.kt`, stage's file): the Seams agent places
+- Draft editor's published row (`AND/ui/capture/DraftEditor.kt`, stage's file): the Seams agent placed
   `GrowthSlots.DraftChallengeButton(videoId)` next to `View post`; you implement it (`draft-challenge-friend`).
-- Funnel calls: `inviteLinkShared`, `inviteCodeRedeemed`, `replyStarted`, `replyPosted` (collect
-  `PostEvents.published` where `wasReply`), `challengeLinkShared`, `challengeLinkOpened`.
+- Funnel calls: `inviteLinkShared`, `inviteCodeRedeemed`, `replyPosted` (collect
+  `PostEvents.published` where `wasReply`), `challengeLinkShared`. `replyStarted` and `challengeLinkOpened` are
+  already called (S1).
 - After a reward row arrives: `services.store.refresh()` before showing the sheet.
 
 **Tests** (`AT/social/`, `AT/app/`)
@@ -1055,12 +1081,16 @@ Growth is the primary owner of `AND/ui/social/account/`, `AND/ui/social/auth/` a
   account change clears state, the refresh sequence calls the function then the RPC then `store.refresh()`.
 - `PerformanceLinkTest` (extend `AT/app/DeepLinkRouterTest.kt`): `…/watch?v=<id>&reply=1` → Challenge,
   `handstrudel://reply/<id>` → Challenge, `reply=0` → Watch, duplicate `v` still rejected, a watch link with
-  `&invite=CODE` still parses as Watch.
+  `&invite=CODE` still parses as Watch. These cases are already there (`challengeLinks`, `challenge`); add only
+  what is missing.
 - `ReplyTakeTest`: `ReplyTakeRequest.from` rules; `ChallengeLink` url (lowercase uuid, `reply=1`) and both messages;
   strip title singular/plural and the `max` rule; draft JSON keeps `replyTo`; submit fields carry `reply_to_id` only
-  when the toggle is on.
+  when the toggle is on. Already covered, do not duplicate: `ReplyTakeRequest.from`
+  (`AT/social/VideoSeamFieldsTest.kt`, discovery's) and the draft JSON and submit fields
+  (`AT/capture/ReplyPostPlumbingTest.kt`, stage's).
 - Navigator: reply target set only once the session runs; cleared on stop; dropped when the session cannot start;
-  kept through the unlock screen.
+  kept through the unlock screen. The first three are in `AT/ui/nav/ReplyFlowTest.kt` (yours). The last needs
+  store's `LockedSoundFlow` and is covered by store's test of a waiting action surviving the unlock (2.1).
 - `ModerationModelsTest`: decoding of queue rows (all four states), report summary strings, log summaries for all
   five actions and for user/post/comment targets, error mapping for the five codes, note trimming → null.
 - `ModerationServiceTest`: RPC names and parameter names for every call; `moderation-media` body, ≤ 50 ids, dedup.
@@ -1137,10 +1167,11 @@ against `origin/main` and `origin/release/1.0.2` just before you finish; suggest
 
 **Android: Firebase and push** (`AND/push/`)
 
-- Gradle (platform block): `implementation("com.google.firebase:firebase-messaging:24.1.0")`. **No**
-  `google-services` plugin and no `google-services.json` (the build must work without either). If 24.1.0 does not
-  resolve or clashes with Kotlin 2.0.21 / AGP 8.7.0, pick the nearest release that does and say which.
-- BuildConfig fields from Gradle properties (env fallbacks in brackets), all default empty:
+- Gradle: already done by the seams commits (3.4). `implementation("com.google.firebase:firebase-messaging:24.1.0")`
+  is in the platform block; **no** `google-services` plugin and no `google-services.json` (the build works without
+  either). 24.1.0 resolves and builds with Kotlin 2.0.21 / AGP 8.7.0. `build.gradle.kts` is store's file: do not
+  edit it.
+- BuildConfig fields from Gradle properties (env fallbacks in brackets), all default empty; already declared:
   `FIREBASE_PROJECT_ID` (`handstrudel.firebaseProjectId`, `FIREBASE_ANDROID_PROJECT_ID`),
   `FIREBASE_APP_ID` (`handstrudel.firebaseAppId`, `FIREBASE_ANDROID_APP_ID`),
   `FIREBASE_API_KEY` (`handstrudel.firebaseApiKey`, `FIREBASE_ANDROID_API_KEY`),
@@ -1148,8 +1179,10 @@ against `origin/main` and `origin/release/1.0.2` just before you finish; suggest
 - `PushConfig.isConfigured` = all four non-blank. When false: never touch Firebase classes that need an app, never
   ask for the notification permission on behalf of push, `PushRegistrar` stays the no-op. No log spam, no crash.
 - `FirebaseBootstrap.initIfConfigured(context)`: `FirebaseApp.initializeApp(context, FirebaseOptions.Builder()
-  .setProjectId(..).setApplicationId(..).setApiKey(..).setGcmSenderId(..).build())` once per process.
-- Manifest (platform block; see 3.4): the messaging service, auto-init off, `FirebaseInitProvider` removed.
+  .setProjectId(..).setApplicationId(..).setApiKey(..).setGcmSenderId(..).build())` once per process, called from
+  `PlatformLaunch.onApplicationCreate` (`AND/app/launch/PlatformLaunch.kt`; `HandStrudelApplication` is frozen).
+- Manifest: already done (3.4): the messaging service, auto-init off, `FirebaseInitProvider` removed.
+  `AND/push/HandStrudelMessagingService.kt` exists as an empty service; fill it.
 - `FcmPushRegistrar : PushRegistrar` (seam S6):
   - `accountChanged(userId)`: remember the account; when signed in and notifications are enabled for the app, fetch
     the FCM token and call `register_device_token` with `{p_token, p_environment: "production", p_platform: "android"}`.
@@ -1157,14 +1190,19 @@ against `origin/main` and `origin/release/1.0.2` just before you finish; suggest
   - `askAfterMilestone()`: signed in, flag `pushPermissionAsked` not set → set it, wait 800 ms, and on API 33+ ask
     `POST_NOTIFICATIONS` through `AppNavigator.requestPermission`; on grant (or API < 33) register the token.
   - `HandStrudelMessagingService.onNewToken` → register again when signed in.
+  - Install it as `Push.registrar` in `PlatformLaunch.start` when `PushConfig.isConfigured`, then call
+    `accountChanged(services.auth.userId.value)` once: the session may have been restored before the hook ran.
+    The navigator for `requestPermission` is `(app as HandStrudelApplication).navigator`, fetched at the moment of
+    asking, never inside `start`.
 - `HandStrudelMessagingService.onMessageReceived`: build the notification from `data` (`title`, `body`), channel id
   `activity` (name `Activity`, description `Play-alongs, replies, likes, comments, new posts and challenges`;
   Android-only strings), group by `kind`, tag = `collapse` when present (so likes on one post replace each other),
   auto-cancel, content intent = `ACTION_VIEW` on `MainActivity` with `data = link` (only when
   `PerformanceLink.parse(link) != null`; otherwise the plain launcher intent) and the extra
   `handstrudel.push.kind = kind`. Shown in the foreground too.
-- `AND/ui/MainActivity.kt`, only the platform block: when an intent carries `handstrudel.push.kind`, call
-  `Funnel.notificationOpened(kind)` once, then let the normal deep-link path open the link.
+- `PlatformLaunch.onIntent(intent)` (`MainActivity` is frozen and calls it once for every intent it routes,
+  before the link opens): when the intent carries `Push.EXTRA_KIND` (`handstrudel.push.kind`), call
+  `Funnel.notificationOpened(kind)`. The normal deep-link path then opens the link.
 - `AND/push/NotificationPreferences.kt` + `NotificationPreferencesService.kt` (select and upsert as in 1.7), and
   `AND/ui/settings/NotificationSettingsScreen.kt` (1.7 item 2) exposed through `PlatformSlots.NotificationSettingsSheet`;
   `PlatformSlots.notificationsAvailable` returns `PushConfig.isConfigured`: a build without Firebase values can
@@ -1176,11 +1214,14 @@ against `origin/main` and `origin/release/1.0.2` just before you finish; suggest
   `hasMarker` with the iOS key prefixes (`appUsageAnalyticsOnce.`, `appUsageAnalyticsMarker.`); once-flags are set
   even when opted out; `UsageEventSender.payload(event, detail)` adds `p_detail` only when non-null; the purchase and
   notification detail enums with their mapping (`AppAnalytics.PurchaseProduct`, `NotificationKind`).
-- `AND/app/Funnel.kt`: you own it after the Seams agent creates it; install the real `FunnelRecorder` in
-  `AppServices.create` (platform block).
+- `AND/app/Funnel.kt`: it exists, complete, and is yours from here; install the real `FunnelRecorder` in
+  `PlatformLaunch.start`. `AppServices` (frozen) builds analytics through
+  `DefaultAppAnalytics.create(prefs, prefsStore)` in your `AppAnalytics.kt`: change the construction there (S1).
+  New members on the `AppAnalytics` interface need default bodies.
 - `AND/ui/settings/UsageAnalyticsScreen.kt`: the new footer text (1.11).
 - `AND/diagnostics/CrashDiagnostics.kt` (+ `DiagnosticsUploader.kt`, `DiagnosticsStore.kt`):
-  - `start(app)` from `HandStrudelApplication.onCreate` (platform block), before anything else of ours:
+  - `start(app)` from `PlatformLaunch.onApplicationCreate` (the first thing `HandStrudelApplication.onCreate`
+    does), before anything else of ours:
     install an uncaught-exception handler that writes one pending row **synchronously to a file** and then calls the
     previous handler; on API 30+ read `getHistoricalProcessExitReasons` since the last seen timestamp (stored in
     prefs) and add rows for `REASON_CRASH_NATIVE` → kind `crash`, `REASON_ANR` → kind `hang`. Skip `REASON_CRASH`
@@ -1211,6 +1252,8 @@ against `origin/main` and `origin/release/1.0.2` just before you finish; suggest
 - `AppAnalyticsTest` (extend): nothing sent when opted out; payload with and without `p_detail`; `recordOnce` sends
   once and sets the flag while opted out; `postPublished` with and without the invited marker; unknown push kind →
   `other`; unknown product id → nothing; every `Funnel` function maps to the expected event (table-driven).
+  `AT/app/FunnelTest.kt` already has the table, both detail mappers and `postPublished` against a recording
+  `FunnelRecorder`; test your recorder's own rules (opt-out, once-flags, markers, payload) on top of it.
 - `PushConfigTest`: any blank value → not configured; the no-op registrar does nothing and never throws.
 - `FcmPushRegistrarTest` (fake token source, fake transport, fake clock): register on sign-in when enabled; nothing
   when notifications are off; `askAfterMilestone` only once, only signed in, 800 ms; sign-out deletes then forgets;
@@ -1228,55 +1271,134 @@ with `mapping.txt`; `send-push` against real FCM.
 
 ## 3. Ownership and seams
 
+This section describes the code as it is on `android/1.0.2` after the seams commits. Every stub below is in the
+tree, and `:app:assembleDebug` and `:app:testDebugUnitTest` pass with all of them empty. The first draft of this
+section used marked blocks inside shared files; checking it against the code showed that several workstreams
+would have edited the same few lines of the same files, so the design changed in one way: **wherever two
+workstreams had to add to one existing file, that file now calls one file per workstream and is frozen.**
+The differences from the first draft are listed in 3.5.
+
 ### 3.1 Who owns what
 
-One owner per file. Nobody else edits it, except inside a marked block that carries their name
-(`// --- <workstream> (<topic>) ---` … `// --- end <workstream> ---`), which the Seams agent creates.
+One owner per file. Nobody else edits it. **Frozen** means nobody edits it during this run: the seams commits put
+a hook, a slot or a delegate in it, and the owner of that hook fills its own file. If a frozen file or another
+owner's file blocks you, leave `// TODO(<owner>): …` at your call site and report it; do not edit the file.
 
 | File or package | Owner | Notes |
 |---|---|---|
-| `AND/app/AppServices.kt` | Seams agent, then frozen | One marked block per workstream at the end of `create()`; edit only your block. No new constructor parameters. |
-| `AND/app/HandStrudelApplication.kt` | platform | Diagnostics start, Firebase init, registrar install. |
-| Navigation: `AND/ui/nav/AppNavigator.kt` | Seams agent, then frozen | Signatures in S3. |
-| Navigation: `AND/ui/nav/DefaultAppNavigator.kt` | Seams agent, then blocks | Blocks: `store (locked sounds)`, `stage (learn)`, `growth (reply)`. |
-| `AND/ui/MainActivity.kt` | Seams agent, then platform's block | Platform block: push kind extra → `Funnel.notificationOpened`. |
-| `AND/ui/HandStrudelApp.kt` | Seams agent, then frozen | Root hosts are slot calls; fill the slot, not this file. |
-| `AND/app/DeepLinkRouter.kt`, `AND/social/model/PerformanceLink.kt`, `AND/app/LinkHooks.kt` | growth (after the Seams agent) | S7. |
-| `android/app/src/main/AndroidManifest.xml` | Seams agent (link hosts), then platform's block | 3.4. |
-| `android/app/build.gradle.kts` | store: version, `store (release config)` block, store dependency block. platform: `platform` dependency block and `platform (firebase config)` block. | Others: own dependency block only (none needed). |
+| `AND/app/AppServices.kt`, `AND/app/HandStrudelApplication.kt`, `AND/ui/MainActivity.kt`, `AND/ui/HandStrudelApp.kt` | frozen | They already call the launch hooks and the root hosts (3.2 "Launch hooks", S2, S4). No new `AppServices` fields. |
+| `AND/app/launch/PlatformLaunch.kt` | platform | Three hooks: application create, services ready, every routed intent. |
+| `AND/app/launch/StoreLaunch.kt`, `StageLaunch.kt`, `DiscoveryLaunch.kt`, `GrowthLaunch.kt` | store, stage, discovery, growth | One `start(app, services)` each. |
+| `AND/ui/nav/AppNavigator.kt`, `AND/ui/nav/DefaultAppNavigator.kt`, `AND/ui/nav/DestinationTabs.kt` | frozen | S3, S7. |
+| `AND/ui/nav/LockedSoundFlow.kt` | store | The navigator's locked-sound half. Stub. |
+| `AND/ui/nav/LearnFlow.kt` | stage | The navigator's lesson half. Stub. |
+| `AND/ui/nav/ReplyFlow.kt` | growth | The navigator's reply half. Complete. |
+| `AND/app/DeepLinkRouter.kt`, `AND/social/model/PerformanceLink.kt`, `AND/app/LinkHooks.kt`, `AND/social/model/ReplyTake.kt` | growth | S7. Complete; growth installs `LinkHooks.inviteCapture` from `GrowthLaunch`. |
+| `AND/app/Funnel.kt`, `AND/app/AppAnalytics.kt` | platform | S1. `DefaultAppAnalytics.create` is what `AppServices` calls. |
+| `AND/app/AppPrefs.kt`, `Links.kt`, `Share.kt`, `ReviewPrompt.kt`, `DebugFakeSocial.kt` | frozen | Need a stored flag? Use your own key in `SharedPrefsStore(app)` (the same file the app prefs use). |
+| `android/app/build.gradle.kts` | store | Store edits `versionCode`/`versionName` and the `store (release config)` block. Platform's entries are already there (3.4). Nobody else edits the file. |
+| `android/app/src/main/AndroidManifest.xml` | frozen | Link hosts and platform's push entries are already there (3.4). |
 | `android/app/proguard-rules.pro` | platform | |
+| `.github/workflows/**`, `CLAUDE.md`, this document | frozen | Report disagreements with this document; do not edit it. |
 | Strings | the owner of the file that shows them | Kotlin literals; no shared strings file. |
-| Feed composables `AND/ui/social/feed/**` | discovery | Places growth's slots in these files itself. |
-| `AND/social/data/FeedService.kt`, `AND/social/SocialEntryPoints.kt` | discovery | |
-| `AND/social/model/**` | discovery | Except `ReplyTake.kt` and `PerformanceLink.kt` (growth). `Video.kt` fields are added by the Seams agent. |
-| Post composer `AND/ui/capture/PostComposerSheet.kt` | stage | Slot calls placed by the Seams agent stay. |
-| `AND/capture/**`, `AND/ui/capture/**` | stage | `AND/capture/PostEvents.kt` is frozen after the Seams agent. |
-| Account screens `AND/ui/social/account/**`, `AND/ui/social/auth/**`, `AND/social/AuthManager.kt` | growth | |
-| Control sheet `AND/ui/studio/sheet/**`, and all of `AND/ui/studio/**` (Music home, Stage, overlays) | stage | |
+| Feed composables `AND/ui/social/feed/**` | discovery | Discovery places growth's feed slots in these files itself. |
+| `AND/social/data/FeedService.kt`, `AND/social/SocialEntryPoints.kt` | discovery | The push call in `setFollowing` stays. |
+| `AND/social/model/**` | discovery | Except `ReplyTake.kt` and `PerformanceLink.kt` (growth). |
+| `AND/capture/**`, `AND/ui/capture/**` | stage | `AND/capture/PostEvents.kt` is frozen. Slot calls in the composer, the stage overlay and the draft editor stay where they are. |
+| Account screens `AND/ui/social/account/**`, `AND/ui/social/auth/**`, `AND/social/AuthManager.kt` | growth | The `Notifications` row, its sheet call, the streak-strip slot and the push calls in `AuthManager` stay. |
+| `AND/ui/studio/**` (control sheet, Music home, Stage, overlays) | stage | The daily-card slot on Music home stays. |
 | `AND/engine/**`, `AND/models/**`, `core/**`, `android/core/**` | stage | |
 | `AND/store/**`, `AND/ui/store/**`, `docs/android-play-release.md` | store | |
-| `AND/push/**`, `AND/diagnostics/**`, `AND/app/Funnel.kt`, `AND/app/AppAnalytics.kt`, `AND/ui/settings/**`, `supabase/**`, `scripts/diagnostics-report.mjs`, new `docs/android-push-diagnostics.md` | platform | |
+| `AND/push/**`, new `AND/diagnostics/**`, `AND/ui/settings/**`, `supabase/**`, `scripts/diagnostics-report.mjs`, new `docs/android-push-diagnostics.md` | platform | |
 | `AND/ui/slots/DiscoverySlots.kt` | discovery | Signatures frozen (S2). |
 | `AND/ui/slots/GrowthSlots.kt` | growth | Signatures frozen. |
 | `AND/ui/slots/PlatformSlots.kt` | platform | Signatures frozen. |
+| `AND/ui/store/StoreEntryPoints.kt` | store | Signatures frozen (S4). |
 | New `AND/social/sound/**`, `AND/social/daily/**`, `AND/ui/social/sound/**`, `AND/ui/social/daily/**` | discovery | |
 | New `AND/social/invite/**`, `AND/social/replies/**`, `AND/social/moderation/**`, `AND/ui/social/invite/**`, `AND/ui/social/replies/**`, `AND/ui/social/moderation/**` | growth | |
-| `AND/social/SupabaseProvider.kt`, `AND/social/data/SupabaseRest.kt`, `AND/social/AuthSession.kt`, `AND/social/SocialConfig.kt`, `AND/common/**`, `AND/ui/common/**`, `AND/ui/theme/**`, `AND/ui/social/comments/**`, `AND/ui/social/SocialUi.kt` | frozen | If you need a change, report it; do not edit. |
-| Tests `AT/**` | same owner as the code under test | Prefer a new test file. Existing files: `AT/app/AppAnalyticsTest.kt` platform; `AT/app/DeepLinkRouterTest.kt` growth; `AT/social/SocialModelSeamTest.kt`, `AT/social/FeedServiceTest.kt` discovery; `AT/capture/**`, `AT/engine/**`, `AT/models/**`, `AT/ui/studio/**` stage; `AT/store/**` store. |
+| `AND/social/SupabaseProvider.kt`, `AND/social/data/SupabaseRest.kt`, `AND/social/AuthSession.kt`, `AND/social/SocialConfig.kt`, `AND/common/**`, `AND/ui/common/**`, `AND/ui/theme/**`, `AND/ui/social/comments/**`, `AND/ui/social/SocialUi.kt` | frozen | `SupabaseRest.Query` already has `ilike` and `upsert`; `Serializers.kt` already has `JsonPresenceSerializer`. |
+| Tests `AT/**` | same owner as the code under test | See the test table below. |
+
+**Tests.** Prefer a new file, in the test package that mirrors your code's package.
+
+| Test file | Owner | Notes |
+|---|---|---|
+| `AT/ui/nav/NavigatorTestSupport.kt` | frozen | `FakeSessionEngine`, `FREE_SETUP`, `PRO_SETUP`, `INVALID_SETUP`, `navigatorServices(...)`, `TestScope.testNavigator(...)`. Use it for navigator tests. |
+| `AT/ui/nav/NavigatorSessionSeamTest.kt` | frozen | The pending action, link routing, interface defaults. |
+| `AT/ui/nav/LockedSoundFlowTest.kt` | store | Its first test pins the stub (the 1.0.1 error); store replaces it with the real flow. |
+| `AT/ui/nav/LearnFlowTest.kt` | stage | |
+| `AT/ui/nav/ReplyFlowTest.kt` | growth | |
+| `AT/app/FunnelTest.kt`, `AT/app/AppAnalyticsTest.kt` | platform | `FunnelTest` already covers every function, both detail mappers and `postPublished`. |
+| `AT/app/DeepLinkRouterTest.kt` | growth | Already covers the challenge link forms. |
+| `AT/store/**` | store | `StoreSeamTest` covers the `StoreGate` defaults, the offer texts and the loan clock. |
+| `AT/capture/**`, `AT/engine/**`, `AT/models/**`, `AT/ui/studio/**` | stage | `AT/capture/ReplyPostPlumbingTest.kt` covers the reply target in the draft and the submit fields. |
+| `AT/social/VideoSeamFieldsTest.kt`, `AT/social/SocialModelSeamTest.kt`, `AT/social/FeedServiceTest.kt`, `AT/ui/social/feed/**` | discovery | `VideoSeamFieldsTest` covers the new `Video` fields and both request builders. |
+| `AT/social/SocialTestSupport.kt`, `AT/social/SupabaseRestQueryTest.kt`, the other existing files in `AT/social/`, `AT/app/CreatorReviewMilestonesTest.kt`, `AT/ui/social/RelativeTimeTest.kt`, `AT/ui/theme/**` | frozen | `fakeRest` lives in `SocialTestSupport.kt`; add helpers in your own support file. |
 
 **Services.** Do not add fields to `AppServices` or `SocialServices`. Each workstream that needs long-lived objects
 creates one holder in its own package (`DiscoveryServices`, `GrowthServices`, `PlatformServices`, `StoreServices` if
 needed), built lazily from `SocialServices.current` (null when social is not configured: the feature then shows
-nothing) and `LocalAppServices`. If it must run at launch, start it from your block in `AppServices.create`.
+nothing) and `LocalAppServices`. If it must run at launch, start it from your launch hook.
+
+**Shared interfaces.** A member you add to an interface that other code implements must have a default body, or
+another owner's file stops compiling after the merge. Implementations outside the owner's package today:
+`StoreGate` in `AND/engine/debug/EngineDebugReceiver.kt` (stage) and in tests; `AppNavigator` in tests;
+`StudioEngine` through the reflection proxy in `NavigatorTestSupport.kt` (unknown members answer null, false or 0).
+
+**Signatures other owners already call.** Keep them source-compatible (add parameters only with defaults, after
+the existing ones or by name):
+
+| Signature | Owner | Called from |
+|---|---|---|
+| `StoreScreen(onDismiss = …)` | store | stage's `AND/ui/studio/sheet/ControlSheet.kt` |
+| `PaywallSheet(packId = …, onDismiss = …)` | store | stage's `AND/ui/studio/common/StudioComponents.kt` |
+| `StoreManager.create(app)`, `DefaultAppAnalytics.create(prefs, prefsStore)`, `HandStrudelEngine(app)`, `CaptureControllerImpl(app, prefs, engine, store, auth, analytics, reviewPrompt)` | store, platform, stage, stage | the frozen `AppServices.create` |
+| `UsageAnalyticsScreen(onDismiss = …)` | platform | growth's `AccountTab.kt`, the frozen `HandStrudelApp.kt` |
+| `CreatorVideoSheet(video, onDismiss, onStart, allowsPlayAlong, challenged, allowsSharing, playlist, notification, onNotificationRead)` | discovery | growth's `AccountTab.kt`, `SocialEntryPoints` |
+| `CreatorProfileHeader(...)` | growth | discovery's `PublicCreatorScreen.kt` |
+| `CaptureControllerImpl.post(...)`, `VideoUploader.post(...)`, `RecordingDrafts.begin(...)` | stage | tests in `AT/capture/**` call them by name; add `noteTrack` after `replyTo` with a default |
 
 ### 3.2 Seams
 
-Every seam below is created by the Seams agent with the default shown, so every branch compiles and behaves like
-1.0.1 until the owner fills it in. "Owner" implements; "callers" only call.
+Every seam below exists with the default shown, so every branch compiles and behaves like 1.0.1 until the owner
+fills it in. "Owner" implements; "callers" only call.
+
+#### Launch hooks — one file per workstream; callers are three frozen files
+
+`AND/app/launch/`
+
+```kotlin
+object PlatformLaunch {
+    /** `HandStrudelApplication.onCreate`, before anything else of ours. Crash handler, Firebase init.
+     *  Do not touch `app.services` or `app.navigator` here: both are lazy. */
+    fun onApplicationCreate(app: Application) = Unit
+    /** End of `AppServices.create`, first of the five. `Funnel.recorder`, `Push.registrar`. */
+    fun start(app: Context, services: AppServices) = Unit
+    /** `MainActivity`, once for every intent it routes (launch and `onNewIntent`), before its link is opened.
+     *  `Push.EXTRA_KIND` → `Funnel.notificationOpened(kind)`. */
+    fun onIntent(intent: Intent?) = Unit
+}
+object StoreLaunch     { fun start(app: Context, services: AppServices) = Unit }
+object StageLaunch     { fun start(app: Context, services: AppServices) = Unit }
+object DiscoveryLaunch { fun start(app: Context, services: AppServices) = Unit }
+object GrowthLaunch    { fun start(app: Context, services: AppServices) = Unit }
+```
+
+- Order in `AppServices.create`: platform, store, stage, discovery, growth, once per process,
+  with the finished `AppServices`. Platform is first so the funnel recorder is installed before anyone records.
+- The navigator does not exist yet during `start` (`HandStrudelApplication.navigator` is lazy and needs the
+  services). Reach it later, from inside a callback, as `(app as HandStrudelApplication).navigator`.
+- `SocialServices` is created earlier in `AppServices.create`, so a restored session may already have called
+  `Push.registrar.accountChanged` on the no-op registrar. Platform: after installing the real registrar, call
+  `accountChanged(services.auth.userId.value)` once yourself.
+- Keep `start` cheap: no network and no disk on the calling thread.
+- `MainActivity.handleDeepLink` is now
+  `PlatformLaunch.onIntent(intent); DeepLinkRouter.urlFrom(intent)?.let(navigator::openLink)`.
+  It runs for the launch intent only on a fresh start (`savedInstanceState == null`) and for every new intent.
 
 #### S1 Funnel — owner platform; callers everyone
 
-`AND/app/Funnel.kt`
+`AND/app/Funnel.kt` (complete, pure Kotlin)
 
 ```kotlin
 package com.handstrudel.app
@@ -1320,14 +1442,16 @@ object Funnel {
 }
 ```
 
-- The Seams agent writes the whole file (it is pure Kotlin) and adds the 20 missing entries to `AppAnalyticsEvent`
-  in `AND/app/AppAnalytics.kt` with these raw names: `locked_sound_tapped, locked_sound_unlocked, store_viewed,
-  purchase_started, purchase_completed, restore_tapped, invite_link_shared, invite_code_redeemed,
-  invited_first_post, reply_started, reply_posted, challenge_link_shared, challenge_link_opened, daily_sound_opened,
-  daily_take_posted, streak_extended, sound_page_opened, play_this_sound_tapped, notification_opened,
-  first_post_published`.
-- Platform implements `FunnelRecorder` on top of `DefaultAppAnalytics` (detail, once-flags, markers, 2.5) and sets
-  `Funnel.recorder` in its `AppServices.create` block.
+- `AppAnalyticsEvent` in `AND/app/AppAnalytics.kt` has the 20 new entries, in the iOS order: `locked_sound_tapped,
+  locked_sound_unlocked, store_viewed, purchase_started, purchase_completed, restore_tapped, invite_link_shared,
+  invite_code_redeemed, invited_first_post, reply_started, reply_posted, challenge_link_shared,
+  challenge_link_opened, daily_sound_opened, daily_take_posted, streak_extended, sound_page_opened,
+  play_this_sound_tapped, notification_opened, first_post_published`.
+- Platform implements `FunnelRecorder` (detail, once-flags, markers, 2.5) and sets `Funnel.recorder` in
+  `PlatformLaunch.start`. `AppServices` builds analytics with `DefaultAppAnalytics.create(prefs, prefsStore)`, which
+  lives in platform's `AppAnalytics.kt`: change what it builds there (for example a sender that takes a detail, or
+  `DefaultAppAnalytics` implementing `FunnelRecorder`, so the hook is
+  `Funnel.recorder = services.analytics as? FunnelRecorder ?: FunnelRecorder.None`).
 - `first_note` stays on its existing path (`engine.onFirstNote` → `analytics.record(FIRST_NOTE)` with the existing
   once-flag). `Funnel.firstNotePlayed()` is not called on Android.
 - The two locked-sound events have no `Funnel` function on iOS either: store records them with
@@ -1337,10 +1461,11 @@ object Funnel {
 |---|---|---|
 | `storeViewed`, `purchaseStarted`, `purchaseCompleted`, `restoreTapped` | store | 2.1 |
 | `soundPageOpened`, `playThisSoundTapped`, `dailySoundOpened`, `dailyTakePosted`, `streakExtended` | discovery | 2.3 |
-| `inviteLinkShared`, `inviteCodeRedeemed`, `replyStarted`, `replyPosted`, `challengeLinkShared` | growth | 2.4 |
-| `challengeLinkOpened` | Seams agent, in `DefaultAppNavigator.openPerformance` (S7) | |
-| `postPublished` | Seams agent, next to `RECORDING_POSTED` (S5) | |
-| `notificationOpened` | platform | 2.5 |
+| `inviteLinkShared`, `inviteCodeRedeemed`, `replyPosted`, `challengeLinkShared` | growth | 2.4 |
+| `replyStarted` | already called, in `ReplyFlow.start` | S3 |
+| `challengeLinkOpened` | already called, in `DefaultAppNavigator.openPerformance` | S7 |
+| `postPublished` | already called, next to `RECORDING_POSTED` | S5 |
+| `notificationOpened` | platform, in `PlatformLaunch.onIntent` | 2.5 |
 
 #### S2 Slots — composables with empty defaults
 
@@ -1350,16 +1475,16 @@ object Funnel {
 package com.handstrudel.ui.slots
 
 object DiscoverySlots {
-    /** Music home, directly under the title block (`AND/ui/studio/home/MusicHome.kt`, after the
-     *  "Play music with a gesture or a touch." line). Caller: stage's file, placed by the Seams agent. */
+    /** Music home, between the title block and the hero card (`AND/ui/studio/home/MusicHome.kt`), like iOS.
+     *  Caller: stage's file; already placed. */
     @Composable fun DailySoundCard(modifier: Modifier = Modifier) {}
 
     /** Profile header, under the stats (`AND/ui/social/account/CreatorProfileHeader.kt`; used by the own and the
-     *  public profile). Caller: growth's file, placed by the Seams agent. */
+     *  public profile). Caller: growth's file; already placed. */
     @Composable fun DailyStreakStrip(username: String?, modifier: Modifier = Modifier) {}
 
     /** Post composer, under the "Share playable preset" caption. [sharesPreset] is the toggle's value.
-     *  Caller: stage's file, placed by the Seams agent. */
+     *  Caller: stage's file; already placed. */
     @Composable fun DailyTakeHint(setup: SoundSetup?, sharesPreset: Boolean, modifier: Modifier = Modifier) {}
 
     /** Root of `HandStrudelApp`: daily refresh on account change and after a post; the theme loan. */
@@ -1371,7 +1496,7 @@ object DiscoverySlots {
 
 ```kotlin
 object GrowthSlots {
-    // Replies and challenges (#116). Callers: discovery's feed files and sound page.
+    // Replies and challenges (#116). Callers: discovery's feed files and sound page; discovery places them.
     /** "Reply to @user" credit; nothing when the post is not a reply. Loads the parent, then [onOpenParent]. */
     @Composable fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Video) -> Unit) {}
     /** "N takes in reply" on a feed cell; nothing at 0. */
@@ -1393,13 +1518,14 @@ object GrowthSlots {
     /** Public profile: the intro badge chip. Caller: discovery's `PublicCreatorScreen.kt`. */
     @Composable fun PublicIntroBadge(userId: UUID, modifier: Modifier = Modifier) {}
 
-    // Callers: stage's files, placed by the Seams agent.
+    // Callers: stage's files; already placed.
     /** Composer toggle "Reply to @user"; nothing when [replyTo] is null. */
     @Composable fun PostAsReplyToggle(replyTo: ReplyTarget?, checked: Boolean, enabled: Boolean,
                                       onChange: (Boolean) -> Unit) {}
-    /** Stage overlay pill "Replying to @user" (`AND/ui/capture/StageOverlays.kt`). */
+    /** Stage overlay pill "Replying to @user" with its cancel button (`AND/ui/capture/StageOverlays.kt`).
+     *  Reads `LocalAppNavigator.current.replyTarget`; cancel calls `cancelReply()`. */
     @Composable fun ReplyingToPill(modifier: Modifier = Modifier) {}
-    /** Private drafts, published row, next to "View post" (`AND/ui/capture/DraftEditor.kt:467`). */
+    /** Private drafts, published row, right after "View post" (`AND/ui/capture/DraftEditor.kt`, `PostAction`). */
     @Composable fun DraftChallengeButton(videoId: UUID, modifier: Modifier = Modifier) {}
 
     /** Root of `HandStrudelApp`: the Invite alert, the reward sheet, refresh on foreground, moderator check. */
@@ -1413,23 +1539,37 @@ object GrowthSlots {
 object PlatformSlots {
     /** The account menu shows "Notifications" only when true. */
     val notificationsAvailable: Boolean get() = false
-    /** The Notifications settings sheet (1.7 item 2). Caller: growth's `AccountSettings.kt`, placed by the Seams agent. */
+    /** The Notifications settings sheet (1.7 item 2). Caller: growth's `AccountTab.kt`; already placed. */
     @Composable fun NotificationSettingsSheet(onDismiss: () -> Unit) {}
 }
 ```
 
 Rules: a slot renders nothing when it has nothing to show, reads what it needs from `LocalAppServices` /
 `LocalAppNavigator` / its own holder, and never throws. Callers do not wrap it in conditions other than the ones
-written above. Slots inside feed files are placed by discovery; slots in any other owner's file are placed by the
-Seams agent and must not be moved.
+written above. Slots inside feed files are placed by discovery; every other slot is already placed and must not be
+moved.
 
-#### S3 Session start with a pending action — owner Seams agent (core), then store / stage / growth blocks
+Where the placed slots sit:
+
+| Slot | File | Position |
+|---|---|---|
+| `DiscoverySlots.DailySoundCard()` | `AND/ui/studio/home/MusicHome.kt` | In the home column, after the title block, before the hero card. |
+| `DiscoverySlots.DailyStreakStrip(username)` | `AND/ui/social/account/CreatorProfileHeader.kt` | After the stats row, before the actions row. |
+| `DiscoverySlots.DailyTakeHint(draft.soundSetup, sharing.sharePlayablePreset)` | `AND/ui/capture/PostComposerSheet.kt` | After the preset block, before the reply toggle. |
+| `GrowthSlots.PostAsReplyToggle(draft.replyTo, postAsReply, !locked) { postAsReply = it }` | `AND/ui/capture/PostComposerSheet.kt` | Before "Allow comments". |
+| `GrowthSlots.ReplyingToPill()` | `AND/ui/capture/StageOverlays.kt` | In a top-centre column under the backing controls; shown while nothing is counted in, recorded or saved. |
+| `GrowthSlots.DraftChallengeButton(submission.id)` | `AND/ui/capture/DraftEditor.kt` | In `PostAction`, published case, after "View post". |
+| `PlatformSlots.notificationsAvailable` / `NotificationSettingsSheet` | `AND/ui/social/account/AccountSettings.kt`, `AccountTab.kt` | Menu row `Notifications` (bell, tag `profile-notifications`, Android-only tag) after "Usage Analytics"; `AccountSheet.NOTIFICATIONS`. Growth adds `MODERATION` itself. |
+| `StoreEntryPoints.LockedSoundPaywallHost(navigator)`, `DiscoverySlots.RootEffects()`, `GrowthSlots.RootHost()` | `AND/ui/HandStrudelApp.kt` | In this order, after `ErrorAlertHost`. |
+
+#### S3 Session start with a pending action — core frozen; one file each for store, stage, growth
 
 `AND/ui/nav/AppNavigator.kt` additions (all with defaults, so fakes keep compiling):
 
 ```kotlin
 /** "Play this sound", then run [onRunning] once when that session is running. Dropped when the session
- *  does not start (already running, error, watchdog), unless an unlock offer is outstanding (S4). */
+ *  does not start (already running, setup unavailable, engine error, watchdog), unless the sound's unlock
+ *  screen is up (S4): then it waits for the unlock. */
 fun trySharedSound(setup: SoundSetup, onRunning: () -> Unit) = trySharedSound(setup)
 /** #104. Default: just opens the sound. */
 fun learnToPlay(request: LearnToPlayRequest) = trySharedSound(request.setup)
@@ -1438,11 +1578,11 @@ fun replyWithTake(request: ReplyTakeRequest) = trySharedSound(request.setup)
 /** The post the running session answers, or null. */
 val replyTarget: StateFlow<ReplyTarget?> get() = NO_REPLY_TARGET
 fun cancelReply() = Unit
-/** iOS `openSocialLink`: invite capture first, then a performance link. True when the URL was handled. */
+/** iOS `openSocialLink`: invite capture first, then a performance link. True when the URL was one of ours. */
 fun openLink(url: String): Boolean = false
 ```
 
-`AND/ui/social/feed/PerformanceStart.kt`:
+`AND/ui/social/feed/PerformanceStart.kt` (discovery's file; complete):
 
 ```kotlin
 sealed interface PerformanceStart {
@@ -1459,10 +1599,28 @@ fun AppNavigator.start(start: PerformanceStart) = when (start) {
 }
 ```
 
-Seam types, complete from the Seams agent:
+The post sheet takes one start callback instead of one per action, so `Learn` and `Reply` reach the navigator
+through every screen that already forwards a `PerformanceStart`:
 
 ```kotlin
-// AND/social/model/LearnToPlayRequest.kt — owner discovery; implemented by stage through learnToPlay
+// AND/ui/social/feed/CreatorVideoSheet.kt (discovery's file)
+@Composable fun CreatorVideoSheet(video: Video, onDismiss: () -> Unit,
+    onStart: ((PerformanceStart) -> Unit)? = null,   // null hides Play this sound / Play along / Learn / Reply
+    allowsPlayAlong: Boolean = true,                 // false: the activity inbox and a challenge link
+    challenged: Boolean = false,                     // opened from a "Challenge a friend" link
+    allowsSharing: Boolean = true, playlist: List<Video> = emptyList(),
+    notification: CreatorActivity? = null, onNotificationRead: () -> Unit = {})
+// PerformanceDetail(...) has the same three parameters; `challenged` is not used yet.
+```
+
+All seven callers are already on `onStart` (`SocialEntryPoints`, `FeedTab`, `PerformanceLibraryScreen`,
+`PublicCreatorScreen`, `PostSearchScreen`, `ActivityInboxScreen`, and growth's `AccountTab`). A new action inside
+the sheet is `onStart(PerformanceStart.Learn(request))` and needs no caller to change.
+
+Seam types (complete):
+
+```kotlin
+// AND/social/model/LearnToPlayRequest.kt — owner discovery; the lesson itself is stage's LearnFlow
 data class LearnToPlayRequest(val videoId: UUID, val setup: SoundSetup, val title: String) {
     companion object {
         /** Null unless the post has notes and a valid setup. Title "@<username>'s part" or "This performance". */
@@ -1488,30 +1646,69 @@ data class ReplyTakeRequest(val target: ReplyTarget, val setup: SoundSetup) {
 val hasNotes: Boolean get() = hasNoteTrack ?: (noteTrackPresent == true)
 ```
 
-`noteTrackPresent` is true when the row has a non-null `note_track` value, false when it is JSON null, and absent
-otherwise; the track itself is never kept on `Video`.
+`noteTrackPresent` is true when the row has a non-null `note_track` value, false when it is JSON null, and null
+when the key is absent; the track itself is never kept on `Video`. (`JsonPresenceSerializer` has a nullable
+descriptor on purpose: `RestJson` coerces nulls, and a non-nullable one would never see the JSON null.)
 
-`DefaultAppNavigator` behaviour the Seams agent writes:
+`DefaultAppNavigator` (frozen) does this:
 
-- `pendingOnRunning: (() -> Unit)?`. `trySharedSound(setup, onRunning)`: session running → the existing
-  `CLOSE_SESSION_FIRST` error and nothing pending. Otherwise set it, call `startSession(setup)`, then clear it if the
-  session is neither starting nor running and `hasPendingUnlock()` is false. Run and clear it when
-  `engine.isRunning` becomes true. Clear it when starting ends without a running session.
-- `replyTarget` is cleared whenever `engine.isRunning` becomes false.
-- Blocks, with these stubs:
-  - `// --- store (locked sounds) ---`: in `startSession`, before applying a setup:
-    `if (setup != null && !useCurrentSoundAsFallback && services.store.isLocked(setup)) { offerUnlock(setup); return }`.
-    Stubs: `private fun offerUnlock(setup: SoundSetup) = showError(ALERT_TITLE, SETUP_UNAVAILABLE)`,
-    `val lockedSound: StateFlow<LockedSoundOffer?>` (always null), `fun onLockedSoundDismissed() = Unit`,
-    `private fun hasPendingUnlock(): Boolean = false`. Store replaces the bodies (1.2).
-  - `// --- stage (learn) ---`: `override fun learnToPlay(request: LearnToPlayRequest) = trySharedSound(request.setup)`.
-    Stage replaces it (2.2).
-  - `// --- growth (reply) ---`: `override fun replyWithTake(request: ReplyTakeRequest) = trySharedSound(request.setup)`,
-    `private val _replyTarget = MutableStateFlow<ReplyTarget?>(null)`, `override val replyTarget`,
-    `override fun cancelReply() { _replyTarget.value = null }`. Growth replaces `replyWithTake` (2.4).
+- It keeps one waiting action (iOS `pendingLearn` and `pendingReply` as one closure).
+  `trySharedSound(setup, onRunning)` stores it and calls `trySharedSound(setup)`.
+- `trySharedSound(setup)`: a session is running or starting → the existing `CLOSE_SESSION_FIRST` error and nothing
+  waits. Otherwise `startSession(setup)`; afterwards the action is dropped if the session is neither starting nor
+  running and `lockedSounds.hasPendingUnlock` is false.
+- The action runs once, and is cleared, when `engine.isRunning` becomes true. It is dropped when the start ends
+  without a session (engine error status, the 20 s watchdog) and when a session is started any other way than
+  through `trySharedSound` (Start on Music home, a retake). iOS does not drop it on an engine error; this draft
+  asked for it and it is the safer behaviour.
+- When `engine.isRunning` becomes false: `replies.onSessionEnded()`, `learn.onSessionEnded()`, then the existing
+  `capture.onSessionEnded()`.
+- `startSession`, before applying a setup:
+  `if (setup != null && !useCurrentSoundAsFallback && services.store.isLocked(setup)) { lockedSounds.offer(setup); return }`.
+- `learnToPlay(request) = trySharedSound(request.setup) { learn.begin(request) }`;
+  `replyWithTake(request) = replies.start(request)`; `cancelReply() = replies.cancel()`;
+  `replyTarget = replies.target`; `lockedSound = lockedSounds.offer`;
+  `onLockedSoundDismissed() = lockedSounds.onDismissed()`.
 
-Callers: discovery (`navigator.start(PerformanceStart.Learn/Reply/Preset)` from feed sheets, the sound page, the daily
-card), growth (challenge card, reply buttons through `onStart`), stage (reads `replyTarget` when a recording starts).
+The three files it delegates to. Each has the constructor
+`(navigator: DefaultAppNavigator, services: AppServices, scope: CoroutineScope)` (the navigator's main-thread
+scope) and its members' signatures are fixed:
+
+```kotlin
+// AND/ui/nav/LockedSoundFlow.kt — owner store. Stub: the 1.0.1 error, nothing is ever offered.
+class LockedSoundFlow(...) {
+    val offer: StateFlow<LockedSoundOffer?>            // always null in the stub
+    val hasPendingUnlock: Boolean                      // false in the stub; iOS `lastLockedSound != nil`
+    fun offer(setup: SoundSetup)                       // stub: navigator.showError(ALERT_TITLE, SETUP_UNAVAILABLE)
+    fun onDismissed()                                  // stub: nothing
+}
+// Store implements 1.2: `offer` records LOCKED_SOUND_TAPPED, remembers the offer, and publishes it after 350 ms
+// unless it was replaced or a session is running; `onDismissed` forgets it and, if the sound is still locked,
+// calls navigator.dropPendingAction(), else records LOCKED_SOUND_UNLOCKED and calls navigator.trySharedSound(setup)
+// (the plain one: it keeps a waiting lesson or reply).
+
+// AND/ui/nav/LearnFlow.kt — owner stage. Stub: nothing, so "Learn to play" just opens the post's sound.
+class LearnFlow(...) {
+    fun begin(request: LearnToPlayRequest)             // the session is running: load the notes, teach them
+    fun onSessionEnded()                               // cancel a load that is still running
+}
+
+// AND/ui/nav/ReplyFlow.kt — owner growth. Complete.
+class ReplyFlow(...) {
+    val target: StateFlow<ReplyTarget?>
+    fun start(request: ReplyTakeRequest)               // Funnel.replyStarted(); trySharedSound(setup) { target = request.target }
+    fun cancel()
+    fun onSessionEnded()                               // target = null
+}
+```
+
+What the navigator offers these files (all `internal` or public on `DefaultAppNavigator`): `trySharedSound` (both
+forms), `showError`, `showNotice`, `dropPendingAction()`, `isStartingSession`, the constants `ALERT_TITLE`,
+`SETUP_UNAVAILABLE`, `CLOSE_SESSION_FIRST`.
+
+Callers: discovery (`onStart(PerformanceStart.Learn/Reply/Preset)` from feed sheets, the sound page, the daily
+card), growth (challenge card and reply buttons through `onStart`), stage (capture reads `replyTarget` when a
+recording starts; already wired, S5).
 
 #### S4 Store — owner store; callers discovery, stage, growth
 
@@ -1522,8 +1719,10 @@ card), growth (challenge card, reply buttons through `onStart`), stage (reads `r
 fun isLocked(setup: SoundSetup): Boolean = setup.isValid && !setup.requiredPacks.all { isUnlocked(it) }
 /** True only when the Pro product itself was bought. */
 val ownsPro: Boolean get() = false
-/** iOS `isUnlocked(theme)`: free, or its pack is unlocked, or the 7-day streak loan covers it. */
-fun isThemeUnlocked(themeId: String, isPremium: Boolean, packId: String?): Boolean = !isPremium || isUnlocked(packId)
+/** iOS `isUnlocked(theme)`: free, or its pack is unlocked, or the 7-day streak loan covers it.
+ *  A premium theme without a pack is not free (iOS returns false for it). */
+fun isThemeUnlocked(themeId: String, isPremium: Boolean, packId: String?): Boolean =
+    !isPremium || (packId != null && isUnlocked(packId))
 /** Discovery hands over the streak reward; null clears it. */
 fun setStreakThemeLoan(loan: StreakThemeLoan?) = Unit
 ```
@@ -1536,8 +1735,9 @@ data class StreakThemeLoan(val themeId: String, val expiresAtElapsedMs: Long) {
         themeId == this.themeId && nowElapsedMs < expiresAtElapsedMs
 }
 
-// AND/store/LockedSoundOffer.kt
-data class LockedSoundOffer(val setup: SoundSetup) {
+// AND/store/LockedSoundOffer.kt — a plain class on purpose: iOS gives every offer its own id, so two offers
+// of the same sound are different and offering it again shows the screen again.
+class LockedSoundOffer(val setup: SoundSetup) {
     val title: String   // "Unlock <instrument name>" or "Unlock this sound"
     val detail: String  // "<presetDetails>. This sound uses Pro: unlock every instrument, scale, and chord progression."
 }
@@ -1557,18 +1757,19 @@ object StoreEntryPoints {
 }
 ```
 
-- `PaywallSheet(packId, onDismiss, store)` keeps its signature; studio's `PaywallHost` keeps calling it.
+- `PaywallSheet(packId, onDismiss, store)` and `StoreScreen(onDismiss, store)` keep working as called today
+  (3.1 "Signatures other owners already call"); the new store-screen parameters get defaults.
 - Callers: discovery (`store.isLocked(setup)` for the badge and button text; `store.setStreakThemeLoan`), stage
-  (`store.isThemeUnlocked`, `lockBadgeText`), growth (`store.refresh()` after an invite reward), the navigator's
-  store block.
+  (`store.isThemeUnlocked`, `lockBadgeText`), growth (`store.refresh()` after an invite reward), the navigator
+  through `LockedSoundFlow`.
 - Nobody outside store opens a paywall directly. A locked sound is always started through the navigator, which
-  makes the offer.
+  hands it to `LockedSoundFlow`.
 
-#### S5 Post plumbing — owner stage (files), Seams agent (signatures); callers growth, discovery, platform
+#### S5 Post plumbing — owner stage (files); already wired end to end; callers growth, discovery, platform
 
 ```kotlin
 // AND/capture/drafts/RecordingDraft.kt
-val replyTo: ReplyTarget? = null                       // after postSubmissions
+val replyTo: ReplyTarget? = null                       // after postSubmissions; omitted from draft.json when null
 // AND/capture/drafts/RecordingDrafts.kt
 fun begin(instrument: String?, mode: String?, soundSetup: SoundSetup? = null, backingCredit: BackingCredit? = null,
           halfSpeed: Boolean = false, replyTo: ReplyTarget? = null): RecordingDraft
@@ -1582,7 +1783,7 @@ private val onPosted: (videoId: UUID, wasReply: Boolean) -> Unit = { _, _ -> }
 fun post(draft: RecordingDraft, clip: DraftExport, caption: String, soundSetup: SoundSetup?, commentsEnabled: Boolean,
          backingEnabled: Boolean, replyTo: ReplyTarget? = null, onLeave: () -> Unit)
 
-// AND/capture/PostEvents.kt
+// AND/capture/PostEvents.kt (frozen)
 object PostEvents {
     data class Published(val draftId: UUID, val videoId: UUID, val wasReply: Boolean)
     val published: SharedFlow<Published>               // no replay, extraBufferCapacity = 16
@@ -1590,22 +1791,21 @@ object PostEvents {
 }
 ```
 
-The Seams agent wires it end to end:
+How it is wired:
 
 - `CaptureControllerImpl.startRecording` passes `replyTo = navigator?.replyTarget?.value` to `drafts.begin`.
-- `PostComposerSheet`: `var postAsReply by remember { mutableStateOf(draft.replyTo != null) }`; shows
-  `GrowthSlots.PostAsReplyToggle(draft.replyTo, postAsReply, !locked) { postAsReply = it }` above "Allow comments";
-  passes `replyTo = draft.replyTo.takeIf { postAsReply }`; shows
-  `DiscoverySlots.DailyTakeHint(draft.soundSetup, sharing.sharePlayablePreset)` under the preset caption.
-- `VideoUploader` puts `reply_to_id` in the submit fields and remembers whether the last `post()` carried a reply.
-  When a submission becomes published, the controller's `onPosted` does three things: the existing
-  `analytics.record(RECORDING_POSTED)`, `Funnel.postPublished()`, `PostEvents.emit(Published(draftId, videoId, wasReply))`.
-  Known limit: if the process is killed while the server is still checking the upload, `wasReply` is false when the
-  check finishes after relaunch, so `reply_posted` can undercount. Accepted.
-- Stage adds its own `noteTrack` parameter and field after these (2.2).
+- `PostComposerSheet`: `var postAsReply by remember { mutableStateOf(true) }` (iOS `postAsReply = true`; it only
+  matters for a draft with a `replyTo`); the two slots of S2; `replyTo = draft.replyTo.takeIf { postAsReply }`.
+- `VideoUploader` puts `reply_to_id` in the submit fields. When a submission becomes published, `wasReply` is read
+  from the **persisted** submission's `reply_to_id`, so it is also right when the server's check finishes after a
+  relaunch (the first draft accepted an undercount here; that limit is gone). The controller's `onPosted` then
+  does three things: the existing `analytics.record(RECORDING_POSTED)`, `Funnel.postPublished()`,
+  `PostEvents.emit(Published(draftId, videoId, wasReply))`.
+- Stage adds its own `noteTrack` parameter and field after these (2.2), with defaults.
 
-Collectors of `PostEvents.published`: growth (invite reward refresh 2 s later; `Funnel.replyPosted()` when `wasReply`),
-discovery (daily sound refresh).
+Collectors of `PostEvents.published`: growth (invite reward refresh 2 s later; `Funnel.replyPosted()` when
+`wasReply`), discovery (daily sound refresh). Collect from a long-lived scope started in your launch hook or root
+host; the flow has no replay.
 
 #### S6 Push registration — owner platform; callers are fixed call sites
 
@@ -1619,31 +1819,39 @@ interface PushRegistrar {
     fun accountChanged(userId: UUID?) = Unit
     /** Called at the start of sign-out, while the session is still valid: remove this device's token. */
     suspend fun signingOut() = Unit
-    /** A moment worth asking for notifications: first submitted post, or a follow. */
+    /** A moment worth asking for notifications: a submitted post, or a follow. */
     fun askAfterMilestone() = Unit
     object None : PushRegistrar
 }
-object Push { @Volatile var registrar: PushRegistrar = PushRegistrar.None }
+object Push {
+    @Volatile var registrar: PushRegistrar = PushRegistrar.None
+    /** Intent extra on a notification tap: the push kind, for `Funnel.notificationOpened`. */
+    const val EXTRA_KIND = "handstrudel.push.kind"
+}
 ```
 
-Call sites, added by the Seams agent:
+`AND/push/HandStrudelMessagingService.kt` exists as an empty `FirebaseMessagingService` (the manifest names it).
+
+Call sites, already in place:
 
 | Call | Where |
 |---|---|
-| `Push.registrar.accountChanged(userId)` | `AND/social/AuthManager.kt` `apply(session)` (line 164), both branches |
+| `Push.registrar.accountChanged(userId)` | `AND/social/AuthManager.kt` `apply(session)`, both branches |
 | `Push.registrar.signingOut()` | first statement of `AuthManager.signOut()`, inside `runCatching` |
-| `Push.registrar.askAfterMilestone()` | `AND/social/data/FeedService.kt` `setFollowing` after a successful follow (line 384) |
-| `Push.registrar.askAfterMilestone()` | `AND/capture/CaptureControllerImpl.kt` `post`, in the screening-started callback after `leaveComposer()` |
+| `Push.registrar.askAfterMilestone()` | `AND/social/data/FeedService.kt` `setFollowing`, after a successful follow |
+| `Push.registrar.askAfterMilestone()` | `AND/capture/CaptureControllerImpl.kt` `post`, at the end of `leaveComposer()` (iOS calls it in `leaveComposer`, so it runs on both ways out of the composer) |
 
-Platform sets `Push.registrar` in `HandStrudelApplication` only when `PushConfig.isConfigured`.
+Platform sets `Push.registrar` in `PlatformLaunch.start`, only when `PushConfig.isConfigured`, and then reports
+the current account once (see "Launch hooks").
 
-#### S7 Deep-link routes — owner growth (after the Seams agent); callers MainActivity, platform's notification intent
+#### S7 Deep-link routes — owner growth; complete; callers MainActivity, platform's notification intent
 
 ```kotlin
 // AND/social/model/PerformanceLink.kt
 data class Challenge(override val videoId: UUID) : PerformanceLink
-// parse(): https://handstrudel.com/watch?v=<uuid>&reply=1 → Challenge (exactly "reply=1"; anything else → Watch);
-//          handstrudel://reply/<uuid> → Challenge. Other query items (e.g. invite=CODE) are ignored as today.
+// parse(): https://handstrudel.com/watch?v=<uuid>&reply=1 → Challenge (exactly the query item "reply=1", in any
+//          position; anything else → Watch); handstrudel://reply/<uuid> → Challenge.
+//          Other query items (e.g. invite=CODE) are ignored as before.
 
 // AND/app/DeepLinkRouter.kt
 data class ShowChallenge(val video: Video) : Outcome
@@ -1657,7 +1865,7 @@ object LinkHooks {
     @Volatile var inviteCapture: (url: String) -> Boolean = { false }
 }
 
-// AND/ui/nav/DefaultAppNavigator.kt
+// AND/ui/nav/DefaultAppNavigator.kt (frozen)
 data class Challenge(val video: Video) : Sheet
 override fun openLink(url: String): Boolean {
     if (LinkHooks.inviteCapture(url)) return true
@@ -1668,66 +1876,69 @@ override fun openLink(url: String): Boolean {
 
 // AND/social/SocialEntryPoints.kt
 @Composable fun CreatorVideoSheet(video: Video, onDismiss: () -> Unit, challenged: Boolean = false)
+// passes onStart = { onDismiss(); navigator.start(it) }, allowsPlayAlong = !challenged, challenged
 ```
 
-- `MainActivity.handleDeepLink` becomes `DeepLinkRouter.urlFrom(intent)?.let(navigator::openLink)`.
-- `HandStrudelApp` renders `Sheet.Challenge` as `CreatorVideoSheet(video, dismiss, challenged = true)`.
-- Routes after this run: `handstrudel://watch|comments|sound|play|reply/<uuid>`, `handstrudel://invite/<CODE>`,
-  `https://handstrudel.com/watch?v=<uuid>[&reply=1][&invite=<CODE>]`, `https://handstrudel.com/invite?c=<CODE>`.
+- `HandStrudelApp` renders `Sheet.Challenge` as `SocialEntryPoints.CreatorVideoSheet(video, dismiss, challenged = true)`.
+- Routes: `handstrudel://watch|comments|sound|play|reply/<uuid>`, `handstrudel://invite/<CODE>`,
+  `https://handstrudel.com/watch?v=<uuid>[&reply=1][&invite=<CODE>]`, `https://handstrudel.com/invite?c=<CODE>`
+  (the manifest accepts `/invite` and `/invite/`).
+- Until growth installs `LinkHooks.inviteCapture`, an invite link opens the app and does nothing, and a challenge
+  link opens the post without "Play along" and without the challenge card (discovery places the card, growth
+  draws it).
+- `inviteCapture` runs on the main thread and must return at once: store the code and start the redeem in your
+  own scope.
 - Platform's notification tap uses the same path: a VIEW intent to `MainActivity` with the push `link` as data.
 
-### 3.3 Stubs the Seams agent lands on `android/1.0.2` first
+### 3.3 What the seams commits landed
 
-Order matters only in that `./gradlew :app:assembleDebug :app:testDebugUnitTest` must pass after the last one.
-
-**New files (complete as written in 3.2)**
+**New files**
 
 1. `AND/app/Funnel.kt` — `FunnelRecorder`, `Funnel` (all 18 functions and the two mappers, real bodies).
 2. `AND/app/LinkHooks.kt` — `LinkHooks.inviteCapture`.
-3. `AND/push/PushRegistrar.kt` — `PushRegistrar`, `Push`.
-4. `AND/capture/PostEvents.kt` — `PostEvents`.
-5. `AND/social/model/LearnToPlayRequest.kt` — with `from(video)` implemented.
-6. `AND/social/model/ReplyTake.kt` — `ReplyTarget`, `ReplyTakeRequest` with `from(video)` implemented.
-7. `AND/store/StreakThemeLoan.kt`, `AND/store/LockedSoundOffer.kt` (title and detail implemented).
-8. `AND/ui/store/StoreEntryPoints.kt` — three empty composables.
-9. `AND/ui/slots/DiscoverySlots.kt`, `AND/ui/slots/GrowthSlots.kt`, `AND/ui/slots/PlatformSlots.kt`.
-10. `AND/common/Serializers.kt` — add `JsonPresenceSerializer` (the only change to that file).
+3. `AND/app/launch/PlatformLaunch.kt`, `StoreLaunch.kt`, `StageLaunch.kt`, `DiscoveryLaunch.kt`, `GrowthLaunch.kt`.
+4. `AND/push/PushRegistrar.kt` — `PushRegistrar`, `Push`; `AND/push/HandStrudelMessagingService.kt` — empty service.
+5. `AND/capture/PostEvents.kt` — `PostEvents`.
+6. `AND/social/model/LearnToPlayRequest.kt` — with `from(video)` implemented.
+7. `AND/social/model/ReplyTake.kt` — `ReplyTarget`, `ReplyTakeRequest` with `from(video)` implemented.
+8. `AND/store/StreakThemeLoan.kt`, `AND/store/LockedSoundOffer.kt` (title and detail implemented).
+9. `AND/ui/store/StoreEntryPoints.kt` — three empty composables.
+10. `AND/ui/slots/DiscoverySlots.kt`, `AND/ui/slots/GrowthSlots.kt`, `AND/ui/slots/PlatformSlots.kt`.
+11. `AND/ui/nav/LockedSoundFlow.kt` (stub), `LearnFlow.kt` (stub), `ReplyFlow.kt` (complete).
 
 **Changed files**
 
-11. `AND/app/AppAnalytics.kt` — the 20 enum entries. Nothing else.
-12. `AND/ui/nav/AppNavigator.kt` — the six additions of S3.
-13. `AND/ui/nav/DefaultAppNavigator.kt` — pending action, the three blocks with stubs, `Sheet.Challenge`, `openLink`,
-    `ShowChallenge` handling, `replyTarget` cleared when the session stops.
-14. `AND/ui/social/feed/PerformanceStart.kt` — `Learn`, `Reply`, routing.
-15. `AND/social/model/PerformanceLink.kt`, `AND/app/DeepLinkRouter.kt` — S7, plus tests for the new forms in
-    `AT/app/DeepLinkRouterTest.kt`.
-16. `AND/social/model/Video.kt` — the fields of S3.
-17. `AND/social/SocialEntryPoints.kt` — `challenged` parameter, passed down to the sheet composable (unused there
-    until discovery and growth fill it).
-18. `AND/social/data/SupabaseRest.kt` — two additions to `Query`, then frozen:
-    `fun ilike(column: String, pattern: String): Query` and
+12. `AND/common/Serializers.kt` — `JsonPresenceSerializer`.
+13. `AND/app/AppAnalytics.kt` — the 20 enum entries; `DefaultAppAnalytics.create` (moved from `AppServices`).
+14. `AND/ui/nav/AppNavigator.kt` — the six additions of S3.
+15. `AND/ui/nav/DefaultAppNavigator.kt` — the waiting action, the three delegates, `Sheet.Challenge`, `openLink`,
+    `ShowChallenge` handling.
+16. `AND/ui/social/feed/PerformanceStart.kt` — `Learn`, `Reply`, routing.
+17. `AND/ui/social/feed/CreatorVideoSheet.kt` and its callers (`FeedTab`, `PerformanceLibraryScreen`,
+    `PublicCreatorScreen`, `PostSearchScreen`, `ActivityInboxScreen`, `AccountTab`, `SocialEntryPoints`) — one
+    `onStart` callback, `allowsPlayAlong`, `challenged`.
+18. `AND/social/model/PerformanceLink.kt`, `AND/app/DeepLinkRouter.kt` — S7.
+19. `AND/social/model/Video.kt` — the fields of S3.
+20. `AND/social/data/SupabaseRest.kt` — two additions to `Query`:
+    `fun ilike(column: String, pattern: String): Query` (`column=ilike.<pattern>`) and
     `fun upsert(json: JsonElement, onConflict: String, returnMinimal: Boolean = true): Query`
-    (POST with `on_conflict=<column>` and `Prefer: resolution=merge-duplicates`).
-19. `AND/store/StoreGate.kt` — the four defaults of S4. `AND/store/Entitlements.kt` — `lockBadgeText` stub.
-20. `AND/capture/drafts/RecordingDraft.kt`, `RecordingDrafts.kt`, `AND/capture/upload/UploadModels.kt`,
+    (POST with `on_conflict=<columns>` and `Prefer: resolution=merge-duplicates,return=minimal|representation`).
+21. `AND/store/StoreGate.kt` — the four defaults of S4. `AND/store/Entitlements.kt` — `lockBadgeText` stub.
+22. `AND/capture/drafts/RecordingDraft.kt`, `RecordingDrafts.kt`, `AND/capture/upload/UploadModels.kt`,
     `VideoUploader.kt`, `AND/capture/CaptureControllerImpl.kt`, `AND/ui/capture/PostComposerSheet.kt` — S5.
-21. Slot placements in other owners' files: `AND/ui/studio/home/MusicHome.kt` (`DailySoundCard`),
-    `AND/ui/social/account/CreatorProfileHeader.kt` (`DailyStreakStrip`), `AND/ui/capture/StageOverlays.kt`
-    (`ReplyingToPill`), `AND/ui/capture/DraftEditor.kt` (`DraftChallengeButton(submission.id)`),
-    `AND/ui/capture/PostComposerSheet.kt` (two slots, S5).
-22. `AND/ui/social/account/AccountSettings.kt` — `AccountSheet.NOTIFICATIONS`; a menu row `Notifications` (bell
-    icon, tag `profile-notifications`, Android-only tag) shown when `PlatformSlots.notificationsAvailable`; the
-    sheet host calls `PlatformSlots.NotificationSettingsSheet`. Growth adds `MODERATION` itself.
-23. `AND/social/AuthManager.kt`, `AND/social/data/FeedService.kt`, `AND/capture/CaptureControllerImpl.kt` — the four
+23. Slot placements (table in S2): `MusicHome.kt`, `CreatorProfileHeader.kt`, `StageOverlays.kt`, `DraftEditor.kt`,
+    `PostComposerSheet.kt`, `AccountSettings.kt`, `AccountTab.kt`, `HandStrudelApp.kt`.
+24. `AND/social/AuthManager.kt`, `AND/social/data/FeedService.kt`, `AND/capture/CaptureControllerImpl.kt` — the four
     push call sites of S6.
-24. `AND/ui/MainActivity.kt` — `handleDeepLink` through `openLink`; an empty `// --- platform (push) ---` block.
-25. `AND/ui/HandStrudelApp.kt` — `Sheet.Challenge`; root calls, in this order after `ErrorAlertHost`:
-    `StoreEntryPoints.LockedSoundPaywallHost(navigator)`, `DiscoverySlots.RootEffects()`, `GrowthSlots.RootHost()`.
-26. `AND/app/AppServices.kt` — five empty blocks at the end of `create()`, before `return`:
-    `// --- store ---`, `// --- stage ---`, `// --- discovery ---`, `// --- growth ---`, `// --- platform ---`.
-    `AND/app/HandStrudelApplication.kt` — an `onCreate` override with an empty `// --- platform ---` block.
-27. `android/app/src/main/AndroidManifest.xml` and `android/app/build.gradle.kts` — 3.4.
+25. `AND/app/AppServices.kt`, `AND/app/HandStrudelApplication.kt`, `AND/ui/MainActivity.kt` — the launch hooks;
+    `handleDeepLink` through `openLink`.
+26. `android/app/src/main/AndroidManifest.xml` and `android/app/build.gradle.kts` — 3.4.
+
+**Tests** (348 pass; 300 before): `AT/app/FunnelTest.kt`, `AT/app/DeepLinkRouterTest.kt` (two tests added),
+`AT/social/VideoSeamFieldsTest.kt`, `AT/social/SupabaseRestQueryTest.kt`, `AT/store/StoreSeamTest.kt`,
+`AT/capture/ReplyPostPlumbingTest.kt`, `AT/ui/nav/NavigatorTestSupport.kt`, `NavigatorSessionSeamTest.kt`,
+`LockedSoundFlowTest.kt`, `LearnFlowTest.kt`, `ReplyFlowTest.kt`. `AT/capture/VideoUploaderStateTest.kt` follows the
+new `onPosted` signature.
 
 ### 3.4 Gradle and manifest entries
 
@@ -1735,30 +1946,21 @@ Order matters only in that `./gradlew :app:assembleDebug :app:testDebugUnitTest`
 
 | Workstream | Entries |
 |---|---|
-| Seams agent | Empty blocks `// --- platform ---` … `// --- end platform ---` in `dependencies`, `// --- platform (firebase config) ---` in `defaultConfig`, `// --- store (release config) ---` after the `android {}` block. |
-| store | `versionCode = 3`, `versionName = "1.0.2"`. The release guard (2.1) in its block. No new dependency (RevenueCat 8.10.8 stays). |
-| platform | `implementation("com.google.firebase:firebase-messaging:24.1.0")` in its dependency block. Four `buildConfigField`s in its config block: `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`, `FIREBASE_API_KEY`, `FIREBASE_SENDER_ID`, each `buildConfigString(configValue("<property>", "", env = "<ENV>"))` with the names in 2.5. No `google-services` plugin. |
-| stage, discovery, growth | None. Media3, Coil, OkHttp and kotlinx-serialization are already there. Rust: no new crate. |
+| store | `versionCode = 3`, `versionName = "1.0.2"`. The release guard (2.1) in the `// --- store (release config) ---` block, which exists, empty, after the `android {}` block. No new dependency (RevenueCat 8.10.8 stays). **Store is the only workstream that edits this file.** |
+| platform | Already there: `implementation("com.google.firebase:firebase-messaging:24.1.0")` in the `// --- platform ---` dependency block, and in `defaultConfig`'s `// --- platform (firebase config) ---` block the four `buildConfigField`s `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`, `FIREBASE_API_KEY`, `FIREBASE_SENDER_ID` (properties and environment names in 2.5; all default empty). No `google-services` plugin. 24.1.0 resolves and builds with Kotlin 2.0.21 / AGP 8.7.0. Platform does not need to edit the file; if a value must change, change only the line inside the platform block and report it. |
+| stage, discovery, growth | None. Media3, Coil, OkHttp and kotlinx-serialization are already there. Rust: no new crate. If you find you need a library, report it instead of adding it. |
 
-**Manifest** (`android/app/src/main/AndroidManifest.xml`)
-
-Seams agent, in the existing filters of `MainActivity`:
+**Manifest** (`android/app/src/main/AndroidManifest.xml`, frozen). Already there:
 
 ```xml
-<!-- custom scheme filter: add -->
+<!-- custom scheme filter of MainActivity -->
 <data android:host="reply" />
 <data android:host="invite" />
-<!-- App Link filter: add -->
+<!-- App Link filter of MainActivity -->
 <data android:path="/invite" />
 <data android:path="/invite/" />
-```
 
-and `xmlns:tools="http://schemas.android.com/tools"` on `<manifest>`, plus an empty
-`<!-- platform (push) -->` … `<!-- end platform -->` block inside `<application>`.
-
-platform, inside its block:
-
-```xml
+<!-- platform (push), inside <application> -->
 <service android:name=".push.HandStrudelMessagingService" android:exported="false">
     <intent-filter>
         <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -1771,8 +1973,29 @@ platform, inside its block:
     tools:node="remove" />
 ```
 
-`POST_NOTIFICATIONS` is already declared (line 14). No other permission is needed by any workstream.
-store, stage, discovery, growth: no manifest entries.
+and `xmlns:tools="http://schemas.android.com/tools"` on `<manifest>`. With the init provider removed and auto-init
+off, nothing of Firebase runs unless `FirebaseBootstrap.initIfConfigured` initialises it from the four values.
+
+`POST_NOTIFICATIONS` is already declared. No other permission is needed by any workstream.
+store, stage, discovery, growth: no manifest entries. Platform: none beyond the block above; if the service needs
+another attribute, change only inside the `<!-- platform (push) -->` block and report it.
+
+### 3.5 What changed from the first draft of this section
+
+| First draft | As built | Why |
+|---|---|---|
+| Marked blocks `store (locked sounds)`, `stage (learn)`, `growth (reply)` inside `DefaultAppNavigator.kt` | `LockedSoundFlow.kt`, `LearnFlow.kt`, `ReplyFlow.kt`; the navigator is frozen | Three workstreams would have edited neighbouring lines of one class; git merges adjacent hunks as conflicts. |
+| Five marked blocks at the end of `AppServices.create`; platform blocks in `HandStrudelApplication` and `MainActivity` | `AND/app/launch/*Launch.kt`; the three files are frozen | Same reason. |
+| `createAnalytics` private in `AppServices` | `DefaultAppAnalytics.create` in platform's file | Platform has to change how analytics is built (detail, once-flags) and `AppServices` is frozen. |
+| `CreatorVideoSheet(onPlayAlong, onTrySound)` | `CreatorVideoSheet(onStart, allowsPlayAlong, challenged)` | Learn and Reply would have needed two more callbacks through seven callers owned by two workstreams. |
+| Platform adds the Firebase dependency, BuildConfig fields and manifest entries | Already added by the seams commits | Store also edits `build.gradle.kts`; one editor per file. Verified: the dependency resolves, the manifest merges, the APK builds without any Firebase value. |
+| `wasReply` remembered in memory; undercount after a relaunch accepted | Read from the persisted submission's `reply_to_id` | The data was already on disk. |
+| `postAsReply` starts as `draft.replyTo != null` | Starts `true` | iOS; the value is only used when the draft has a `replyTo`. |
+| `data class LockedSoundOffer` | plain class | iOS gives each offer a fresh id; with value equality a second offer of the same sound would not be a new state. |
+| `isThemeUnlocked` default `!isPremium \|\| isUnlocked(packId)` | `!isPremium \|\| (packId != null && isUnlocked(packId))` | `isUnlocked(null)` is true, which would have unlocked a premium theme that has no pack. |
+| `askAfterMilestone()` in the screening-started callback | At the end of `leaveComposer()` | That is where iOS calls it. |
+| Growth replaces `replyWithTake`; store, stage and growth write the navigator tests | `ReplyFlow` is complete; the frozen core and the reply flow are tested; store and stage add tests for their flow | The reply flow had no open design question. |
+| "There is no Android workflow" (5.1) | `.github/workflows/android.yml` builds and tests every push to `android/**` | The base branch gained it. |
 
 ## 4. Owner-only steps
 
@@ -1857,15 +2080,19 @@ node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supaba
 | #119 moderation | Decoding, every summary and error string, RPC parameters, signed-media request. | Admin gating on a real account, hidden-video playback, actions against real rows. |
 
 Also not covered by anything automatic: Compose layout at large font sizes, TalkBack order, and any 1.0.1 regression
-in audio, camera or recording. There is no Android workflow in `.github/workflows/`; nothing runs these on GitHub
-except the database tests (on `supabase/**` changes).
+in audio, camera or recording. On GitHub, `.github/workflows/android.yml` runs the Rust core tests, the debug
+build and the unit tests on every push to an `android/**` branch, and the database tests run on `supabase/**`
+changes; nothing else runs.
 
 ### 5.2 Before the device session
 
 1. Merge order onto `android/1.0.2`: Seams agent first; then platform, store, stage, discovery, growth (any order
    works; this one keeps each merge small). After each merge run the Gradle command above.
 2. `grep -rn "TODO(" android/app/src/main/java` must show no seam left open, and every composable in
-   `AND/ui/slots/*.kt` and `AND/ui/store/StoreEntryPoints.kt` must have a body.
+   `AND/ui/slots/*.kt` and `AND/ui/store/StoreEntryPoints.kt` must have a body. The stubs in
+   `AND/ui/nav/LockedSoundFlow.kt`, `AND/ui/nav/LearnFlow.kt`, `AND/push/HandStrudelMessagingService.kt` and
+   `AND/app/launch/PlatformLaunch.kt` / `GrowthLaunch.kt` must be filled; an empty `StoreLaunch`, `StageLaunch` or
+   `DiscoveryLaunch` is fine when that workstream starts nothing at launch.
 3. Build two APKs: a debug build with **no** keys (proves the quiet no-op paths), and a build with the RevenueCat
    key, Google client id and Firebase properties.
 4. Test data without touching production: a local Supabase stack (`supabase start`) with the fixtures in `scripts/`
