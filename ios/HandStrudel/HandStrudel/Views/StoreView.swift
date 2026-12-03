@@ -27,6 +27,7 @@ struct StoreView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
+                    if !Purchases.isConfigured { purchasesUnavailable }
                     // Lead with what the player came for, or the plan they're on.
                     if highlight == .plus || (highlight == nil && storeManager.hasSubscription) {
                         plusCard
@@ -109,6 +110,24 @@ struct StoreView: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.bottom, 4)
+    }
+
+    /// Debug, simulator and test builds never connect to the live store (see
+    /// `StoreConfiguration`), so say why nothing here can be bought.
+    private var purchasesUnavailable: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Purchases unavailable")
+                .font(.subheadline.weight(.semibold))
+                .accessibilityIdentifier("store-purchases-unavailable")
+            Text("This test build does not connect to the live store.")
+                .font(.footnote)
+                .foregroundStyle(palette.muted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.surface, in: RoundedRectangle(cornerRadius: 14))
+        .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(palette.border) }
     }
 
     // MARK: - Pro

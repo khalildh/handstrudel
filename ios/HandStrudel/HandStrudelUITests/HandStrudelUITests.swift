@@ -7,6 +7,7 @@ final class HandStrudelUITests: XCTestCase {
     override func setUp() {
         continueAfterFailure = false
         app = XCUIApplication()
+        app.launchEnvironment["HANDSTRUDEL_DISABLE_REVENUECAT"] = "1"
         if ProcessInfo.processInfo.environment["HANDSTRUDEL_OFFLINE_SMOKE"] == "1" {
             app.launchEnvironment["SUPABASE_URL"] = "http://127.0.0.1:1"
             app.launchEnvironment["SUPABASE_ANON_KEY"] = "offline-ui-smoke"
@@ -96,6 +97,23 @@ final class HandStrudelUITests: XCTestCase {
     }
 
     // MARK: - Start Overlay Tests
+
+    func testStoreOfflineBuildDoesNotOpenRevenueCatPaywall() {
+        launchToSession()
+        element("settings-button").tap()
+        let store = app.buttons["Store"]
+        XCTAssertTrue(store.waitForExistence(timeout: 5))
+        store.tap()
+        XCTAssertTrue(element("store-headline").waitForExistence(timeout: 5))
+
+        // The store says why nothing can be bought, and offers no live purchase.
+        XCTAssertTrue(app.staticTexts["Purchases unavailable"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["This test build does not connect to the live store."].exists)
+        let subscribe = element("store-subscribe")
+        XCTAssertTrue(subscribe.exists)
+        XCTAssertFalse(subscribe.isEnabled, "Without RevenueCat there are no products to buy.")
+        XCTAssertFalse(element("store-buy-pro").isEnabled)
+    }
 
     func testLaunch_showsStartOverlay() {
         launchToStart()

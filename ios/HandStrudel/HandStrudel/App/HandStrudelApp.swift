@@ -10,9 +10,10 @@ struct HandStrudelApp: App {
     init() {
         restoreInstrumentAudio()
 
-        // Configure RevenueCat
-        Purchases.logLevel = .error
-        Purchases.configure(withAPIKey: "appl_AtnBabtuGJDXfdcQzvFykpDHfwf")
+        if StoreConfiguration.shouldConfigurePurchases {
+            Purchases.logLevel = .error
+            Purchases.configure(withAPIKey: StoreConfiguration.productionAPIKey)
+        }
 
         // Crash and hang reports (MetricKit), sent only with Usage Analytics turned on.
         CrashDiagnostics.shared.start()

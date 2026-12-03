@@ -332,8 +332,10 @@ final class InviteManager: ObservableObject {
             let rows: [InviteCelebration]? = try? await supabase.rpc("unseen_invite_rewards").execute().value
             if id == accountID, let first = rows?.first {
                 // Pick up the new entitlement now instead of waiting for RevenueCat's cache to expire.
-                Purchases.shared.invalidateCustomerInfoCache()
-                _ = try? await Purchases.shared.customerInfo()
+                if Purchases.isConfigured {
+                    Purchases.shared.invalidateCustomerInfoCache()
+                    _ = try? await Purchases.shared.customerInfo()
+                }
                 celebration = first
             }
         }
