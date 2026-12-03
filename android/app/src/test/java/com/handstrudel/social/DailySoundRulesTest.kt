@@ -187,6 +187,15 @@ class DailySoundRulesTest {
         assertEquals("Dec 5, 2026", DailySoundFormat.abbreviatedDate(Instant.parse("2026-12-05T00:00:00Z"), ZoneOffset.UTC, Locale.US))
     }
 
+    @Test fun theLoanDateIsWrittenInTheOrderOfThePlayersRegion() {
+        // iOS `.formatted(date: .abbreviated, time: .omitted)`: day first in the UK, not the US order.
+        val royal = HAND_THEMES.first { it.id == "purple_gold" }
+        val end = Instant.parse("2026-11-28T18:00:00Z")
+        assertEquals("28 Nov 2026", DailySoundFormat.abbreviatedDate(end, ZoneOffset.UTC, Locale.UK))
+        assertEquals("Royal hand theme unlocked until 28 Nov 2026", DailySoundText.themeLoan(royal, end, ZoneOffset.UTC, Locale.UK))
+        assertEquals("Nov 28, 2026", DailySoundFormat.abbreviatedDate(end, ZoneOffset.UTC, Locale.US))
+    }
+
     @Test fun badgeAndProfileCopy() {
         assertEquals("No streak badges yet", DailySoundText.badgesLabel(emptyList()))
         assertEquals("Streak badges: 3 days", DailySoundText.badgesLabel(listOf(3)))

@@ -19,6 +19,7 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import java.time.format.TextStyle
 import java.util.Locale
 
@@ -177,9 +178,13 @@ object DailySoundFormat {
     fun weekday(day: String, locale: Locale = Locale.getDefault()): String? =
         runCatching { LocalDate.parse(day) }.getOrNull()?.dayOfWeek?.getDisplayName(TextStyle.FULL, locale)
 
-    /** Foundation `date.formatted(date: .abbreviated, time: .omitted)` in en: "Nov 28, 2026". */
+    /**
+     * Foundation `date.formatted(date: .abbreviated, time: .omitted)`: the date with a short
+     * month name, in the order [locale] writes it ("Nov 28, 2026" in the US, "28 Nov 2026" in
+     * the UK).
+     */
     fun abbreviatedDate(instant: Instant, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String =
-        DateTimeFormatter.ofPattern("MMM d, yyyy", locale).format(instant.atZone(zone))
+        DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale).format(instant.atZone(zone))
 }
 
 /** The copy of iOS `DailySoundCard`, `DailyStreakSummary`, `DailyBadgeRow`, the profile strip and `DailyTakeHint`. */
