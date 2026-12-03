@@ -9,6 +9,8 @@ const stubs = {
   "sightengine.ts": `export const screenUpload = async () => "ok";`,
   "private-video.ts": `export const readPrivateVideo = async () => new Uint8Array();`,
   "video-rollout.ts": `export const videoUploadsEnabledFor = () => true;`,
+  "invite-grant-store.ts": `export const grantInviteRewardsFor = async () => {};`,
+  "moderation.ts": `export const bannedMessage = "banned"; export const isAccountBanned = async () => false;`,
 };
 export async function resolve(spec, ctx, next) {
   const name = spec.split("/").pop();
