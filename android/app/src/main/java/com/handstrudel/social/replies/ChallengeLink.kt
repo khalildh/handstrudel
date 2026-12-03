@@ -39,6 +39,11 @@ object ReplyText {
     const val CHALLENGE_NO_SOUND = "This post doesn't share a playable sound, so it can't be answered with a take."
     const val REPLY_CREDIT_HINT = "Opens the post this take answers"
     const val REPLY_COUNT_HINT = "Opens this post with its replies"
+    const val REPLY_SOUND_HINT = "Opens this sound and posts your next take as a reply"
+
+    /** The feed's notices when the post a take answers can't be opened (the ones "Inspired by" shows). */
+    const val PARENT_UNAVAILABLE = "The original performance is unavailable."
+    const val PARENT_FAILED = "Couldn't open the original performance."
     const val STOP_REPLYING = "Stop replying"
 
     /** "Reply to @user": the credit on a reply and the composer's toggle. */

@@ -24,6 +24,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -82,6 +84,9 @@ fun ReplyCreditButton(
  * video asks for the compact style the Compose way, by providing a small text style: the feed
  * cell wraps the call in `ProvideTextStyle(TextStyle(fontSize = 12.sp))` and gets the iOS feed
  * look (caption size, media accent, or its own `LocalContentColor` when it provides one).
+ *
+ * A parent that is gone or didn't load: the feed says so with the notices it shows for
+ * "Inspired by" (iOS `openSource`); the post detail stays as it is (iOS `try?`).
  */
 @Composable
 fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Video) -> Unit) {
@@ -107,12 +112,14 @@ fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Vide
             scope.launch {
                 try {
                     val parent = feed.video(parentId)
-                    // The same two lines the feed shows for "Inspired by" (iOS `openSource`).
-                    if (parent == null) navigator.showNotice("The original performance is unavailable.", 2500) else onOpenParent(parent)
+                    when {
+                        parent != null -> onOpenParent(parent)
+                        compactSize != null -> navigator.showNotice(ReplyText.PARENT_UNAVAILABLE, 2500)
+                    }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    navigator.showNotice("Couldn't open the original performance.", 2500)
+                    if (compactSize != null) navigator.showNotice(ReplyText.PARENT_FAILED, 2500)
                 } finally {
                     loading = false
                 }
@@ -146,7 +153,8 @@ fun ReplyCount(video: Video, modifier: Modifier = Modifier, onOpen: () -> Unit) 
  * "Reply with a take" (iOS `reply-with-take`): nothing when the post has no playable sound or
  * no username. [onStart] gets `PerformanceStart.Reply`; the caller pauses and closes its sheet,
  * then starts it. [prominent] is the post detail's full-width accent button (iOS
- * `StudioActionStyle`); false is the sound page's outlined one (iOS `ProfileActionStyle`).
+ * `StudioActionStyle`); false is the sound page's outlined one (iOS `ProfileActionStyle`), which
+ * also carries the sound page's hint.
  */
 @Composable
 fun ReplyWithTakeButton(
@@ -161,6 +169,10 @@ fun ReplyWithTakeButton(
     if (prominent) {
         StudioActionButton(ReplyText.REPLY_WITH_TAKE, onClick = start, modifier = modifier.testTag(tag), icon = Icons.AutoMirrored.Outlined.Reply)
     } else {
-        ProfileActionButton(ReplyText.REPLY_WITH_TAKE, onClick = start, modifier = modifier.testTag(tag), icon = Icons.AutoMirrored.Outlined.Reply)
+        ProfileActionButton(
+            ReplyText.REPLY_WITH_TAKE, onClick = start, icon = Icons.AutoMirrored.Outlined.Reply,
+            // iOS hint "Opens this sound and posts your next take as a reply".
+            modifier = modifier.testTag(tag).semantics { onClick(label = "open this sound and post your next take as a reply") { start(); true } },
+        )
     }
 }

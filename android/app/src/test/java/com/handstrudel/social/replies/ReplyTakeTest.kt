@@ -87,7 +87,10 @@ class ReplyTakeTest {
         )
         assertEquals("Opens the post this take answers", ReplyText.REPLY_CREDIT_HINT)
         assertEquals("Opens this post with its replies", ReplyText.REPLY_COUNT_HINT)
+        assertEquals("Opens this sound and posts your next take as a reply", ReplyText.REPLY_SOUND_HINT)
         assertEquals("Stop replying", ReplyText.STOP_REPLYING)
+        assertEquals("The original performance is unavailable.", ReplyText.PARENT_UNAVAILABLE)
+        assertEquals("Couldn't open the original performance.", ReplyText.PARENT_FAILED)
     }
 
     @Test fun creditToggleAndPillNameTheParentAuthor() {
