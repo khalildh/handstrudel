@@ -346,8 +346,9 @@ dependencies {
     // --- end social ---
 
     // --- store ---
+    // The store screen is our own (ui/store/StoreScreen.kt), so RevenueCat's paywall UI
+    // (purchases-ui) is not needed.
     implementation("com.revenuecat.purchases:purchases:8.10.8")
-    implementation("com.revenuecat.purchases:purchases-ui:8.10.8")
     // --- end store ---
 
     // 1.0.2 workstreams (docs/android-1.0.2-parity.md 3.4). stage, discovery and growth need
