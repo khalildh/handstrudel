@@ -6,10 +6,21 @@ data class StoreState(
     val products: List<StoreProduct> = emptyList(),
     val isLoading: Boolean = false,
     val isRestoring: Boolean = false,
+    /**
+     * The product being bought, from the tap until the purchase has ended. A purchase outlives
+     * the screen that started it, so every store screen reads its busy state from here.
+     */
     val purchasingProductId: String? = null,
     /** Active entitlement ids: `pro`, `plus_features`, `studio_pack`, `party_pack`, `kit_808`, `kit_electronic`. */
     val activeEntitlements: Set<String> = emptySet(),
+    /**
+     * Why the last purchase failed. It and [isPurchasePending] say how a purchase ended, for a
+     * store screen that did not start it; both are cleared when the next purchase starts and
+     * when the store is reloaded.
+     */
     val lastError: String? = null,
+    /** The last purchase ended with Google Play still waiting for the payment ([StoreCopy.PENDING]). */
+    val isPurchasePending: Boolean = false,
     /** iOS `purchasedIds`: legacy product ids of active entitlements + every purchased product id. */
     val purchasedIds: Set<String> = emptySet(),
     /** Active subscription product ids (any store in the RevenueCat project). */

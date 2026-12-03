@@ -11,6 +11,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -231,6 +232,10 @@ class StoreManager(
      * the customer info is asked from the server, not from RevenueCat's cache, so an entitlement
      * granted a moment ago (an invite reward) is there when this returns. Offline, the last known
      * info stays.
+     *
+     * The products and the customer info are two round trips (Google Play, RevenueCat's server)
+     * and neither waits for the other: the prices show, and the buy buttons enable, as soon as
+     * Play answers (iOS asks for the products first).
      */
     override suspend fun refresh() {
         val backend = backend ?: run {
@@ -238,19 +243,22 @@ class StoreManager(
             _state.update { it.copy(products = emptyList(), lastError = null) }
             return
         }
-        // A failure from an earlier purchase shouldn't greet the next visit.
-        _state.update { it.copy(isLoading = true, lastError = null) }
+        // How an earlier purchase ended shouldn't greet the next visit.
+        _state.update { it.copy(isLoading = true, lastError = null, isPurchasePending = false) }
         try {
-            refreshCustomerInfo(fresh = true)
-            // Fetch everything on sale directly: the Pro button needs the one-time product too.
-            val products = try {
-                backend.products(ProductIds.playFetchIds)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                emptyList()
+            // Returns once both are done.
+            coroutineScope {
+                launch { refreshCustomerInfo(fresh = true) }
+                // Fetch everything on sale directly: the Pro button needs the one-time product too.
+                val products = try {
+                    backend.products(ProductIds.playFetchIds)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+                _state.update { it.copy(products = products) }
             }
-            _state.update { it.copy(products = products) }
         } finally {
             _state.update { it.copy(isLoading = false) }
         }
@@ -273,17 +281,23 @@ class StoreManager(
      * iOS `purchase(productId:)`: fetches the product on demand if it hasn't been loaded yet
      * (instead of failing silently), then buys it. `purchase_started` is recorded once there is
      * a product to buy and `purchase_completed` when the purchase finished and was not cancelled.
+     *
+     * The screen that asked may be gone when the purchase ends, and what it would have shown
+     * with it. So the purchase is also in [state] from start to end, for whichever store screen
+     * is showing by then: [StoreState.purchasingProductId] while it runs, then
+     * [StoreState.lastError] if it failed or [StoreState.isPurchasePending] if Google Play is
+     * waiting for the payment.
      */
     override suspend fun purchase(activity: Activity, productId: String): PurchaseResult {
         val backend = backend ?: return failed(StoreCopy.PURCHASES_UNAVAILABLE)
-        // Google Play's sheet covers the app and the screen that asked may go away meanwhile (a
-        // rotation, or the store closing itself as soon as the item unlocks). A purchase that
-        // was started is followed to its end whatever happens to the caller.
+        // Google Play's sheet covers the app and the screen that asked may go away meanwhile (the
+        // activity is recreated, or the store closes itself as soon as the item unlocks). A
+        // purchase that was started is followed to its end whatever happens to the caller.
         return withContext(NonCancellable) { buy(backend, activity, productId) }
     }
 
     private suspend fun buy(backend: PurchasesBackend, activity: Activity, productId: String): PurchaseResult {
-        _state.update { it.copy(purchasingProductId = productId, lastError = null) }
+        _state.update { it.copy(purchasingProductId = productId, lastError = null, isPurchasePending = false) }
         return try {
             if (!isLoaded(productId) && !loadOnDemand(backend, productId)) {
                 return failed(StoreCopy.productUnavailable(productId))
@@ -295,6 +309,7 @@ class StoreManager(
         } catch (e: StoreCancelledException) {
             PurchaseResult.Cancelled
         } catch (e: StorePendingException) {
+            _state.update { it.copy(isPurchasePending = true) }
             PurchaseResult.Pending
         } catch (e: CancellationException) {
             throw e

@@ -1,10 +1,16 @@
 package com.handstrudel.ui.store
 
 import com.handstrudel.store.Entitlements
+import com.handstrudel.store.LockedSoundOffer
 import com.handstrudel.store.ProductIds
+import com.handstrudel.store.PurchaseResult
+import com.handstrudel.store.StoreGate
 import com.handstrudel.store.StoreOffer
 import com.handstrudel.store.StorePeriod
 import com.handstrudel.store.StoreProduct
+import com.handstrudel.store.StoreState
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
 import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
@@ -36,6 +42,12 @@ data class StorePresentation(
         fun proPaywall(title: String = PRO_PAYWALL_TITLE, detail: String = PRO_PAYWALL_DETAIL) =
             StorePresentation(StoreOffer.PRO, title, detail, unlocks = ProductIds.PRO)
 
+        /**
+         * The unlock screen of a posted sound (iOS `ContentView`:
+         * `proPaywall(storeManager:title: offer.title, detail: offer.detail)`).
+         */
+        fun lockedSound(offer: LockedSoundOffer) = proPaywall(offer.title, offer.detail)
+
         /** iOS `upgradeSheet(packId:)`: the store opened from any locked item, featuring the plan that unlocks it. */
         fun upgrade(packId: String) = when (Entitlements.offer(packId)) {
             StoreOffer.PLUS -> StorePresentation(
@@ -49,6 +61,57 @@ data class StorePresentation(
                 unlocks = packId,
             )
         }
+    }
+}
+
+/** iOS `isTargetUnlocked`: the locked item that opened the store is now playable. Never true for the plain store. */
+fun StorePresentation.isTargetUnlocked(store: StoreGate): Boolean = unlocks?.let(store::isUnlocked) ?: false
+
+/**
+ * iOS `.onChange(of: isTargetUnlocked) { unlocked in if unlocked { dismiss() } }`: the store
+ * closes itself when the item it was opened for goes from locked to unlocked while it is open (a
+ * purchase, a restore, an invite reward). Opened for something that is already unlocked, it
+ * stays open.
+ */
+class UnlockWatch(private var wasUnlocked: Boolean) {
+    /** Takes the current answer; true when it just turned from locked to unlocked. */
+    fun turnedUnlocked(isUnlocked: Boolean): Boolean {
+        val turned = isUnlocked && !wasUnlocked
+        wasUnlocked = isUnlocked
+        return turned
+    }
+}
+
+/**
+ * The product whose purchase is running, for the spinner on its button and for disabling every
+ * buy button (iOS `purchasing`): what the manager has in flight, whoever started it, else what
+ * was just tapped on this screen.
+ */
+fun purchaseInFlight(published: String?, tappedHere: String?): String? = published ?: tappedHere
+
+/**
+ * How purchases end, for a store screen to show: [PurchaseResult.Failed] for the alert and
+ * [PurchaseResult.Pending] for the notice, read from what the manager publishes
+ * ([StoreState.lastError], [StoreState.isPurchasePending]).
+ *
+ * A purchase is followed to its end whatever happens to the screen that started it
+ * (`StoreManager.purchase`), so the screen that is showing when it ends may not be the one that
+ * asked: the store was closed and opened again meanwhile, or the activity was recreated under
+ * Google Play's sheet. The call's result goes to the screen that is gone; the one that is
+ * showing gets it from here.
+ *
+ * What the state already says when watching starts is skipped: a purchase that ended before this
+ * visit is not news (on iOS the alert belongs to the sheet that was up).
+ */
+fun Flow<StoreState>.purchaseEndings(): Flow<PurchaseResult> = flow {
+    var before: StoreState? = null
+    collect { now ->
+        val was = before
+        before = now
+        if (was == null) return@collect
+        val error = now.lastError
+        if (error != null && error != was.lastError) emit(PurchaseResult.Failed(error))
+        if (now.isPurchasePending && !was.isPurchasePending) emit(PurchaseResult.Pending)
     }
 }
 

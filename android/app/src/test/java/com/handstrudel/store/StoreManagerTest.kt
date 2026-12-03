@@ -385,6 +385,104 @@ class StoreManagerTest {
         assertNull(store.state.value.purchasingProductId)
     }
 
+    @Test fun aFailureStaysInTheStateWhenTheScreenThatAskedIsGone() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        val started = CompletableDeferred<Unit>()
+        val playSheet = CompletableDeferred<CustomerSnapshot>()
+        backend.purchaseHandler = {
+            started.complete(Unit)
+            playSheet.await()
+        }
+        val store = store(backend)
+
+        val screen = launch { store.purchase(Activity(), ProductIds.PRO) }
+        started.await()
+        screen.cancel()
+
+        playSheet.completeExceptionally(IllegalStateException("Payment declined"))
+        screen.join()
+        // The screen that asked is gone and can show nothing; the next one reads it here.
+        assertEquals("Payment declined", store.state.value.lastError)
+        assertNull(store.state.value.purchasingProductId)
+        assertFalse(store.hasProAccess)
+    }
+
+    @Test fun aPendingPurchaseIsInTheState() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.purchaseHandler = { throw StorePendingException() }
+        val store = store(backend)
+        assertFalse(store.state.value.isPurchasePending)
+
+        assertEquals(PurchaseResult.Pending, store.purchase(Activity(), ProductIds.PRO))
+        assertTrue(store.state.value.isPurchasePending)
+        assertNull(store.state.value.lastError)
+        assertNull(store.state.value.purchasingProductId)
+    }
+
+    @Test fun aPendingPurchaseStaysInTheStateWhenTheScreenThatAskedIsGone() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        val started = CompletableDeferred<Unit>()
+        val playSheet = CompletableDeferred<CustomerSnapshot>()
+        backend.purchaseHandler = {
+            started.complete(Unit)
+            playSheet.await()
+        }
+        val store = store(backend)
+
+        val screen = launch { store.purchase(Activity(), ProductIds.PLUS_YEARLY) }
+        started.await()
+        screen.cancel()
+        assertFalse(store.state.value.isPurchasePending)
+
+        playSheet.completeExceptionally(StorePendingException())
+        screen.join()
+        assertTrue(store.state.value.isPurchasePending)
+        assertNull(store.state.value.purchasingProductId)
+    }
+
+    @Test fun theNextPurchaseClearsHowTheLastOneEnded() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        val store = store(backend)
+
+        backend.purchaseHandler = { throw StorePendingException() }
+        store.purchase(Activity(), ProductIds.PRO)
+        assertTrue(store.state.value.isPurchasePending)
+
+        // The next one is still in Google Play's sheet: nothing is pending or failed any more.
+        val started = CompletableDeferred<Unit>()
+        val playSheet = CompletableDeferred<CustomerSnapshot>()
+        backend.purchaseHandler = {
+            started.complete(Unit)
+            playSheet.await()
+        }
+        val running = async { store.purchase(Activity(), ProductIds.PRO) }
+        started.await()
+        assertFalse(store.state.value.isPurchasePending)
+        assertEquals(ProductIds.PRO, store.state.value.purchasingProductId)
+
+        playSheet.completeExceptionally(IllegalStateException("Payment declined"))
+        assertEquals(PurchaseResult.Failed("Payment declined"), running.await())
+        assertEquals("Payment declined", store.state.value.lastError)
+        assertFalse(store.state.value.isPurchasePending)
+
+        // And a purchase that goes through leaves neither.
+        backend.purchaseHandler = { customer(it, listOf(Entitlements.PRO)) }
+        assertEquals(PurchaseResult.Success, store.purchase(Activity(), ProductIds.PRO))
+        assertNull(store.state.value.lastError)
+        assertFalse(store.state.value.isPurchasePending)
+    }
+
+    @Test fun aCancelledPurchaseLeavesNothingInTheState() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.purchaseHandler = { throw StoreCancelledException() }
+        val store = store(backend)
+
+        assertEquals(PurchaseResult.Cancelled, store.purchase(Activity(), ProductIds.PRO))
+        assertNull(store.state.value.lastError)
+        assertFalse(store.state.value.isPurchasePending)
+        assertNull(store.state.value.purchasingProductId)
+    }
+
     // Refresh
 
     @Test fun refresh_loadsWhatIsOnSale() = runTest(UnconfinedTestDispatcher()) {
@@ -434,6 +532,84 @@ class StoreManagerTest {
 
         store.refresh()
         assertNull(store.state.value.lastError)
+    }
+
+    @Test fun refresh_clearsAStalePendingNotice() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.purchaseHandler = { throw StorePendingException() }
+        val store = store(backend)
+        store.purchase(Activity(), ProductIds.PRO)
+        assertTrue(store.state.value.isPurchasePending)
+
+        store.refresh()
+        assertFalse(store.state.value.isPurchasePending)
+    }
+
+    @Test fun refresh_showsThePricesWithoutWaitingForTheCustomerInfo() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        val server = CompletableDeferred<Unit>()
+        // RevenueCat's server takes its time; Google Play has the products at once.
+        val slow = object : PurchasesBackend by backend {
+            override suspend fun customerInfo(fresh: Boolean): CustomerSnapshot {
+                if (fresh) server.await()
+                return backend.customerInfo(fresh)
+            }
+        }
+        val store = StoreManager(slow, scope = backgroundScope, debug = null)
+
+        val running = async { store.refresh() }
+        // The buy buttons have their products while the customer info is still on its way.
+        assertEquals(
+            listOf(ProductIds.PRO, ProductIds.PLUS_MONTHLY, ProductIds.PLUS_YEARLY),
+            store.state.value.products.map { it.id },
+        )
+        assertEquals(listOf(listOf(ProductIds.PRO, ProductIds.PLUS_SUBSCRIPTION)), backend.productFetches)
+        assertTrue(store.state.value.isLoading)
+        assertFalse(running.isCompleted)
+        assertFalse(store.hasPlusFeatures)
+
+        // An invite reward was granted meanwhile: it is there when refresh() returns.
+        backend.info = CustomerSnapshot(activeEntitlements = setOf(Entitlements.PRO, Entitlements.PLUS_FEATURES))
+        server.complete(Unit)
+        running.await()
+        assertTrue(store.hasPlusFeatures)
+        assertEquals(listOf(false, true), backend.customerInfoFetches)
+        assertFalse(store.state.value.isLoading)
+    }
+
+    @Test fun refresh_appliesTheCustomerInfoWithoutWaitingForThePrices() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        val play = CompletableDeferred<Unit>()
+        val slow = object : PurchasesBackend by backend {
+            override suspend fun products(ids: List<String>): List<StoreProduct> {
+                play.await()
+                return backend.products(ids)
+            }
+        }
+        val store = StoreManager(slow, scope = backgroundScope, debug = null)
+        backend.info = customer(ProductIds.PRO, listOf(Entitlements.PRO))
+
+        val running = async { store.refresh() }
+        assertTrue(store.hasProAccess)
+        assertTrue(store.ownsPro)
+        assertTrue(store.state.value.products.isEmpty())
+        assertTrue(store.state.value.isLoading)
+
+        play.complete(Unit)
+        running.await()
+        assertEquals(3, store.state.value.products.size)
+        assertFalse(store.state.value.isLoading)
+    }
+
+    @Test fun refresh_withTheServerUnreachable_stillLoadsThePrices() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend(customer(ProductIds.PRO, listOf(Entitlements.PRO)))
+        val store = store(backend)
+
+        backend.customerInfoError = IOException("offline")
+        store.refresh()
+        assertEquals(3, store.state.value.products.size)
+        assertTrue(store.hasProAccess)
+        assertFalse(store.state.value.isLoading)
     }
 
     @Test fun refresh_showsLoadingWhileItRuns() = runTest(UnconfinedTestDispatcher()) {

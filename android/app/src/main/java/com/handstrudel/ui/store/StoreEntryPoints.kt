@@ -15,7 +15,15 @@ import com.handstrudel.ui.nav.DefaultAppNavigator
  * started through the navigator, which makes the offer ([LockedSoundPaywallHost]).
  */
 object StoreEntryPoints {
-    /** iOS `proPaywall(title:detail:)`: the store opened from a locked music item. */
+    /**
+     * iOS `proPaywall(title:detail:)`: the store opened from a locked music item.
+     *
+     * TODO(stage): the Instrument, Scale and Chord Progression pickers on Music home
+     * (`ui/studio/pickers/Pickers.kt`) should open this, as iOS `StartOverlayView` does with
+     * `proPaywall(storeManager:)`. Today they go through `rememberPaywallHost()` to
+     * `PaywallSheet(packId)`, which is the control sheet's `upgradeSheet(packId:)`: the same
+     * screen with another detail line ("This is part of Pro: …").
+     */
     @Composable
     fun ProPaywall(
         title: String = "Unlock every sound",
@@ -45,7 +53,7 @@ object StoreEntryPoints {
         val current = offer ?: return
         // Each offer gets its own sheet (iOS `.sheet(item:)`).
         key(current) {
-            ProPaywall(title = current.title, detail = current.detail, onDismiss = navigator::onLockedSoundDismissed)
+            Show(StorePresentation.lockedSound(current), onDismiss = navigator::onLockedSoundDismissed)
         }
     }
 

@@ -154,42 +154,54 @@ fun StoreContent(
     val ownsPro = store.ownsPro
     val hasProAccess = store.hasProAccess
     val hasSubscription = store.hasSubscription
-    val isTargetUnlocked = presentation.unlocks?.let(store::isUnlocked) ?: false
+    val isTargetUnlocked = presentation.isTargetUnlocked(store)
 
     var plan by rememberSaveable { mutableStateOf(StorePlan.YEARLY) }
-    var purchasing by remember { mutableStateOf<String?>(null) }
+    // What was tapped here, until the manager reports the purchase itself.
+    var tapped by remember { mutableStateOf<String?>(null) }
+    // A purchase outlives this screen (`StoreManager.purchase`), so the one in flight may have
+    // been started by a screen that is gone: the busy state comes from the manager.
+    val purchasing = purchaseInFlight(state.purchasingProductId, tapped)
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var pendingNotice by remember { mutableStateOf(false) }
 
+    fun show(result: PurchaseResult) {
+        when (result) {
+            // Backing out of Google Play's sheet isn't an error worth showing.
+            PurchaseResult.Success, PurchaseResult.Cancelled -> Unit
+            // Play can leave a purchase pending; say so instead of looking like nothing happened.
+            PurchaseResult.Pending -> pendingNotice = true
+            is PurchaseResult.Failed -> errorMessage = result.message
+        }
+    }
+
     // iOS `.task { await storeManager.loadProducts() }`: always reload, a failed load leaves products missing.
     LaunchedEffect(store) { store.refresh() }
+    // A purchase that ends while this screen is up is shown here, whichever screen started it.
+    LaunchedEffect(store) { store.state.purchaseEndings().collect { show(it) } }
     // iOS `.onAppear { Funnel.storeViewed() }`.
     LaunchedEffect(Unit) { Funnel.storeViewed() }
     // iOS `.onChange(of: isTargetUnlocked)`: the locked item that opened the store is now playable.
-    val wasTargetUnlocked = remember { mutableStateOf(isTargetUnlocked) }
+    val unlockWatch = remember { UnlockWatch(isTargetUnlocked) }
     val dismiss by rememberUpdatedState(onDismiss)
     LaunchedEffect(isTargetUnlocked) {
-        if (isTargetUnlocked && !wasTargetUnlocked.value) dismiss()
-        wasTargetUnlocked.value = isTargetUnlocked
+        if (unlockWatch.turnedUnlocked(isTargetUnlocked)) dismiss()
     }
 
     fun product(id: String): StoreProduct? = state.products.firstOrNull { it.id == id }
 
     fun buy(productId: String) {
+        // One purchase at a time. The buttons are disabled while one runs; this also covers a
+        // second tap that lands before they are redrawn.
+        if (purchaseInFlight(store.state.value.purchasingProductId, tapped) != null) return
         val activity = context.findActivity() ?: return
-        purchasing = productId
+        tapped = productId
         pendingNotice = false
         scope.launch {
             try {
-                when (val result = store.purchase(activity, productId)) {
-                    // Backing out of Google Play's sheet isn't an error worth showing.
-                    PurchaseResult.Success, PurchaseResult.Cancelled -> Unit
-                    // Play can leave a purchase pending; say so instead of looking like nothing happened.
-                    PurchaseResult.Pending -> pendingNotice = true
-                    is PurchaseResult.Failed -> errorMessage = result.message
-                }
+                show(store.purchase(activity, productId))
             } finally {
-                purchasing = null
+                tapped = null
             }
         }
     }
