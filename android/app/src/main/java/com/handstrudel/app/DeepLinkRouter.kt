@@ -20,9 +20,17 @@ object DeepLinkRouter {
 
     fun linkFromUrl(url: String?): PerformanceLink? = url?.let(PerformanceLink::parse)
 
+    /**
+     * The URL carried by a VIEW intent (custom scheme or App Link), or null. 1.0.2: the
+     * activity hands it to `AppNavigator.openLink`, which also knows invite links.
+     */
+    fun urlFrom(intent: Intent?): String? = if (intent?.action == Intent.ACTION_VIEW) intent.dataString else null
+
     /** What opening [link] does once the post has been fetched (iOS `openPerformance` switch). */
     sealed interface Outcome {
         data class ShowPost(val video: Video) : Outcome
+        /** The post, opened from a "Challenge a friend" link (iOS `linkedChallenge`). */
+        data class ShowChallenge(val video: Video) : Outcome
         data class ShowComments(val video: Video) : Outcome
         data class PlayAlong(val video: Video) : Outcome
         data class TrySound(val setup: SoundSetup) : Outcome
@@ -39,6 +47,7 @@ object DeepLinkRouter {
     /** [video] is the fetch result (null = missing/hidden). Exact iOS strings. */
     fun resolve(link: PerformanceLink, video: Video?): Outcome = when (link) {
         is PerformanceLink.Watch -> video?.let(Outcome::ShowPost) ?: Outcome.Error(POST_UNAVAILABLE)
+        is PerformanceLink.Challenge -> video?.let(Outcome::ShowChallenge) ?: Outcome.Error(POST_UNAVAILABLE)
         is PerformanceLink.Comments ->
             if (video != null && video.commentsEnabled != null) Outcome.ShowComments(video)
             else Outcome.Error(COMMENTS_UNAVAILABLE)

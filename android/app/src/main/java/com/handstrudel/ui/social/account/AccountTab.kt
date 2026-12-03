@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.PlatformSlots
 import com.handstrudel.ui.social.ProfileActionButton
 import com.handstrudel.ui.social.ProfileEyebrow
 import com.handstrudel.ui.social.SocialMaterialTheme
@@ -159,6 +160,8 @@ fun AccountTab() {
     when (sheet) {
         AccountSheet.APPEARANCE -> StudioThemePickerSheet(onDismiss = { sheet = null })
         AccountSheet.USAGE_ANALYTICS -> com.handstrudel.ui.settings.UsageAnalyticsScreen(onDismiss = { sheet = null })
+        // 1.0.2 slot (platform): the Notifications settings sheet. Do not move.
+        AccountSheet.NOTIFICATIONS -> PlatformSlots.NotificationSettingsSheet(onDismiss = { sheet = null })
         AccountSheet.BLOCKED -> BlockedUsersScreen(onDismiss = { sheet = null })
         AccountSheet.DELETE_ACCOUNT -> DeleteAccountDialog(onDismiss = { sheet = null }, onConfirm = {
             sheet = null
@@ -171,8 +174,7 @@ fun AccountTab() {
     if (showDeletionFailure) AccountDeletionUnconfirmedDialog { showDeletionFailure = false }
     playing?.let { video ->
         CreatorVideoSheet(video, onDismiss = { playing = null }, allowsSharing = video.hidden != true,
-            playlist = portfolio.videos.collectAsState().value,
-            onPlayAlong = { start(PerformanceStart.Backing(it)) }, onTrySound = { start(PerformanceStart.Preset(it)) })
+            playlist = portfolio.videos.collectAsState().value, onStart = { start(it) })
     }
     SocialMaterialTheme {
         confirmDeleteVideo?.let { video ->

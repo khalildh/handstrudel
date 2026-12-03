@@ -210,9 +210,7 @@ fun PerformanceLibraryScreen(kind: LibraryKind, onDismiss: () -> Unit, onRemove:
         }
     }
     selected?.let { video ->
-        CreatorVideoSheet(video, onDismiss = { selected = null },
-            onPlayAlong = { selected = null; onStart(PerformanceStart.Backing(it)) },
-            onTrySound = { selected = null; onStart(PerformanceStart.Preset(it)) })
+        CreatorVideoSheet(video, onDismiss = { selected = null }, onStart = { selected = null; onStart(it) })
     }
 }
 

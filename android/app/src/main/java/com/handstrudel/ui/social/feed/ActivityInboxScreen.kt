@@ -173,7 +173,7 @@ private fun NotificationPerformance(item: CreatorActivity, onDismiss: () -> Unit
     val resolved = video
     if (resolved != null) {
         CreatorVideoSheet(resolved, onDismiss = onDismiss, notification = item, onNotificationRead = onRead,
-            onTrySound = { onDismiss(); onStart(PerformanceStart.Preset(it)) })
+            onStart = { onDismiss(); onStart(it) }, allowsPlayAlong = false)
     } else {
         SocialScreen("Performance", onDismiss, dismissOnLeading = true) {
             Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {

@@ -176,8 +176,6 @@ fun PostSearchScreen(onDismiss: () -> Unit, onStart: (PerformanceStart) -> Unit)
         }
     }
     opened?.let { video ->
-        CreatorVideoSheet(video, onDismiss = { opened = null },
-            onPlayAlong = { opened = null; onStart(PerformanceStart.Backing(it)) },
-            onTrySound = { opened = null; onStart(PerformanceStart.Preset(it)) })
+        CreatorVideoSheet(video, onDismiss = { opened = null }, onStart = { opened = null; onStart(it) })
     }
 }

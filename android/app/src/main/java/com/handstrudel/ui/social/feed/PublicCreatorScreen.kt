@@ -165,9 +165,7 @@ fun PublicCreatorScreen(creatorId: UUID, onDismiss: () -> Unit, onFollowChange: 
         }
     }
     opened?.let { video ->
-        CreatorVideoSheet(video, onDismiss = { opened = null }, playlist = videos,
-            onPlayAlong = { opened = null; onStart(PerformanceStart.Backing(it)) },
-            onTrySound = { opened = null; onStart(PerformanceStart.Preset(it)) })
+        CreatorVideoSheet(video, onDismiss = { opened = null }, playlist = videos, onStart = { opened = null; onStart(it) })
     }
     if (signIn) SignInSheet(onDismiss = { signIn = false }, reason = "Sign in to follow this creator.")
 }

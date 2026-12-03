@@ -4,7 +4,10 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.handstrudel.engine.PlayInput
 import com.handstrudel.models.SoundSetup
+import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.PerformanceLink
+import com.handstrudel.social.model.ReplyTakeRequest
+import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.social.model.Video
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +40,36 @@ interface AppNavigator {
     /** "Play this sound": errors if a session is running. */
     fun trySharedSound(setup: SoundSetup)
 
+    // ---- 1.0.2 (seam S3). All with defaults, so fakes keep compiling. --------------------
+
+    /**
+     * "Play this sound", then run [onRunning] once when that session is running (iOS
+     * `pendingLearn` / `pendingReply`). The action is dropped when the session does not start
+     * (one is already running, the setup is unavailable, the engine fails), unless the sound's
+     * unlock screen is up: then it waits for the unlock. Fakes ignore [onRunning].
+     */
+    fun trySharedSound(setup: SoundSetup, onRunning: () -> Unit) = trySharedSound(setup)
+
+    /** "Learn to play" (#104): opens the post's sound, then teaches its notes. Default: just opens the sound. */
+    fun learnToPlay(request: LearnToPlayRequest) = trySharedSound(request.setup)
+
+    /** "Reply with a take" (#116): opens the post's sound; the next take answers it. Default: just opens the sound. */
+    fun replyWithTake(request: ReplyTakeRequest) = trySharedSound(request.setup)
+
+    /** The post the running session answers (iOS `replyTarget`), or null. */
+    val replyTarget: StateFlow<ReplyTarget?> get() = NO_REPLY_TARGET
+
+    /** The "Replying to @user" pill's cancel button: the next take is an ordinary post. */
+    fun cancelReply() = Unit
+
+    /**
+     * iOS `openSocialLink`: an invite link is captured first, then a performance link is
+     * opened. True when the URL was one of ours.
+     */
+    fun openLink(url: String): Boolean = false
+
+    // --------------------------------------------------------------------------------------
+
     /** "Play along": delegates to `capture.prepareBacking`, switches to Music. */
     fun prepareBacking(video: Video)
 
@@ -64,6 +97,7 @@ interface AppNavigator {
 }
 
 private val NOT_STARTING: StateFlow<Boolean> = MutableStateFlow(false)
+private val NO_REPLY_TARGET: StateFlow<ReplyTarget?> = MutableStateFlow(null)
 
 val LocalAppNavigator: ProvidableCompositionLocal<AppNavigator> =
     staticCompositionLocalOf { error("LocalAppNavigator not provided") }

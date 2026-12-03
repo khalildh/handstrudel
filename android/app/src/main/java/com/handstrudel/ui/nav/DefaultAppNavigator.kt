@@ -7,14 +7,20 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import com.handstrudel.app.AppServices
 import com.handstrudel.app.DeepLinkRouter
+import com.handstrudel.app.Funnel
+import com.handstrudel.app.LinkHooks
 import com.handstrudel.engine.CameraIssue
 import com.handstrudel.engine.PlayInput
 import com.handstrudel.engine.StudioMode
 import com.handstrudel.models.ScaleSelection
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.SocialEntryPoints
+import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.PerformanceLink
+import com.handstrudel.social.model.ReplyTakeRequest
+import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.social.model.Video
+import com.handstrudel.store.LockedSoundOffer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -33,7 +39,11 @@ import java.util.UUID
  * survive activity recreation. The activity attaches a [PermissionHost] while it exists.
  *
  * Besides the interface it exposes host state ([notice], [error], [sheet],
- * [isStartingSession], [feedFullscreen]) that the root composable renders.
+ * [isStartingSession], [feedFullscreen], [lockedSound]) that the root composable renders.
+ *
+ * 1.0.2: frozen after the seams commit. The parts that belong to one workstream live in their
+ * own files and this class only delegates to them: [LockedSoundFlow] (store), [LearnFlow]
+ * (stage), [ReplyFlow] (growth). See docs/android-1.0.2-parity.md 3.2 S3.
  */
 class DefaultAppNavigator(
     private val services: AppServices,
@@ -46,6 +56,8 @@ class DefaultAppNavigator(
     sealed interface Sheet {
         data class Post(val video: Video) : Sheet
         data class Comments(val video: Video) : Sheet
+        /** A post opened from a "Challenge a friend" link (iOS `linkedChallenge`). */
+        data class Challenge(val video: Video) : Sheet
     }
 
     /**
@@ -84,6 +96,26 @@ class DefaultAppNavigator(
     private var linkJob: Job? = null
     private var startWatchdog: Job? = null
 
+    /**
+     * iOS `pendingLearn` / `pendingReply` as one action: what to do once the session opened by
+     * [trySharedSound] is running. Main thread only, like the rest of this class.
+     */
+    private var pendingOnRunning: (() -> Unit)? = null
+    /** True while [trySharedSound] is inside [startSession]; any other start drops the waiting action. */
+    private var openingSharedSound = false
+
+    // 1.0.2: one file per workstream. Declared before `init`, whose collectors may run at once.
+    /** Owner: store. */
+    internal val lockedSounds = LockedSoundFlow(this, services, scope)
+    /** Owner: stage. */
+    internal val learn = LearnFlow(this, services, scope)
+    /** Owner: growth. */
+    internal val replies = ReplyFlow(this, services, scope)
+
+    /** iOS `lockedSound`: the unlock screen `StoreEntryPoints.LockedSoundPaywallHost` shows, or null. */
+    val lockedSound: StateFlow<LockedSoundOffer?> get() = lockedSounds.offer
+    override val replyTarget: StateFlow<ReplyTarget?> get() = replies.target
+
     init {
         val engine = services.engine
         // iOS onChange(of: engine.isRunning) / onChange(of: engine.status).
@@ -94,7 +126,17 @@ class DefaultAppNavigator(
         }
         scope.launch {
             engine.isRunning.drop(1).distinctUntilChanged().collect { running ->
-                if (!running) services.capture.onSessionEnded()
+                if (running) {
+                    // The session opened by `trySharedSound(setup, onRunning)` is up: the reply
+                    // target is set and the lesson starts now (iOS `onChange(of: engine.isRunning)`).
+                    val action = pendingOnRunning
+                    pendingOnRunning = null
+                    action?.invoke()
+                } else {
+                    replies.onSessionEnded()
+                    learn.onSessionEnded()
+                    services.capture.onSessionEnded()
+                }
             }
         }
         // iOS `.onChange(of: auth.userId) { draftPostNotice = nil }`.
@@ -117,6 +159,13 @@ class DefaultAppNavigator(
     override fun startSession(setup: SoundSetup?, useCurrentSoundAsFallback: Boolean) {
         val engine = services.engine
         if (engine.isRunning.value || _startingSession.value) return
+        // A session started any other way (Start, a retake) never runs a waiting lesson or reply.
+        if (!openingSharedSound) pendingOnRunning = null
+        // iOS: a posted sound that needs Pro gets the unlock screen instead of a dead-end error.
+        if (setup != null && !useCurrentSoundAsFallback && services.store.isLocked(setup)) {
+            lockedSounds.offer(setup)
+            return
+        }
         val applied = setup?.let { engine.applySoundSetup(it, services.store) } ?: false
         if (setup != null && !applied && !useCurrentSoundAsFallback) {
             showError(ALERT_TITLE, SETUP_UNAVAILABLE)
@@ -164,10 +213,39 @@ class DefaultAppNavigator(
 
     override fun trySharedSound(setup: SoundSetup) {
         if (services.engine.isRunning.value || _startingSession.value) {
+            pendingOnRunning = null
             showError(ALERT_TITLE, CLOSE_SESSION_FIRST)
             return
         }
-        startSession(setup)
+        openingSharedSound = true
+        try {
+            startSession(setup)
+        } finally {
+            openingSharedSound = false
+        }
+        // iOS: keep a lesson or reply waiting while its sound's unlock screen is up.
+        if (!_startingSession.value && !services.engine.isRunning.value && !lockedSounds.hasPendingUnlock) {
+            pendingOnRunning = null
+        }
+    }
+
+    override fun trySharedSound(setup: SoundSetup, onRunning: () -> Unit) {
+        pendingOnRunning = onRunning
+        trySharedSound(setup)
+    }
+
+    override fun learnToPlay(request: LearnToPlayRequest) = trySharedSound(request.setup) { learn.begin(request) }
+
+    override fun replyWithTake(request: ReplyTakeRequest) = replies.start(request)
+
+    override fun cancelReply() = replies.cancel()
+
+    /** The unlock screen closed (`StoreEntryPoints.LockedSoundPaywallHost`; iOS `resumeUnlockedSound`). */
+    fun onLockedSoundDismissed() = lockedSounds.onDismissed()
+
+    /** For [LockedSoundFlow]: the sound stayed locked, so the lesson or reply waiting for it is dropped. */
+    internal fun dropPendingAction() {
+        pendingOnRunning = null
     }
 
     override fun prepareBacking(video: Video) {
@@ -196,12 +274,23 @@ class DefaultAppNavigator(
             }
             when (val outcome = DeepLinkRouter.resolve(link, video)) {
                 is DeepLinkRouter.Outcome.ShowPost -> _sheet.value = Sheet.Post(outcome.video)
+                is DeepLinkRouter.Outcome.ShowChallenge -> {
+                    _sheet.value = Sheet.Challenge(outcome.video)
+                    Funnel.challengeLinkOpened()
+                }
                 is DeepLinkRouter.Outcome.ShowComments -> _sheet.value = Sheet.Comments(outcome.video)
                 is DeepLinkRouter.Outcome.PlayAlong -> prepareBacking(outcome.video)
                 is DeepLinkRouter.Outcome.TrySound -> trySharedSound(outcome.setup)
                 is DeepLinkRouter.Outcome.Error -> showError(ALERT_TITLE, outcome.message)
             }
         }
+    }
+
+    override fun openLink(url: String): Boolean {
+        if (LinkHooks.inviteCapture(url)) return true
+        val link = PerformanceLink.parse(url) ?: return false
+        openPerformance(link)
+        return true
     }
 
     fun dismissSheet() { _sheet.value = null }
@@ -272,13 +361,19 @@ class DefaultAppNavigator(
         // Safety net: never leave the tab bar disabled if an engine start is silently dropped.
         startWatchdog = scope.launch {
             delay(START_TIMEOUT_MS)
-            if (!services.engine.isRunning.value) _startingSession.value = false
+            if (!services.engine.isRunning.value) {
+                _startingSession.value = false
+                pendingOnRunning = null
+            }
         }
     }
 
     private fun endStarting() {
         startWatchdog?.cancel()
+        val wasStarting = _startingSession.value
         _startingSession.value = false
+        // The start ended without a session (an engine error): nothing is left to wait for.
+        if (wasStarting && !services.engine.isRunning.value) pendingOnRunning = null
     }
 
     companion object {

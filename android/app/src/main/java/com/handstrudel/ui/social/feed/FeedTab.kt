@@ -591,9 +591,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
             onFollowChange = { scope.launch { model.refresh(auth.userId.value) } }, onStart = ::startPerformance)
     }
     sourceVideo?.let { video ->
-        CreatorVideoSheet(video, onDismiss = { sourceVideo = null },
-            onPlayAlong = { startPerformance(PerformanceStart.Backing(it)) },
-            onTrySound = { startPerformance(PerformanceStart.Preset(it)) })
+        CreatorVideoSheet(video, onDismiss = { sourceVideo = null }, onStart = ::startPerformance)
     }
     soundVideo?.let { video -> FeedSoundSheet(video, onDismiss = { soundVideo = null }, onStart = ::startPerformance) }
 

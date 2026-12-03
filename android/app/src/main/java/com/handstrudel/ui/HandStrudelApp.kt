@@ -55,6 +55,9 @@ import com.handstrudel.ui.nav.DefaultAppNavigator
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.DestinationTabs
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.DiscoverySlots
+import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.store.StoreEntryPoints
 import com.handstrudel.ui.studio.StudioEntryPoints
 import com.handstrudel.ui.settings.UsageAnalyticsScreen
 import com.handstrudel.ui.theme.StudioMaterialTheme
@@ -138,10 +141,18 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
             when (val s = sheet) {
                 is DefaultAppNavigator.Sheet.Post -> key(s.video.id) { SocialEntryPoints.CreatorVideoSheet(s.video, navigator::dismissSheet) }
                 is DefaultAppNavigator.Sheet.Comments -> key(s.video.id) { SocialEntryPoints.CommentsSheet(s.video, navigator::dismissSheet) }
+                is DefaultAppNavigator.Sheet.Challenge ->
+                    key(s.video.id) { SocialEntryPoints.CreatorVideoSheet(s.video, navigator::dismissSheet, challenged = true) }
                 null -> Unit
             }
             val error by navigator.error.collectAsState()
             ErrorAlertHost(error, navigator::dismissError)
+
+            // 1.0.2 root hosts, one per workstream. This file is frozen: each owner fills its
+            // slot (`ui/store/StoreEntryPoints.kt`, `ui/slots/*.kt`), not this list.
+            StoreEntryPoints.LockedSoundPaywallHost(navigator)
+            DiscoverySlots.RootEffects()
+            GrowthSlots.RootHost()
 
             ReviewPromptEffect(services, navigator)
 

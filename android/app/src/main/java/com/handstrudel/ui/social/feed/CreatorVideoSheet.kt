@@ -75,13 +75,20 @@ import kotlinx.coroutines.launch
 /**
  * iOS `CreatorVideoView`: one post (deep link `watch`, profile tiles, search
  * results, saved list) with swipe through the creator's [playlist].
+ *
+ * [onStart] hands a start (play this sound, play along, and in 1.0.2 learn / reply) to the
+ * caller, which closes its sheet and starts it; null hides those actions. One callback instead
+ * of one per action, so new actions need no change in the callers. [allowsPlayAlong] = false
+ * is for callers that never offered "Play along" (the activity inbox, a challenge link).
+ * [challenged]: opened from a "Challenge a friend" link.
  */
 @Composable
 fun CreatorVideoSheet(
     video: Video,
     onDismiss: () -> Unit,
-    onPlayAlong: ((Video) -> Unit)? = null,
-    onTrySound: ((SoundSetup) -> Unit)? = null,
+    onStart: ((PerformanceStart) -> Unit)? = null,
+    allowsPlayAlong: Boolean = true,
+    challenged: Boolean = false,
     allowsSharing: Boolean = true,
     playlist: List<Video> = emptyList(),
     notification: CreatorActivity? = null,
@@ -116,8 +123,9 @@ fun CreatorVideoSheet(
                 setFullscreen = { isFullscreen = it },
                 notification = notification,
                 onNotificationRead = onNotificationRead,
-                onPlayAlong = onPlayAlong,
-                onTrySound = onTrySound,
+                onStart = onStart,
+                allowsPlayAlong = allowsPlayAlong,
+                challenged = challenged,
                 allowsSharing = allowsSharing && current.hidden != true,
                 onSwipe = if (clips.any { it.id != current.id }) { step -> move(step) } else null,
                 advance = { move(1) },
@@ -126,7 +134,11 @@ fun CreatorVideoSheet(
     }
 }
 
-/** iOS `PerformanceDetail`: player + details (views, preset card, caption, actions). */
+/**
+ * iOS `PerformanceDetail`: player + details (views, preset card, caption, actions).
+ * [onStart], [allowsPlayAlong] and [challenged] as in [CreatorVideoSheet]. [challenged] is
+ * not used yet: discovery shows growth's challenge card with it (1.0.2 #116).
+ */
 @Composable
 fun PerformanceDetail(
     video: Video,
@@ -134,8 +146,9 @@ fun PerformanceDetail(
     setFullscreen: (Boolean) -> Unit,
     notification: CreatorActivity? = null,
     onNotificationRead: () -> Unit = {},
-    onPlayAlong: ((Video) -> Unit)? = null,
-    onTrySound: ((SoundSetup) -> Unit)? = null,
+    onStart: ((PerformanceStart) -> Unit)? = null,
+    allowsPlayAlong: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") challenged: Boolean = false,
     allowsSharing: Boolean = true,
     onSwipe: ((Int) -> Unit)? = null,
     advance: () -> Boolean = { false },
@@ -222,7 +235,8 @@ fun PerformanceDetail(
                 }
                 val setup = video.soundSetup
                 if (setup != null) {
-                    ClipPresetCard(setup, video.username ?: social.auth.profile.value?.username, onTrySound?.let { play -> { s: SoundSetup -> clip.setPaused(true); play(s) } })
+                    ClipPresetCard(setup, video.username ?: social.auth.profile.value?.username,
+                        onStart?.let { start -> { s: SoundSetup -> clip.setPaused(true); start(PerformanceStart.Preset(s)) } })
                 } else if (video.instrument != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(StudioIcons.Waveform, null, tint = p.muted, modifier = Modifier.size(14.dp))
@@ -231,8 +245,9 @@ fun PerformanceDetail(
                 }
                 if (video.caption.isNotEmpty()) Text(video.caption, color = p.ink, fontSize = 16.sp)
                 notification?.let { NotificationCard(it) { showComments = true } }
-                if (video.backingEnabled == true && onPlayAlong != null) {
-                    StudioActionButton("Play along", icon = StudioIcons.Waveform, onClick = { clip.setPaused(true); onPlayAlong(video) })
+                if (video.backingEnabled == true && onStart != null && allowsPlayAlong) {
+                    StudioActionButton("Play along", icon = StudioIcons.Waveform,
+                        onClick = { clip.setPaused(true); onStart(PerformanceStart.Backing(video)) })
                 }
                 if (allowsSharing && canDownloadAudio) {
                     TextButton(onClick = ::downloadAudio, modifier = Modifier.heightIn(min = 44.dp)) {

@@ -12,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
@@ -40,6 +41,7 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.app.AppAnalyticsEvent
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.social.SocialConfig
+import com.handstrudel.ui.slots.PlatformSlots
 import com.handstrudel.ui.social.SocialMaterialTheme
 import com.handstrudel.ui.social.SocialScreen
 import com.handstrudel.ui.social.openPlayListing
@@ -47,11 +49,12 @@ import com.handstrudel.ui.social.openUrl
 import com.handstrudel.ui.theme.LocalStudioPalette
 
 /** Which account sheet the gear menu opened. */
-enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, BLOCKED, DELETE_ACCOUNT }
+enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, NOTIFICATIONS, BLOCKED, DELETE_ACCOUNT }
 
 /**
- * iOS `ProfileView.header` menu: Appearance, Usage Analytics, (signed in) Blocked users,
- * Sign out, Delete account…, Community Guidelines, Terms of Use, Write a review, Get help.
+ * iOS `ProfileView.header` menu: Appearance, Usage Analytics, Notifications, (signed in) Blocked
+ * users, Sign out, Delete account…, Community Guidelines, Terms of Use, Write a review, Get help.
+ * Notifications (1.0.2) only shows when push can work in this build (`PlatformSlots`).
  */
 @Composable
 fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSignOut: () -> Unit) {
@@ -69,6 +72,11 @@ fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSig
                 fun go(action: () -> Unit) { open = false; action() }
                 DropdownMenuItem(text = { Text("Appearance") }, trailingIcon = { Icon(Icons.Outlined.Palette, null) }, onClick = { go { onOpen(AccountSheet.APPEARANCE) } })
                 DropdownMenuItem(text = { Text("Usage Analytics") }, trailingIcon = { Icon(Icons.Outlined.BarChart, null) }, onClick = { go { onOpen(AccountSheet.USAGE_ANALYTICS) } })
+                // 1.0.2 (platform's sheet, placed by the seams commit; `profile-notifications` is an Android-only tag).
+                if (PlatformSlots.notificationsAvailable) {
+                    DropdownMenuItem(text = { Text("Notifications") }, trailingIcon = { Icon(Icons.Outlined.Notifications, null) },
+                        onClick = { go { onOpen(AccountSheet.NOTIFICATIONS) } }, modifier = Modifier.testTag("profile-notifications"))
+                }
                 if (signedIn) {
                     DropdownMenuItem(text = { Text("Blocked users") }, onClick = { go { onOpen(AccountSheet.BLOCKED) } }, modifier = Modifier.testTag("menu-blocked-users"))
                     DropdownMenuItem(text = { Text("Sign out") }, onClick = { go(onSignOut) }, modifier = Modifier.testTag("menu-sign-out"))

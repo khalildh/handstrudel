@@ -9,7 +9,6 @@ import com.handstrudel.ui.social.auth.SignInSheet as SignInScreen
 import com.handstrudel.ui.social.comments.CommentsSheet as CommentsScreen
 import com.handstrudel.ui.social.feed.CreatorVideoSheet as CreatorVideoScreen
 import com.handstrudel.ui.social.feed.FeedTab as FeedScreen
-import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.social.feed.start
 import java.util.UUID
 
@@ -35,16 +34,21 @@ object SocialEntryPoints {
     @Composable
     fun AccountTab() = SocialMaterialTheme { AccountScreen() }
 
-    /** A single post (deep link `watch`, "view post"). Play this sound / Play along hand off to Music. */
+    /**
+     * A single post (deep link `watch`, "view post"). Play this sound / Play along (and, in
+     * 1.0.2, Learn to play / Reply with a take) hand off to Music. [challenged]: opened from a
+     * "Challenge a friend" link (iOS `CreatorVideoView(challenged: true)`, which has no play-along).
+     */
     @Composable
-    fun CreatorVideoSheet(video: Video, onDismiss: () -> Unit) {
+    fun CreatorVideoSheet(video: Video, onDismiss: () -> Unit, challenged: Boolean = false) {
         val navigator = LocalAppNavigator.current
         SocialMaterialTheme {
             CreatorVideoScreen(
                 video, onDismiss = onDismiss,
-                onPlayAlong = { onDismiss(); navigator.start(PerformanceStart.Backing(it)) },
-                onTrySound = { onDismiss(); navigator.start(PerformanceStart.Preset(it)) },
+                onStart = { onDismiss(); navigator.start(it) },
+                allowsPlayAlong = !challenged,
                 allowsSharing = video.hidden != true,
+                challenged = challenged,
             )
         }
     }

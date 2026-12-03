@@ -72,4 +72,51 @@ class DeepLinkRouterTest {
         assertEquals(error, DeepLinkRouter.resolve(PerformanceLink.Sound(id), video(sound = null)))
         assertEquals(error, DeepLinkRouter.resolve(PerformanceLink.Sound(id), null))
     }
+
+    // ---- 1.0.2: "Challenge a friend" links (iOS `ChallengeLink.marker`, `PerformanceLink.challenge`) ----
+
+    @Test fun challengeLinks() {
+        val challenge = PerformanceLink.Challenge(id)
+        // What iOS shares: `?v=<id>&reply=1`. The marker's position does not matter.
+        assertEquals(challenge, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&reply=1"))
+        assertEquals(challenge, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?reply=1&v=$id"))
+        assertEquals(challenge, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch/?v=$id&reply=1"))
+        assertEquals(challenge, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&reply=1&invite=ABCD2345"))
+        assertEquals(challenge, DeepLinkRouter.linkFromUrl("handstrudel://reply/$id"))
+
+        // Only the exact query item `reply=1` marks a challenge; anything else is a plain watch link.
+        val watch = PerformanceLink.Watch(id)
+        assertEquals(watch, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&reply=0"))
+        assertEquals(watch, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&reply"))
+        assertEquals(watch, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&reply=true"))
+        assertEquals(watch, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&replies=1"))
+        // An invite code riding on a watch link is not this parser's business.
+        assertEquals(watch, DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&invite=ABCD2345"))
+
+        // The 1.0.1 rejections still hold with the marker present.
+        assertNull(DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?v=$id&v=$id&reply=1"))
+        assertNull(DeepLinkRouter.linkFromUrl("https://handstrudel.com/watch?reply=1"))
+        assertNull(DeepLinkRouter.linkFromUrl("https://evil.com/watch?v=$id&reply=1"))
+        assertNull(DeepLinkRouter.linkFromUrl("https://handstrudel.com:8443/watch?v=$id&reply=1"))
+        assertNull(DeepLinkRouter.linkFromUrl("handstrudel://reply/$id/extra"))
+        assertNull(DeepLinkRouter.linkFromUrl("handstrudel://reply/not-a-uuid"))
+        assertNull(DeepLinkRouter.linkFromUrl("handstrudel://reply"))
+
+        // Invite-only links are growth's (`LinkHooks.inviteCapture`), never a performance link.
+        assertNull(DeepLinkRouter.linkFromUrl("https://handstrudel.com/invite?c=ABCD2345"))
+        assertNull(DeepLinkRouter.linkFromUrl("https://handstrudel.com/invite/ABCD2345"))
+        assertNull(DeepLinkRouter.linkFromUrl("handstrudel://invite/ABCD2345"))
+    }
+
+    @Test fun challenge() {
+        val v = video()
+        assertEquals(DeepLinkRouter.Outcome.ShowChallenge(v), DeepLinkRouter.resolve(PerformanceLink.Challenge(id), v))
+        // A post without a shared sound still opens; the sheet decides what it can offer.
+        val silent = video(sound = null)
+        assertEquals(DeepLinkRouter.Outcome.ShowChallenge(silent), DeepLinkRouter.resolve(PerformanceLink.Challenge(id), silent))
+        assertEquals(
+            DeepLinkRouter.Outcome.Error("This performance is no longer available."),
+            DeepLinkRouter.resolve(PerformanceLink.Challenge(id), null),
+        )
+    }
 }
