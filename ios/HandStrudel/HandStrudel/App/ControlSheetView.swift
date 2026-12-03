@@ -324,6 +324,25 @@ struct ControlSheet: View {
                         }
                     }
                 }
+                let mine = MyInstrumentsStore.shared.items
+                if !mine.isEmpty {
+                    Section("My instruments") {
+                        ForEach(mine) { item in
+                            Button {
+                                engine.playInstrument(item.document, sourceVideoID: item.sourceVideoID)
+                            } label: {
+                                if item.document.spec.id == engine.wheelInstrument.id {
+                                    Label(item.name, systemImage: "checkmark")
+                                } else if item.document.isAIGenerated {
+                                    Label("\(item.name) (Made with AI)", systemImage: "sparkles")
+                                } else {
+                                    Text(item.name)
+                                }
+                            }
+                            .accessibilityIdentifier("instrument-file-\(item.document.spec.id)")
+                        }
+                    }
+                }
             } label: {
                 Text(engine.wheelInstrument.name)
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -331,6 +350,19 @@ struct ControlSheet: View {
             .accessibilityIdentifier("instrument-file-picker")
         }
     }
+
+    #if DEBUG
+    /// Forces "Make an instrument" on in Debug builds, whatever remote config says.
+    private var forceAIInstrumentsToggle: some View {
+        Toggle(isOn: Binding(get: { UserDefaults.standard.bool(forKey: "forceAIInstruments") },
+                             set: { UserDefaults.standard.set($0, forKey: "forceAIInstruments"); RemoteConfig.shared.objectWillChange.send() })) {
+            Text("Make an instrument (AI)")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundColor(.primary.opacity(0.8))
+        }
+        .accessibilityIdentifier("force-ai-instruments")
+    }
+    #endif
 
     // MARK: - Mode
 
@@ -443,6 +475,9 @@ struct ControlSheet: View {
                     if showsInstrumentFilePicker {
                         instrumentFilePicker
                     }
+                    #if DEBUG
+                    forceAIInstrumentsToggle
+                    #endif
 
                     Toggle(isOn: $engine.chordMelodyAutoStrum) {
                         Text("Auto-strum (re-articulate on each beat)")

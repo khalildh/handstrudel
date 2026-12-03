@@ -36,6 +36,9 @@ struct InstrumentSpec: Codable, Equatable {
     var id: String
     var name: String
     var description: String?
+    /// Set by the generator on instruments an AI model wrote from a player's
+    /// prompt. The app labels them "Made with AI" (Guideline 5.1.2(i)).
+    var aiGenerated: Bool? = nil
     /// The split wheel. For a format 2 instrument with another surface this
     /// is the standard wheel and unused; `layout` describes the instrument.
     var surface: SplitWheel
@@ -45,7 +48,7 @@ struct InstrumentSpec: Codable, Equatable {
     var layout: InstrumentLayout? = nil
 
     enum CodingKeys: String, CodingKey {
-        case format, formatVersion = "format_version", id, name, description, surface, chords, notes
+        case format, formatVersion = "format_version", id, name, description, aiGenerated = "ai_generated", surface, chords, notes
     }
 
     /// One circle cut into a chord half and a note half around a rest hole.
@@ -91,6 +94,7 @@ struct InstrumentSpec: Codable, Equatable {
     }
 
     var isBuiltIn: Bool { id.hasPrefix("builtin.") }
+    var isAIGenerated: Bool { aiGenerated == true }
 
     /// Played by the generic instrument renderer rather than the Scale/Split wheel.
     var isSurfaceInstrument: Bool { layout != nil }
@@ -128,6 +132,7 @@ extension InstrumentSpec {
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         description = try container.decodeIfPresent(String.self, forKey: .description)
+        aiGenerated = try container.decodeIfPresent(Bool.self, forKey: .aiGenerated)
         let type = try container.nestedContainer(keyedBy: SurfaceTypeKey.self, forKey: .surface)
             .decode(String.self, forKey: .type)
         if type == SplitWheel.Kind.splitWheel.rawValue {
@@ -154,6 +159,7 @@ extension InstrumentSpec {
         try container.encode(id, forKey: .id)
         try container.encode(name, forKey: .name)
         try container.encodeIfPresent(description, forKey: .description)
+        try container.encodeIfPresent(aiGenerated, forKey: .aiGenerated)
         if let layout {
             try layout.encode(to: encoder)
         } else {

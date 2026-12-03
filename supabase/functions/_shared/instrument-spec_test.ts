@@ -21,6 +21,14 @@ test("matches the loader on every shared fixture", () => {
       assert.equal(instrumentIssue(input), null, file);
       continue;
     }
+    if (typeof input?.format_version === "number" && input.format_version > 1) {
+      // Format 2 and later get the header checks only (the zone rules live in each app's
+      // loader), so the server may store a file a loader rejects, but it never rejects one for a
+      // different reason than the loader would.
+      const issue = instrumentIssue(input);
+      if (issue !== null) assert.equal(issue, expect.issues[0], file);
+      continue;
+    }
     assert.equal(instrumentIssue(input), expect.accepted ? null : expect.issues[0], file);
   }
 });
