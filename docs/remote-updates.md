@@ -56,7 +56,7 @@ For each key the app takes the matching rows in order (priority, then newest) an
 |---|---|---|---|
 | `feed.enabled` | bool | `true` | Kill switch. False replaces the feed tab with a short "taking a break" note; music, drafts and the account tab keep working. Takes effect on the next fetch. On a launch with no cached config (first launch, or the first after an app update) the feed can send its first request before the fetch returns; once cached, the switch applies from launch. |
 | `feed.page_size` | number | `10` | Posts per page for the Latest and Following feeds and profile and play-along lists (Discover always loads 24), clamped to 5–30. Read once per launch from the cached copy, so it applies from the launch after the fetch. |
-| `store.pro_title` | string | `HandStrudel Pro` | Store screen headline for Pro. |
+| `store.pro_title` | string | `Pro` | Title of the Pro card on the Store screen. |
 | `store.pro_features` | string array | today's 4 lines | Pro feature bullets (up to 6, 80 characters each). |
 | `store.pro_note` | string | empty | Optional line under the bullets, e.g. a sale. Hidden when empty. |
 | `update.minimum_version` | string | none | Versions below this see a full-screen "Update required" screen. |

@@ -5,7 +5,7 @@
       "name": "no rows means every default",
       "install_id": "2F6C9A7E-1B4D-4C11-9E0A-5D2B7C3E8F10",
       "rows": [],
-      "expect": { "feed.enabled": true, "feed.page_size": 10, "store.pro_title": "HandStrudel Pro", "store.pro_note": "", "update.minimum_version": null, "instruments.remote_enabled": true }
+      "expect": { "feed.enabled": true, "feed.page_size": 10, "store.pro_title": "Pro", "store.pro_note": "", "update.minimum_version": null, "instruments.remote_enabled": true }
     },
     {
       "name": "targeting, priority, rollout and types",
@@ -16,14 +16,14 @@
         { "id": 3, "key": "feed.page_size", "value": 15, "rollout_percent": 30, "priority": 0 },
         { "id": 4, "key": "store.pro_note", "value": "Holiday sale", "rollout_percent": 50, "priority": 0 },
         { "id": 5, "key": "store.pro_title", "value": 42, "rollout_percent": 100, "priority": 2 },
-        { "id": 6, "key": "store.pro_title", "value": "Pro", "rollout_percent": 100, "priority": 1 },
+        { "id": 6, "key": "store.pro_title", "value": "Pro, on sale", "rollout_percent": 100, "priority": 1 },
         { "id": 7, "key": "store.pro_title", "value": "Newer but lower priority", "rollout_percent": 100, "priority": 0 },
         { "id": 8, "key": "unknown.key", "value": true, "rollout_percent": 100, "priority": 0 },
         { "id": 9, "key": "update.minimum_version", "value": "1.0.x", "rollout_percent": 100, "priority": 0 },
         { "id": 10, "key": "update.recommended_version", "value": "1.0.3", "rollout_percent": 100, "priority": 0 },
         { "id": 11, "key": "instruments.remote_enabled", "value": false, "rollout_percent": 0, "priority": 0 }
       ],
-      "expect": { "feed.enabled": false, "feed.page_size": 20, "store.pro_note": "", "store.pro_title": "Pro", "update.minimum_version": null, "update.recommended_version": "1.0.3", "instruments.remote_enabled": true }
+      "expect": { "feed.enabled": false, "feed.page_size": 20, "store.pro_note": "", "store.pro_title": "Pro, on sale", "update.minimum_version": null, "update.recommended_version": "1.0.3", "instruments.remote_enabled": true }
     },
     {
       "name": "clamps and limits",
@@ -42,7 +42,7 @@
         { "id": 1, "key": "store.pro_features", "value": ["a", 2], "rollout_percent": 100, "priority": 0 },
         { "id": 2, "key": "feed.page_size", "value": 12.6, "rollout_percent": 100, "priority": 0 }
       ],
-      "expect": { "store.pro_features": ["120+ instruments", "Every scale — modes, harmonic minor, exotic", "Every chord progression", "One-time purchase"], "feed.page_size": 13 }
+      "expect": { "store.pro_features": ["128 instruments", "Every scale, from modes to exotic", "Every chord progression", "Every preset and drum pack"], "feed.page_size": 13 }
     }
   ]
 }

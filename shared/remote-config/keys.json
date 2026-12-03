@@ -3,8 +3,8 @@
   "keys": {
     "feed.enabled": { "type": "bool", "default": true, "doc": "Kill switch for the social feed tab." },
     "feed.page_size": { "type": "number", "default": 10, "min": 5, "max": 30, "doc": "Posts per page for Latest, Following, profile and play-along lists (Discover is fixed at 24). Read once per launch." },
-    "store.pro_title": { "type": "string", "default": "HandStrudel Pro", "max_length": 40, "doc": "Store headline for Pro." },
-    "store.pro_features": { "type": "string_array", "default": ["120+ instruments", "Every scale — modes, harmonic minor, exotic", "Every chord progression", "One-time purchase"], "max_items": 6, "max_length": 80, "doc": "Pro feature bullets." },
+    "store.pro_title": { "type": "string", "default": "Pro", "max_length": 40, "doc": "Store headline for Pro." },
+    "store.pro_features": { "type": "string_array", "default": ["128 instruments", "Every scale, from modes to exotic", "Every chord progression", "Every preset and drum pack"], "max_items": 6, "max_length": 80, "doc": "Pro feature bullets." },
     "store.pro_note": { "type": "string", "default": "", "max_length": 80, "doc": "Optional line under the Pro bullets. Hidden when empty. Never a price." },
     "update.minimum_version": { "type": "version", "default": null, "doc": "Older versions are blocked with an App Store button." },
     "update.recommended_version": { "type": "version", "default": null, "doc": "Older versions see a dismissible update banner." },

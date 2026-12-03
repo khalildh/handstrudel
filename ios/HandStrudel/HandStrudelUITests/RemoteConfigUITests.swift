@@ -70,7 +70,7 @@ class RemoteConfigUITestCase: XCTestCase {
         let store = app.buttons["Store"].firstMatch
         XCTAssertTrue(store.waitForExistence(timeout: 5))
         store.tap()
-        XCTAssertTrue(app.staticTexts["STORE"].waitForExistence(timeout: 5))
+        XCTAssertTrue(element("store-headline").waitForExistence(timeout: 5))
     }
 
     /// The DEBUG instrument-file picker's menu items.
@@ -168,8 +168,8 @@ final class RemoteConfigUITests: RemoteConfigUITestCase {
         element("tab-music").tap()
         startSession()
         openStore()
-        XCTAssertTrue(app.staticTexts["HandStrudel Pro"].exists, "default store copy")
-        XCTAssertTrue(app.staticTexts["One-time purchase"].exists)
+        XCTAssertTrue(app.staticTexts["128 instruments"].exists, "default store copy")
+        XCTAssertTrue(app.staticTexts["Every preset and drum pack"].exists)
         XCTAssertFalse(element("store-pro-note").exists)
     }
 
@@ -182,10 +182,10 @@ final class RemoteConfigUITests: RemoteConfigUITestCase {
         startSession()
         openStore()
         XCTAssertTrue(app.staticTexts["Pro (fixture)"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["HandStrudel Pro"].exists)
+        XCTAssertFalse(app.staticTexts["128 instruments"].exists)
         XCTAssertTrue(app.staticTexts["Every instrument"].exists)
         XCTAssertTrue(app.staticTexts["Every scale"].exists)
-        XCTAssertFalse(app.staticTexts["One-time purchase"].exists, "the bullets are replaced, not appended")
+        XCTAssertFalse(app.staticTexts["Every preset and drum pack"].exists, "the bullets are replaced, not appended")
         XCTAssertEqual(element("store-pro-note").label, "Holiday sale: this week only")
     }
 

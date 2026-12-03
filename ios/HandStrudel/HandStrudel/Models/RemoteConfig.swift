@@ -216,12 +216,12 @@ enum RemoteConfigKeys {
     static let definitions: [String: Definition] = [
         feedEnabled: .init(kind: .bool, defaultValue: .bool(true)),
         feedPageSize: .init(kind: .number(min: 5, max: 30), defaultValue: .number(10)),
-        proTitle: .init(kind: .string(maxLength: 40), defaultValue: .string("HandStrudel Pro")),
+        proTitle: .init(kind: .string(maxLength: 40), defaultValue: .string("Pro")),
         proFeatures: .init(kind: .stringArray(maxItems: 6, maxLength: 80), defaultValue: .array([
-            .string("120+ instruments"),
-            .string("Every scale — modes, harmonic minor, exotic"),
+            .string("128 instruments"),
+            .string("Every scale, from modes to exotic"),
             .string("Every chord progression"),
-            .string("One-time purchase"),
+            .string("Every preset and drum pack"),
         ])),
         proNote: .init(kind: .string(maxLength: 80), defaultValue: .string("")),
         minimumVersion: .init(kind: .version, defaultValue: .null),

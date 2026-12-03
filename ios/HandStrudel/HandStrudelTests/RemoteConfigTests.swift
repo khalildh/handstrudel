@@ -109,9 +109,9 @@ final class RemoteConfigTests: XCTestCase {
         await config.refresh()
         XCTAssertTrue(config.feedEnabled)
         XCTAssertEqual(config.feedPageSize, 10)
-        XCTAssertEqual(config.proTitle, "HandStrudel Pro")
-        XCTAssertEqual(config.proFeatures, ["120+ instruments", "Every scale — modes, harmonic minor, exotic",
-                                            "Every chord progression", "One-time purchase"])
+        XCTAssertEqual(config.proTitle, "Pro")
+        XCTAssertEqual(config.proFeatures, ["128 instruments", "Every scale, from modes to exotic",
+                                            "Every chord progression", "Every preset and drum pack"])
         XCTAssertNil(config.proNote)
         XCTAssertEqual(config.updateRequirement, .none)
         XCTAssertTrue(config.remoteInstrumentsEnabled)
