@@ -1142,7 +1142,9 @@ struct CreatorProfileSheet: View {
             switch start {
             case .preset(let sound): onTrySound(sound)
             case .backing(let video): onPlayAlong(video)
-            case .learn(let request): onTrySound(request.setup)
+            case .learn(let request):
+                request.send()
+                onTrySound(request.setup)
             case .reply(let request):
                 request.send()
                 onTrySound(request.setup)
