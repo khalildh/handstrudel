@@ -47,3 +47,11 @@ object Entitlements {
         else -> null
     }
 }
+
+/**
+ * Badge text on a locked row (1.0.2 seam S4): `PLUS` for packs only HandStrudel+ unlocks, else
+ * `PRO`. Caller: stage's lock capsules. Stub from the seams commit: always `PRO`, as in 1.0.1;
+ * store implements it with its `offer(packId)`.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun lockBadgeText(packId: String?): String = "PRO"

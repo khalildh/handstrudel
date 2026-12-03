@@ -1,6 +1,7 @@
 package com.handstrudel.store
 
 import android.app.Activity
+import com.handstrudel.models.SoundSetup
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.UUID
@@ -37,6 +38,28 @@ interface StoreGate {
     suspend fun logOut()
     /** Shell calls this once in `AppServices` wiring; store follows sign-in/out (RevenueCat logIn/logOut). */
     fun bind(userId: StateFlow<UUID?>)
+
+    // ---- 1.0.2 (seam S4). Defaults keep fakes and [UnconfiguredStoreGate] compiling; store
+    // overrides them in `StoreManager`. ----------------------------------------------------
+
+    /**
+     * iOS `SoundSetup.isLocked(unlocked:)`: a playable sound the viewer can't open until they
+     * unlock what it needs. An invalid setup is never "locked" (it is simply unavailable).
+     */
+    fun isLocked(setup: SoundSetup): Boolean = setup.isValid && !setup.requiredPacks.all { isUnlocked(it) }
+
+    /** True only when the Pro product itself was bought (not Pro access through a subscription). */
+    val ownsPro: Boolean get() = false
+
+    /**
+     * iOS `isUnlocked(theme:)`: a hand theme is usable when it is free, its pack is unlocked,
+     * or the 7-day streak loan covers it. Default: no loans.
+     */
+    fun isThemeUnlocked(themeId: String, isPremium: Boolean, packId: String?): Boolean =
+        !isPremium || (packId != null && isUnlocked(packId))
+
+    /** Discovery hands over the streak reward (iOS `streakThemeLoan`); null clears it. Default: ignored. */
+    fun setStreakThemeLoan(loan: StreakThemeLoan?) = Unit
 }
 
 /**
