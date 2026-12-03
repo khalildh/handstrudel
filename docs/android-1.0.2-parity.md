@@ -1302,7 +1302,7 @@ owner's file blocks you, leave `// TODO(<owner>): …` at your call site and rep
 | `.github/workflows/**`, `CLAUDE.md`, this document | frozen | Report disagreements with this document; do not edit it. |
 | Strings | the owner of the file that shows them | Kotlin literals; no shared strings file. |
 | Feed composables `AND/ui/social/feed/**` | discovery | Discovery places growth's feed slots in these files itself. |
-| `AND/social/data/FeedService.kt`, `AND/social/SocialEntryPoints.kt` | discovery | The push call in `setFollowing` stays. |
+| `AND/social/data/**` (`FeedService.kt`, feed ranking, navigation, playback, `ProfileImageStore.kt`), `AND/social/SocialEntryPoints.kt` | discovery | Except `SupabaseRest.kt` (frozen). The push call in `FeedService.setFollowing` stays. Growth's and platform's services are new files in their own packages. |
 | `AND/social/model/**` | discovery | Except `ReplyTake.kt` and `PerformanceLink.kt` (growth). |
 | `AND/capture/**`, `AND/ui/capture/**` | stage | `AND/capture/PostEvents.kt` is frozen. Slot calls in the composer, the stage overlay and the draft editor stay where they are. |
 | Account screens `AND/ui/social/account/**`, `AND/ui/social/auth/**`, `AND/social/AuthManager.kt` | growth | The `Notifications` row, its sheet call, the streak-strip slot and the push calls in `AuthManager` stay. |
@@ -1332,8 +1332,9 @@ owner's file blocks you, leave `// TODO(<owner>): …` at your call site and rep
 | `AT/app/DeepLinkRouterTest.kt` | growth | Already covers the challenge link forms. |
 | `AT/store/**` | store | `StoreSeamTest` covers the `StoreGate` defaults, the offer texts and the loan clock. |
 | `AT/capture/**`, `AT/engine/**`, `AT/models/**`, `AT/ui/studio/**` | stage | `AT/capture/ReplyPostPlumbingTest.kt` covers the reply target in the draft and the submit fields. |
-| `AT/social/VideoSeamFieldsTest.kt`, `AT/social/SocialModelSeamTest.kt`, `AT/social/FeedServiceTest.kt`, `AT/ui/social/feed/**` | discovery | `VideoSeamFieldsTest` covers the new `Video` fields and both request builders. |
-| `AT/social/SocialTestSupport.kt`, `AT/social/SupabaseRestQueryTest.kt`, the other existing files in `AT/social/`, `AT/app/CreatorReviewMilestonesTest.kt`, `AT/ui/social/RelativeTimeTest.kt`, `AT/ui/theme/**` | frozen | `fakeRest` lives in `SocialTestSupport.kt`; add helpers in your own support file. |
+| `AT/social/VideoSeamFieldsTest.kt`, `AT/social/SocialModelSeamTest.kt`, `AT/social/SocialLogicTest.kt`, `AT/social/FeedServiceTest.kt`, `AT/ui/social/feed/**` | discovery | `VideoSeamFieldsTest` covers the new `Video` fields and both request builders. |
+| `AT/social/AuthSessionExpiryTest.kt` | growth | It tests `AuthManager`'s session rule. |
+| `AT/social/SocialTestSupport.kt`, `AT/social/SupabaseRestQueryTest.kt`, `AT/app/CreatorReviewMilestonesTest.kt`, `AT/ui/social/RelativeTimeTest.kt`, `AT/ui/theme/**` | frozen | `fakeRest` lives in `SocialTestSupport.kt`; add helpers in your own support file. |
 
 **Services.** Do not add fields to `AppServices` or `SocialServices`. Each workstream that needs long-lived objects
 creates one holder in its own package (`DiscoveryServices`, `GrowthServices`, `PlatformServices`, `StoreServices` if
@@ -1947,7 +1948,7 @@ new `onPosted` signature.
 | Workstream | Entries |
 |---|---|
 | store | `versionCode = 3`, `versionName = "1.0.2"`. The release guard (2.1) in the `// --- store (release config) ---` block, which exists, empty, after the `android {}` block. No new dependency (RevenueCat 8.10.8 stays). **Store is the only workstream that edits this file.** |
-| platform | Already there: `implementation("com.google.firebase:firebase-messaging:24.1.0")` in the `// --- platform ---` dependency block, and in `defaultConfig`'s `// --- platform (firebase config) ---` block the four `buildConfigField`s `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`, `FIREBASE_API_KEY`, `FIREBASE_SENDER_ID` (properties and environment names in 2.5; all default empty). No `google-services` plugin. 24.1.0 resolves and builds with Kotlin 2.0.21 / AGP 8.7.0. Platform does not need to edit the file; if a value must change, change only the line inside the platform block and report it. |
+| platform | Already there: `implementation("com.google.firebase:firebase-messaging:24.1.0")` in the `// --- platform ---` dependency block, and in `defaultConfig`'s `// --- platform (firebase config) ---` block the four `buildConfigField`s `FIREBASE_PROJECT_ID`, `FIREBASE_APP_ID`, `FIREBASE_API_KEY`, `FIREBASE_SENDER_ID` (properties and environment names in 2.5; all default empty). No `google-services` plugin. 24.1.0 resolves and builds with Kotlin 2.0.21 / AGP 8.7.0, in the debug build and in the minified release build (no extra R8 rule was needed). Platform does not need to edit the file; if a value must change, change only the line inside the platform block and report it. |
 | stage, discovery, growth | None. Media3, Coil, OkHttp and kotlinx-serialization are already there. Rust: no new crate. If you find you need a library, report it instead of adding it. |
 
 **Manifest** (`android/app/src/main/AndroidManifest.xml`, frozen). Already there:
