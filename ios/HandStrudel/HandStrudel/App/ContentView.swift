@@ -1220,7 +1220,7 @@ struct ContentView: View {
             // outer ring, melody on the inner ring, rest in the middle).
             if engine.radialChordMelodyModeEnabled {
                 let zoneDegrees = engine.chordMelodyModeManager.zoneDegrees
-                let chordNames = splitChordNames(zoneDegrees: zoneDegrees)
+                let chordNames = zoneDegrees.map { engine.wheelChordName(degree: $0) }
                 let melodyDegree = engine.chordMelodyCurrentDegree ?? zoneDegrees.first ?? 0
                 let melodyMidis = engine.wheelMelodyLanes(degree: melodyDegree)
                 let melodyNames = melodyMidis.map { pitchClassName($0) }
