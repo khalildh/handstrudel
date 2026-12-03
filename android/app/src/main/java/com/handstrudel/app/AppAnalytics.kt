@@ -1,6 +1,7 @@
 package com.handstrudel.app
 
 import android.util.Log
+import com.handstrudel.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -135,6 +136,20 @@ class DefaultAppAnalytics(
         const val LAST_ACTIVE_DAY_KEY = "appUsageAnalyticsLastActiveDay"
         const val FIRST_NOTE_KEY = "appUsageAnalyticsFirstNote"
         private const val SECONDS_PER_DAY = 86_400.0
+
+        /**
+         * The app's analytics, built once per process by `AppServices.create`. That file is
+         * frozen in 1.0.2, so whatever changes about how analytics is built (the sender taking
+         * a detail, the funnel's once-flags) changes here. Owner: platform.
+         */
+        fun create(prefs: AppPrefs, prefsStore: PrefsStore): AppAnalytics {
+            val sender = UsageEventSender(
+                supabaseUrl = BuildConfig.SUPABASE_URL,
+                anonKey = BuildConfig.SUPABASE_ANON_KEY,
+                isOptedIn = { prefs.appUsageAnalyticsEnabled.value },
+            )
+            return DefaultAppAnalytics(prefs, prefsStore, send = sender)
+        }
     }
 }
 

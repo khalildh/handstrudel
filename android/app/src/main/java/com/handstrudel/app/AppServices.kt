@@ -52,7 +52,7 @@ class AppServices(
                 com.handstrudel.social.SocialServices.getOrNull(app)?.auth ?: SignedOutAuthSession()
             val store: StoreGate = StoreManager.create(app)                // store
             store.bind(auth.userId)
-            val analytics = createAnalytics(prefs, prefsStore)              // shell
+            val analytics = DefaultAppAnalytics.create(prefs, prefsStore)   // shell; 1.0.2: platform
             val engine: StudioEngine = HandStrudelEngine(app)            // engine
             engine.onFirstNote = { analytics.record(AppAnalyticsEvent.FIRST_NOTE) }
             val reviewPrompt = PlayReviewPrompt(prefs, BuildConfig.VERSION_NAME) // shell
@@ -75,15 +75,6 @@ class AppServices(
                 DiscoveryLaunch.start(app, services)
                 GrowthLaunch.start(app, services)
             }
-        }
-
-        private fun createAnalytics(prefs: AppPrefs, prefsStore: PrefsStore): AppAnalytics {
-            val sender = UsageEventSender(
-                supabaseUrl = BuildConfig.SUPABASE_URL,
-                anonKey = BuildConfig.SUPABASE_ANON_KEY,
-                isOptedIn = { prefs.appUsageAnalyticsEnabled.value },
-            )
-            return DefaultAppAnalytics(prefs, prefsStore, send = sender)
         }
     }
 }
