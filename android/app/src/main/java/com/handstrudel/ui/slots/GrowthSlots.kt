@@ -2,9 +2,11 @@ package com.handstrudel.ui.slots
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import com.handstrudel.social.invite.GrowthServices
 import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.social.feed.PerformanceStart
+import com.handstrudel.ui.social.invite.InviteRootHost
 import java.util.UUID
 
 /**
@@ -64,11 +66,12 @@ object GrowthSlots {
     }
 
     /** URL used by "Share video". Growth adds `&invite=<CODE>` for the viewer's own posts under the limit. */
-    fun shareUrl(video: Video): String = video.watchUrl
+    fun shareUrl(video: Video): String = GrowthServices.current?.invites?.shareUrl(video) ?: video.watchUrl
 
     /** Public profile: the intro badge chip. Caller: discovery's `PublicCreatorScreen.kt`. */
     @Composable
     fun PublicIntroBadge(userId: UUID, modifier: Modifier = Modifier) {
+        com.handstrudel.ui.social.invite.PublicIntroBadge(userId, modifier)
     }
 
     // Callers below are stage's files; the calls are already placed and must not move.
@@ -104,5 +107,6 @@ object GrowthSlots {
      */
     @Composable
     fun RootHost() {
+        InviteRootHost()
     }
 }
