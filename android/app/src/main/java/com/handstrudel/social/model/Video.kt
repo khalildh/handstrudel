@@ -1,5 +1,6 @@
 package com.handstrudel.social.model
 
+import com.handstrudel.common.JsonPresenceSerializer
 import com.handstrudel.common.UuidSerializer
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupJson
@@ -59,7 +60,24 @@ data class Video(
     @SerialName("activity_at") val activityAt: String? = null,
     @SerialName("reposted_by") val repostedBy: String? = null,
     @SerialName("reposted_by_id") @Serializable(with = UuidSerializer::class) val repostedById: UUID? = null,
+    // 1.0.2 (#104, #116). All optional: older rows and views simply don't have them.
+    /** Whether the post saved its notes for "Learn to play" (null when the source didn't say). Use [hasNotes]. */
+    @SerialName("has_note_track") val hasNoteTrack: Boolean? = null,
+    /**
+     * Rows read straight from `videos` carry the track itself instead of the flag: true when
+     * `note_track` holds a value, false when it is JSON null, null when the key is absent.
+     * The track is never kept here. Use [hasNotes].
+     */
+    @SerialName("note_track") @Serializable(with = JsonPresenceSerializer::class) val noteTrackPresent: Boolean? = null,
+    /** The visible post this take answers ("Reply to @handle"). */
+    @SerialName("reply_to_id") @Serializable(with = UuidSerializer::class) val replyToId: UUID? = null,
+    @SerialName("reply_to_username") val replyToUsername: String? = null,
+    /** How many visible takes answer this one. */
+    @SerialName("reply_count") val replyCount: Int? = null,
 ) {
+    /** iOS `hasNoteTrack == true`: the flag when the row has it, else whether the row carries a track. */
+    val hasNotes: Boolean get() = hasNoteTrack ?: (noteTrackPresent == true)
+
     val createdAtInstant: Instant? get() = parseTimestamp(createdAt)
     val savedAtInstant: Instant? get() = savedAt?.let(::parseTimestamp)
 

@@ -4,10 +4,13 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.buildClassSerialDescriptor
+import kotlinx.serialization.descriptors.nullable
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.double
 import java.util.Locale
@@ -55,4 +58,22 @@ object SwiftDoubleSerializer : KSerializer<Double> {
     override fun deserialize(decoder: Decoder): Double =
         if (decoder is JsonDecoder) (decoder.decodeJsonElement() as JsonPrimitive).double
         else decoder.decodeDouble()
+}
+
+/**
+ * "Does this key hold a value?" for a JSON column whose content is not kept (1.0.2: a `videos`
+ * row's `note_track`, see `Video.noteTrackPresent`). Decodes any non-null JSON value as true and
+ * JSON null as false; an absent key leaves the property's default. JSON only.
+ *
+ * Encoding writes `true` or null, which is enough to decode to the same answer again.
+ */
+object JsonPresenceSerializer : KSerializer<Boolean?> {
+    // Nullable on purpose: a lenient decoder (`coerceInputValues`) would otherwise replace a JSON
+    // null with the property's default before this serializer ever sees it.
+    override val descriptor: SerialDescriptor = buildClassSerialDescriptor("handstrudel.JsonPresence").nullable
+
+    override fun serialize(encoder: Encoder, value: Boolean?) =
+        (encoder as JsonEncoder).encodeJsonElement(if (value == true) JsonPrimitive(true) else JsonNull)
+
+    override fun deserialize(decoder: Decoder): Boolean? = (decoder as JsonDecoder).decodeJsonElement() !is JsonNull
 }

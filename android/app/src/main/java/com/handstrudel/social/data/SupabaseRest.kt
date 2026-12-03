@@ -100,6 +100,8 @@ class SupabaseRest(
         fun gt(column: String, value: Any): Query = filter(column, "gt", value)
         fun lt(column: String, value: Any): Query = filter(column, "lt", value)
         fun isNull(column: String): Query = apply { params += column to "is.null" }
+        /** Case-insensitive `LIKE`; [pattern] uses `%` and `_` (supabase-swift `ilike(_:pattern:)`). */
+        fun ilike(column: String, pattern: String): Query = apply { params += column to "ilike.$pattern" }
         fun inList(column: String, values: Collection<String>): Query =
             apply { params += column to "in.(${values.joinToString(",") { quoteIn(it) }})" }
         /** Raw PostgREST logic tree, e.g. `created_at.lt.X,and(created_at.eq.X,id.lt.Y)`. */
@@ -115,6 +117,17 @@ class SupabaseRest(
 
         fun insert(json: JsonElement, returnMinimal: Boolean = true): Query = apply {
             method = "POST"; body = json.toString().toByteArray()
+            prefer += if (returnMinimal) "return=minimal" else "return=representation"
+        }
+        /**
+         * Insert, or update the row that already has the same [onConflict] column(s)
+         * (supabase-swift `upsert(_:onConflict:)`): a POST with `on_conflict=<columns>` and
+         * `Prefer: resolution=merge-duplicates`.
+         */
+        fun upsert(json: JsonElement, onConflict: String, returnMinimal: Boolean = true): Query = apply {
+            method = "POST"; body = json.toString().toByteArray()
+            params += "on_conflict" to onConflict
+            prefer += "resolution=merge-duplicates"
             prefer += if (returnMinimal) "return=minimal" else "return=representation"
         }
         fun update(json: JsonObject): Query = apply {
