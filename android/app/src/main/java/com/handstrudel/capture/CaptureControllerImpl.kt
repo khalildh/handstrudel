@@ -114,6 +114,8 @@ class CaptureControllerImpl(
     // Recording
     private var recorder: ScreenRecorder? = null
     private var activeDraft: RecordingDraft? = null
+    /** 1.0.2 (#104): the notes played while the take records (iOS `engine.noteCapture` in `ContentView`). */
+    private val takeNotes = TakeNotes(engine)
     private var captureJob: Job? = null
     private var countInJob: Job? = null
     private var countInClick: AudioTrack? = null
@@ -434,7 +436,7 @@ class CaptureControllerImpl(
             recorder = started
             if (resumedActivities == 0) started.hideScreen()
             _state.update { it.copy(isBusy = false, isRecording = true) }
-            engine.noteCapture.start()
+            takeNotes.begin()
             analytics.record(AppAnalyticsEvent.RECORDING_STARTED)
             if (!isForeground) { stopRecording(); return@launch }
             if (draft.recordedAtHalfSpeed == true && !engine.supportsHalfSpeedRecording) { stopRecording(); return@launch }
@@ -469,7 +471,7 @@ class CaptureControllerImpl(
         if (!recording || busy) return
         _state.update { it.copy(isBusy = true) }
         // 1.0.2 (#104): the notes played during the take travel with its draft (iOS `stopRecording`).
-        val draft = recorded.copy(capturedNotes = engine.noteCapture.stop().ifEmpty { null })
+        val draft = takeNotes.harvest(recorded)
         captureJob?.cancel()
         engine.setRecordingTempo(false)
         scope.launch {
@@ -532,7 +534,7 @@ class CaptureControllerImpl(
         recordingUsesMicrophone = false
         recorder = null
         // iOS `finishRecordingUI`: a take that ends any other way drops its notes.
-        engine.noteCapture.stop()
+        takeNotes.drop()
         activeDraft = null
         _state.update { it.copy(isRecording = false, isBusy = false) }
         _ui.update { it.copy(watermark = null) }
