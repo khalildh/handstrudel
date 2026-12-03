@@ -41,6 +41,7 @@ import com.handstrudel.app.shareText
 import com.handstrudel.social.SocialConfig
 import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.data.ProfileImageStore
+import com.handstrudel.ui.slots.DiscoverySlots
 import com.handstrudel.ui.social.ProfileEyebrow
 import com.handstrudel.ui.social.ProfileImage
 import com.handstrudel.ui.social.compactCount
@@ -105,6 +106,9 @@ fun CreatorProfileHeader(
                 Stat("Likes", likesReceived, "Likes received", "profile-likes-received")
                 Stat("Views", viewsReceived, "Total video views", "profile-views-received")
             }
+            // 1.0.2 slot (discovery): the daily-sound streak and badges under the stats, on the
+            // own and the public profile (iOS `stats.dailyStreakStrip`). Do not move.
+            DiscoverySlots.DailyStreakStrip(username)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), content = actions)
                 Box(

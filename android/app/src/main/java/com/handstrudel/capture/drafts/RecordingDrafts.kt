@@ -4,6 +4,7 @@ import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.UploadJson
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.BackingCredit
+import com.handstrudel.social.model.ReplyTarget
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.File
@@ -57,11 +58,13 @@ class RecordingDrafts(private val directory: File, private val now: () -> Long =
         soundSetup: SoundSetup? = null,
         backingCredit: BackingCredit? = null,
         halfSpeed: Boolean = false,
+        replyTo: ReplyTarget? = null,
     ): RecordingDraft {
         prepareDirectory()
         val draft = RecordingDraft(
             id = UUID.randomUUID(), createdAt = now(), instrument = instrument, mode = mode,
             soundSetup = soundSetup, backingCredit = backingCredit, recordedAtHalfSpeed = if (halfSpeed) true else null,
+            replyTo = replyTo,
         )
         if (!folder(draft.id).mkdir()) throw IOException("Couldn't create the draft folder.")
         try {

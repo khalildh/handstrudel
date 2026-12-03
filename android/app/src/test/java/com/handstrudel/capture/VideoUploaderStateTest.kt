@@ -85,7 +85,7 @@ class VideoUploaderStateTest {
     }
 
     private fun TestScope.uploader(fake: Fake, posted: () -> Unit = {}) =
-        VideoUploader(fake, clock = { testScheduler.currentTime }, onPosted = posted)
+        VideoUploader(fake, clock = { testScheduler.currentTime }, onPosted = { _, _ -> posted() })
 
     private suspend fun VideoUploader.postDraft(store: RecordingDrafts, draft: RecordingDraft, credit: BackingCredit? = null, onScreening: () -> Unit = {}) =
         post(File("clip.mp4"), draft.id, account, store, "caption", "Piano", "scale", null,

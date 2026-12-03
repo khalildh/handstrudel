@@ -40,6 +40,8 @@ data class VideoPostFields(
     /** Null means off (iOS sends `true` only when play-along is allowed). */
     @SerialName("backing_enabled") val backingEnabled: Boolean? = null,
     @SerialName("source_video_id") @Serializable(with = UuidSerializer::class) val sourceVideoId: UUID? = null,
+    /** 1.0.2 (#116): the post this one answers; null (omitted) for an ordinary post. */
+    @SerialName("reply_to_id") @Serializable(with = UuidSerializer::class) val replyToId: UUID? = null,
 )
 
 /** Encodes a [SoundSetup] through [SoundSetupJson] so the server gets the iOS wire shape. */

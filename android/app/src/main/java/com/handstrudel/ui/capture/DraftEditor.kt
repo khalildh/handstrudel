@@ -106,6 +106,7 @@ import com.handstrudel.capture.drafts.RecordingDraft
 import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.social.SocialEntryPoints
+import com.handstrudel.ui.slots.GrowthSlots
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -463,8 +464,12 @@ private fun PostAction(
             StudioActionButton(modifier, enabled = !checking, onClick = onCheck) {
                 label(if (checking) "Checking post…" else "Check post status", null)
             }
-        is DraftPostSubmission.Published ->
+        is DraftPostSubmission.Published -> {
             StudioActionButton(modifier, onClick = { onView(submission.id) }) { label("View post", Icons.Outlined.SmartDisplay) }
+            // 1.0.2 slot (growth): "Challenge a friend" after "View post", like iOS. Renders
+            // nothing until growth fills it. Do not move.
+            GrowthSlots.DraftChallengeButton(submission.id)
+        }
         null ->
             // iOS dims it while the take can't be exported (StudioActionButton's disabled fill).
             StudioActionButton(modifier, enabled = canExport, onClick = onPost) {

@@ -82,6 +82,7 @@ import com.handstrudel.app.LocalAppServices
 import com.handstrudel.models.SOUNDFONT_INSTRUMENTS
 import com.handstrudel.ui.capture.CaptureEntryPoints
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.DiscoverySlots
 import com.handstrudel.ui.studio.common.StudioActionButton
 import com.handstrudel.ui.studio.common.StudioMusic
 import com.handstrudel.ui.studio.common.StudioSettingRow
@@ -188,6 +189,10 @@ fun MusicHome() {
                         Text("Play music with a gesture or a touch.", fontSize = 15.sp, color = palette.muted)
                     }
                 }
+
+                // 1.0.2 slot (discovery): today's sound, between the title and the hero card
+                // like iOS. Renders nothing until discovery fills it. Do not move.
+                DiscoverySlots.DailySoundCard()
 
                 // Hero card: instrument browser + current sound.
                 val shape = RoundedCornerShape(23.dp)

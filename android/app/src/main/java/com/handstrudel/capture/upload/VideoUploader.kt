@@ -5,6 +5,7 @@ import com.handstrudel.capture.graphemePrefix
 import com.handstrudel.social.AccountChangedException
 import com.handstrudel.social.SupabaseFunctionsInvoker
 import com.handstrudel.social.model.BackingCredit
+import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.Video
 import kotlinx.coroutines.CancellationException
@@ -45,8 +46,12 @@ class VideoUploader(
     private val pollTimeoutMillis: Long = 120_000,
     private val pollIntervalMillis: Long = 2_000,
     private val clock: () -> Long = { System.nanoTime() / 1_000_000 },
-    /** Analytics `recording_posted`, once per newly published submission. */
-    private val onPosted: () -> Unit = {},
+    /**
+     * Once per newly published submission (analytics `recording_posted`, the funnel, `PostEvents`).
+     * `wasReply` comes from the persisted submission's `reply_to_id`, so it is also right when
+     * the server's check finishes after a relaunch.
+     */
+    private val onPosted: (videoId: UUID, wasReply: Boolean) -> Unit = { _, _ -> },
 ) {
     sealed interface Phase {
         data object Idle : Phase
@@ -79,6 +84,7 @@ class VideoUploader(
         commentsEnabled: Boolean,
         backingEnabled: Boolean,
         backingCredit: BackingCredit?,
+        replyTo: ReplyTarget? = null,
         onScreeningStarted: () -> Unit = {},
     ): Boolean {
         if (isBusy) return false
@@ -113,6 +119,7 @@ class VideoUploader(
                 durationS = ready.durationSeconds, width = ready.width, height = ready.height,
                 soundSetup = soundSetup, commentsEnabled = if (commentsEnabled) null else false,
                 backingEnabled = if (backingEnabled) true else null, sourceVideoId = backingCredit?.videoId,
+                replyToId = replyTo?.videoId,
             )
             val pending = DraftPostSubmission.Pending(signed.id, fields)
             // Persist before submitting: even a lost HTTP response can mean the server accepted it.
@@ -199,7 +206,7 @@ class VideoUploader(
             when (status) {
                 PublishStatus.PUBLISHED -> {
                     val changed = store.replacePostSubmission(submission, DraftPostSubmission.Published(id), draftId, accountId)
-                    if (changed) onPosted()
+                    if (changed) onPosted(id, submission.fields.replyToId != null)
                     _phase.value = Phase.Done
                     return changed
                 }

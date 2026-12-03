@@ -5,6 +5,7 @@ import com.handstrudel.capture.upload.SoundSetupFieldSerializer
 import com.handstrudel.common.UuidSerializer
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.BackingCredit
+import com.handstrudel.social.model.ReplyTarget
 import kotlinx.serialization.Serializable
 import java.text.BreakIterator
 import java.util.UUID
@@ -28,6 +29,8 @@ data class RecordingDraft(
     val title: String? = null,
     /** Keyed by the lowercase account UUID (iOS `[UUID: DraftPostSubmission]`). */
     val postSubmissions: Map<String, DraftPostSubmission>? = null,
+    /** 1.0.2 (#116): the post this take answers, kept so the reply link survives until posting (iOS `replyTo`). */
+    val replyTo: ReplyTarget? = null,
 ) {
     val displayTitle: String get() = title ?: instrument ?: "Performance"
     val outputScale: Double get() = if (recordedAtHalfSpeed == true) 0.5 else 1.0

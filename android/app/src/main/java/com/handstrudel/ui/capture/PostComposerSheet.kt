@@ -67,6 +67,8 @@ import com.handstrudel.capture.drafts.RecordingDraft
 import com.handstrudel.capture.upload.PostSharingOptions
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.models.SoundSetup
+import com.handstrudel.ui.slots.DiscoverySlots
+import com.handstrudel.ui.slots.GrowthSlots
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -86,6 +88,8 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
     var caption by remember { mutableStateOf("") }
     var sharing by remember { mutableStateOf(PostSharingOptions()) }
     var commentsEnabled by remember { mutableStateOf(true) }
+    // 1.0.2 (#116, iOS `postAsReply = true`): only matters for a take recorded as a reply.
+    var postAsReply by remember { mutableStateOf(true) }
     var hasAudio by remember { mutableStateOf<Boolean?>(null) }
     val busy = phase == VideoUploader.Phase.Preparing || phase is VideoUploader.Phase.Uploading || phase == VideoUploader.Phase.Checking
     val credit = draft.backingCredit
@@ -180,6 +184,10 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                             fontSize = 12.sp, color = secondary)
                     }
                 }
+                // 1.0.2 slots, in the iOS order; both render nothing until their owner fills them
+                // (discovery: the daily-sound hint; growth: "Reply to @user"). Do not move.
+                DiscoverySlots.DailyTakeHint(draft.soundSetup, sharing.sharePlayablePreset)
+                GrowthSlots.PostAsReplyToggle(draft.replyTo, postAsReply, !locked) { postAsReply = it }
                 SwitchRow("Allow comments", commentsEnabled, !locked, "post-allow-comments") { commentsEnabled = it }
                 when {
                     credit != null -> Row(Modifier.testTag("post-credit"), verticalAlignment = Alignment.CenterVertically,
@@ -206,6 +214,7 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                             soundSetup = sharing.sharedPreset(draft.soundSetup),
                             commentsEnabled = commentsEnabled,
                             backingEnabled = sharing.sharesBacking(hasAudio == true, credit),
+                            replyTo = draft.replyTo.takeIf { postAsReply },
                             onLeave = onDismiss,
                         )
                     },

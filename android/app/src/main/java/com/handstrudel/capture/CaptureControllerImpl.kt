@@ -14,6 +14,7 @@ import android.util.Log
 import com.handstrudel.app.AppAnalytics
 import com.handstrudel.app.AppAnalyticsEvent
 import com.handstrudel.app.AppPrefs
+import com.handstrudel.app.Funnel
 import com.handstrudel.app.ReviewPrompt
 import com.handstrudel.capture.drafts.DraftExport
 import com.handstrudel.capture.drafts.RecordingDraft
@@ -26,10 +27,12 @@ import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.engine.StudioEngine
 import com.handstrudel.engine.StudioMode
 import com.handstrudel.models.SoundSetup
+import com.handstrudel.push.Push
 import com.handstrudel.social.AuthSession
 import com.handstrudel.social.SocialEntryPoints
 import com.handstrudel.social.model.BackingCredit
 import com.handstrudel.social.model.PerformanceLink
+import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.social.model.Video
 import com.handstrudel.store.StoreGate
 import com.handstrudel.ui.nav.AppNavigator
@@ -397,7 +400,9 @@ class CaptureControllerImpl(
         }
         val draft = try {
             val sound = engine.currentSoundSetup
-            drafts.begin(sound?.instrumentName, currentModeName(), sound, backing?.credit, halfSpeed)
+            // 1.0.2: a take recorded in a "Reply with a take" session remembers the post it answers.
+            drafts.begin(sound?.instrumentName, currentModeName(), sound, backing?.credit, halfSpeed,
+                replyTo = navigator?.replyTarget?.value)
         } catch (e: Exception) {
             recordingError("Couldn’t create a private draft. ${e.message ?: ""}".trim())
             return
@@ -743,7 +748,12 @@ class CaptureControllerImpl(
     // ---- Drafts, export and posting ------------------------------------------------------
 
     fun uploader(draftId: UUID): VideoUploader = uploaders.getOrPut(draftId) {
-        VideoUploader(uploadPlatform, onPosted = { analytics.record(AppAnalyticsEvent.RECORDING_POSTED) })
+        VideoUploader(uploadPlatform, onPosted = { videoId, wasReply ->
+            analytics.record(AppAnalyticsEvent.RECORDING_POSTED)
+            // 1.0.2 (seam S5): the funnel's first post, and the event growth and discovery collect.
+            Funnel.postPublished()
+            PostEvents.emit(PostEvents.Published(draftId, videoId, wasReply))
+        })
     }
 
     val canPost: Boolean get() = auth.isConfigured
@@ -759,6 +769,7 @@ class CaptureControllerImpl(
         soundSetup: SoundSetup?,
         commentsEnabled: Boolean,
         backingEnabled: Boolean,
+        replyTo: ReplyTarget? = null,
         onLeave: () -> Unit,
     ) {
         val accountId = auth.userId.value ?: return
@@ -769,10 +780,12 @@ class CaptureControllerImpl(
                 handedOff = true
                 onLeave()
                 returnToMusicAfterPosting()
+                // 1.0.2 (seam S6): a submitted post is a moment worth asking for notifications (iOS `leaveComposer`).
+                Push.registrar.askAfterMilestone()
             }
             val posted = uploader.post(
                 clip.file, draft.id, accountId, drafts, caption, draft.instrument, draft.mode, soundSetup,
-                commentsEnabled, backingEnabled, draft.backingCredit,
+                commentsEnabled, backingEnabled, draft.backingCredit, replyTo,
             ) {
                 if (auth.userId.value == accountId) {
                     leaveComposer()

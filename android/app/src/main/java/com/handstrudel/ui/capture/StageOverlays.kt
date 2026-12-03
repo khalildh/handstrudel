@@ -3,6 +3,7 @@ import com.handstrudel.ui.theme.IosSlider
 import com.handstrudel.ui.theme.IosControls
 
 import com.handstrudel.ui.theme.StudioFonts
+import com.handstrudel.ui.slots.GrowthSlots
 import android.Manifest
 import android.app.Activity
 import android.media.projection.MediaProjectionConfig
@@ -82,9 +83,17 @@ internal fun StageOverlaysView() {
     Box(Modifier.fillMaxSize()) {
         ui.watermark?.let { WatermarkOverlay(it.credit) }
         val backing = state.backing
-        if (backing != null && !state.isRecording && !state.isBusy && state.countdown == null) {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 100.dp, start = 16.dp, end = 16.dp)) {
-                BackingControls()
+        // iOS: both sit under the top bar and hide while a take is counted in, recorded or saved.
+        if (!state.isRecording && !state.isBusy && state.countdown == null) {
+            Column(
+                Modifier.align(Alignment.TopCenter).padding(top = 100.dp, start = 16.dp, end = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (backing != null) BackingControls()
+                // 1.0.2 slot (growth): "Replying to @user" with its cancel button. Renders
+                // nothing without a reply target. Do not move.
+                GrowthSlots.ReplyingToPill()
             }
         }
     }
