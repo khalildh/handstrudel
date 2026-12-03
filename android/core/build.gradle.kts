@@ -1,4 +1,5 @@
 import org.gradle.process.ExecOperations
+import java.util.Properties
 import javax.inject.Inject
 
 plugins {
@@ -58,6 +59,14 @@ abstract class CargoNdkBuild @Inject constructor(private val execOps: ExecOperat
     @get:org.gradle.api.tasks.Internal
     abstract val rustCrateDir: org.gradle.api.file.DirectoryProperty
 
+    /** The NDK cargo-ndk links with (see `findNdkDir` below). */
+    @get:org.gradle.api.tasks.Internal
+    abstract val ndkDir: org.gradle.api.provider.Property<String>
+
+    /** PATH for the cargo invocations (see `rustToolPath` below). */
+    @get:org.gradle.api.tasks.Internal
+    abstract val toolPath: org.gradle.api.provider.Property<String>
+
     @TaskAction
     fun build() {
         val rustDir = rustCrateDir.get().asFile
@@ -67,13 +76,8 @@ abstract class CargoNdkBuild @Inject constructor(private val execOps: ExecOperat
         jniOut.mkdirs()
         ktOut.mkdirs()
 
-        // The brew-installed Android NDK isn't in the SDK tree, so point
-        // cargo-ndk at it explicitly when ANDROID_NDK_HOME isn't already set.
-        val ndkHome = System.getenv("ANDROID_NDK_HOME")
-            ?: "/opt/homebrew/share/android-ndk"
-        val rustupBin = "/opt/homebrew/opt/rustup/bin"
-        val cargoBin = "${System.getProperty("user.home")}/.cargo/bin"
-        val extendedPath = "$rustupBin:$cargoBin:${System.getenv("PATH") ?: ""}"
+        val ndkHome = ndkDir.get()
+        val extendedPath = toolPath.get()
 
         execOps.exec {
             workingDir = rustDir
@@ -106,6 +110,68 @@ abstract class CargoNdkBuild @Inject constructor(private val execOps: ExecOperat
     }
 }
 
+// ---------------------------------------------------------------------------
+// Toolchain lookup
+// ---------------------------------------------------------------------------
+// Nothing here is tied to one machine: an explicit setting (environment
+// variable or android/local.properties) comes first, then the places the tools
+// are normally installed, including Homebrew's on a Mac.
+//
+//   NDK    ANDROID_NDK_HOME / ANDROID_NDK_ROOT, `ndk.dir` in local.properties,
+//          /opt/homebrew/share/android-ndk, then the newest NDK under <sdk>/ndk
+//          (sdk = `sdk.dir`, ANDROID_HOME or ANDROID_SDK_ROOT: the NDKs AGP uses)
+//   cargo  `rust.bin.dir` in local.properties, $CARGO_HOME/bin, PATH,
+//          ~/.cargo/bin, /opt/homebrew/opt/rustup/bin
+
+val localProperties = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.isFile) file.inputStream().use { load(it) }
+}
+
+fun findNdkDir(): String {
+    val sdkDirs = listOfNotNull(
+        localProperties.getProperty("sdk.dir"),
+        System.getenv("ANDROID_HOME"),
+        System.getenv("ANDROID_SDK_ROOT"),
+    ).filter { it.isNotBlank() }
+    // Side-by-side NDKs are named by version ("27.0.12077973"): newest first.
+    val sdkNdks = sdkDirs.flatMap { sdk ->
+        File(sdk, "ndk").listFiles { dir -> dir.isDirectory }.orEmpty()
+            .sortedByDescending { dir -> dir.name.split('.').joinToString(".") { it.padStart(10, '0') } }
+    }
+    val candidates = listOfNotNull(
+        System.getenv("ANDROID_NDK_HOME"),
+        System.getenv("ANDROID_NDK_ROOT"),
+        localProperties.getProperty("ndk.dir"),
+    ).filter { it.isNotBlank() }.map(::File) +
+        // `brew install --cask android-ndk`. Ahead of the SDK's own NDKs so a Mac that has
+        // both keeps building the core with the NDK it always used.
+        File("/opt/homebrew/share/android-ndk") +
+        sdkNdks
+    return candidates.firstOrNull { File(it, "toolchains").isDirectory }?.absolutePath
+        ?: throw GradleException(
+            "No Android NDK found for the Rust core. Install one with the SDK manager " +
+                "(sdkmanager \"ndk;<version>\"), or set ANDROID_NDK_HOME or ndk.dir in " +
+                "android/local.properties. Looked in: " + candidates.joinToString { it.path }
+        )
+}
+
+fun rustToolPath(): String {
+    val searchDirs = listOfNotNull(
+        localProperties.getProperty("rust.bin.dir"),
+        System.getenv("CARGO_HOME")?.let { "$it/bin" },
+    ).filter { it.isNotBlank() } +
+        (System.getenv("PATH") ?: "").split(File.pathSeparator).filter { it.isNotBlank() } +
+        listOf(
+            "${System.getProperty("user.home")}/.cargo/bin",   // rustup-init, and `cargo install cargo-ndk`
+            "/opt/homebrew/opt/rustup/bin",                    // `brew install rustup` (keg-only, not on PATH)
+        )
+    // Cross-compiling needs the Android targets that rustup installs, so the cargo next to
+    // `rustup` wins over a plain cargo that comes earlier on PATH (Homebrew's `rust` formula).
+    val rustupDir = searchDirs.firstOrNull { File(it, "rustup").canExecute() }
+    return (listOfNotNull(rustupDir) + searchDirs).distinct().joinToString(File.pathSeparator)
+}
+
 val rustCrateRoot = file("../../core")
 
 val buildRustCore = tasks.register<CargoNdkBuild>("buildRustCore") {
@@ -116,6 +182,9 @@ val buildRustCore = tasks.register<CargoNdkBuild>("buildRustCore") {
     rustSources.include("Cargo.toml", "handstrudel-core/Cargo.toml", "handstrudel-core/src/**")
     jniLibsOutDir.set(layout.buildDirectory.dir("generated/jniLibs"))
     kotlinBindingsOutDir.set(layout.buildDirectory.dir("generated/uniffi-kotlin"))
+    // Resolved only when the task runs, so a missing NDK does not break unrelated tasks.
+    ndkDir.set(provider { findNdkDir() })
+    toolPath.set(provider { rustToolPath() })
 }
 
 androidComponents {

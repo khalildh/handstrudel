@@ -31,21 +31,31 @@ Both directories are gitignored — they're build artifacts, not source.
 
 ## Prerequisites
 
-The Gradle task shells out to `cargo` and `cargo ndk`, so you need them on
-`PATH` (or wherever the task looks):
+The Gradle task shells out to `cargo` and `cargo ndk` and needs an Android NDK:
 
 ```bash
-brew install rustup
+# macOS (Homebrew)                      # Linux / CI
+brew install rustup                     # rustup from https://rustup.rs
+brew install --cask android-ndk         # sdkmanager "ndk;<version>"
+
 rustup default stable
 rustup target add aarch64-linux-android armv7-linux-androideabi \
                   x86_64-linux-android i686-linux-android
 cargo install cargo-ndk
-brew install --cask android-ndk
 ```
 
-`build.gradle.kts` falls back to `/opt/homebrew/share/android-ndk` if
-`ANDROID_NDK_HOME` is unset, so the Homebrew install works out of the box on
-Apple Silicon. Otherwise export `ANDROID_NDK_HOME` to point at your NDK.
+`build.gradle.kts` finds them without machine-specific paths. An explicit
+setting wins, then the usual install locations:
+
+| Tool | Looked up in |
+| --- | --- |
+| NDK | `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT`, `ndk.dir` in `android/local.properties`, `/opt/homebrew/share/android-ndk`, the newest NDK under `<sdk>/ndk` |
+| `cargo`, `rustup`, `cargo-ndk` | `rust.bin.dir` in `android/local.properties`, `$CARGO_HOME/bin`, `PATH`, `~/.cargo/bin`, `/opt/homebrew/opt/rustup/bin` |
+
+So the Homebrew install works out of the box on Apple Silicon, and on Linux an
+SDK with an NDK installed plus rustup on `PATH` is enough. Set
+`CARGO_TARGET_DIR` to share one Rust build between several checkouts whose
+`core/` sources are identical.
 
 ## Calling from app code
 
