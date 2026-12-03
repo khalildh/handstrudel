@@ -57,6 +57,7 @@ import com.handstrudel.ui.social.feed.CreatorVideoSheet
 import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.social.feed.start
 import com.handstrudel.ui.social.invite.InviteFriendsCard
+import com.handstrudel.ui.social.moderation.ModerationScreen
 import com.handstrudel.ui.social.rememberSocial
 import com.handstrudel.ui.theme.LocalStudioPalette
 import com.handstrudel.ui.theme.StudioThemePickerSheet
@@ -87,6 +88,11 @@ fun AccountTab() {
     var showSignIn by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf(false) }
+    // 1.0.2 #119: the Moderation row is for moderators only; checked whenever the account changes
+    // (iOS `.task(id: auth.userId) { await moderation.refresh(signedIn:) }`).
+    val moderation = GrowthServices.current?.moderationAccess
+    val isModerator = moderation?.isModerator?.collectAsState()?.value ?: false
+    LaunchedEffect(userId) { moderation?.refresh(userId) }
     val makeMusic = { navigator.select(Destination.Music) }
     fun start(s: PerformanceStart) { playing = null; navigator.start(s) }
 
@@ -97,7 +103,7 @@ fun AccountTab() {
         Column(Modifier.widthIn(max = 650.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 21.dp).padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Account", color = p.ink, fontSize = 30.sp, fontFamily = StudioFonts.Serif, modifier = Modifier.weight(1f))
-                AccountSettingsMenu(signedIn = userId != null, onOpen = { sheet = it }, onSignOut = { scope.launch { auth.signOut() } })
+                AccountSettingsMenu(signedIn = userId != null, onOpen = { sheet = it }, onSignOut = { scope.launch { auth.signOut() } }, isModerator = isModerator)
             }
             val current = profile
             val username = current?.username
@@ -180,6 +186,8 @@ fun AccountTab() {
                 if (auth.deleteAccount() == com.handstrudel.social.AuthManager.AccountDeletionResult.UNCONFIRMED) showDeletionFailure = true
             }
         })
+        // 1.0.2 #119: admin review of reported posts and comments.
+        AccountSheet.MODERATION -> ModerationScreen(onDismiss = { sheet = null })
         null -> Unit
     }
     if (showDeletionFailure) AccountDeletionUnconfirmedDialog { showDeletionFailure = false }
