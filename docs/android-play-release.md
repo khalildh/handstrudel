@@ -54,7 +54,9 @@ hand with `apksigner`), add `-Phandstrudel.allowIncompleteRelease=true`: the bui
 `WARNING: incomplete HandStrudel release, missing …` line per item and continues.
 
 Debug builds (`:app:assembleDebug`), unit tests (`:app:testDebugUnitTest`,
-`:app:testReleaseUnitTest`), lint and CI are not affected and need no key.
+`:app:testReleaseUnitTest`), lint and CI are not affected and need no key. Which task names the
+guard stops is pinned by `ReleaseGuardTest` (`android/app/src/test/java/com/handstrudel/store/`),
+which reads the pattern from the build script: change the two together.
 
 ## 2. Play Console forms (App content)
 

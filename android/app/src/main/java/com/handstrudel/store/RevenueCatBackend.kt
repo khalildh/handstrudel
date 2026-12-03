@@ -38,11 +38,8 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
 
     override suspend fun restore(): CustomerSnapshot = translating { purchases.awaitRestore().snapshot() }
 
-    override suspend fun products(ids: List<String>): List<StoreProduct> {
-        val fetched = fetch(ids)
-        // Loaded products, in fetch order; Plus plans monthly before yearly.
-        return fetched.sortedBy { order(it.id) }.map { it.toStoreProduct() }
-    }
+    override suspend fun products(ids: List<String>): List<StoreProduct> =
+        fetch(ids).map { it.toStoreProduct() }.sortedBy { saleOrder(it.id) }
 
     override suspend fun purchase(activity: Activity, productId: String): CustomerSnapshot {
         val product = cache[productId]
@@ -68,20 +65,12 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
      * the ids `com.handstrudel.plus:monthly` and `com.handstrudel.plus:yearly`.
      */
     private suspend fun fetch(ids: List<String>): List<RcProduct> {
-        val inApp = ids.filterNot { it == ProductIds.PLUS_SUBSCRIPTION }
-        val subs = ids.filter { it == ProductIds.PLUS_SUBSCRIPTION }
+        val query = playQuery(ids)
         val out = mutableListOf<RcProduct>()
-        if (inApp.isNotEmpty()) out += purchases.awaitGetProducts(inApp, ProductType.INAPP)
-        if (subs.isNotEmpty()) out += purchases.awaitGetProducts(subs, ProductType.SUBS)
+        if (query.inApp.isNotEmpty()) out += purchases.awaitGetProducts(query.inApp, ProductType.INAPP)
+        if (query.subscriptions.isNotEmpty()) out += purchases.awaitGetProducts(query.subscriptions, ProductType.SUBS)
         out.forEach { cache[it.id] = it }
         return out
-    }
-
-    private fun order(id: String): Int {
-        val plan = ProductIds.plusPlans.indexOf(id)
-        if (plan >= 0) return 100 + plan
-        val i = ProductIds.playFetchIds.indexOf(id)
-        return if (i >= 0) i else 50
     }
 
     private inline fun <T> translating(block: () -> T): T = try {
@@ -110,7 +99,37 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
     }
 }
 
-private fun CustomerInfo.snapshot() = CustomerSnapshot(
+// The mapping between RevenueCat's types and the store's plain values. Internal, not private:
+// `RevenueCatMappingTest` runs it against the SDK's own objects.
+
+/**
+ * Google Play has two kinds of product and is asked for each kind on its own: the HandStrudel+
+ * subscription as a subscription, everything else (Pro) as a one-time product.
+ */
+internal class PlayQuery(val inApp: List<String>, val subscriptions: List<String>)
+
+internal fun playQuery(ids: List<String>): PlayQuery {
+    val (subscriptions, inApp) = ids.partition { it == ProductIds.PLUS_SUBSCRIPTION }
+    return PlayQuery(inApp = inApp, subscriptions = subscriptions)
+}
+
+/**
+ * Sort key of a loaded product: what is on sale in fetch order (Pro first), then the Plus plans,
+ * monthly before yearly, whatever order Play answered in.
+ */
+internal fun saleOrder(productId: String): Int {
+    val plan = ProductIds.plusPlans.indexOf(productId)
+    if (plan >= 0) return 100 + plan
+    val i = ProductIds.playFetchIds.indexOf(productId)
+    return if (i >= 0) i else 50
+}
+
+/**
+ * Subscriptions keep RevenueCat's ids: a Play subscription is `<subscription>:<base plan>`
+ * (`com.handstrudel.plus:monthly`), an App Store one is its product id; see
+ * [ProductIds.isPlusSubscription].
+ */
+internal fun CustomerInfo.snapshot() = CustomerSnapshot(
     activeEntitlements = entitlements.active.filterValues { it.isActive }.keys,
     activeSubscriptions = activeSubscriptions,
     allPurchasedProductIds = allPurchasedProductIds,
@@ -122,7 +141,7 @@ private fun CustomerInfo.snapshot() = CustomerSnapshot(
  * and `defaultOption` is what a purchase of the product buys: the option with the longest free
  * trial this customer is eligible for, else the cheapest one, else the base plan.
  */
-private fun RcProduct.toStoreProduct() = StoreProduct(
+internal fun RcProduct.toStoreProduct() = StoreProduct(
     id = id,
     title = name.ifBlank { title },
     description = description,
@@ -134,7 +153,7 @@ private fun RcProduct.toStoreProduct() = StoreProduct(
     freeTrial = defaultOption?.freePhase?.billingPeriod?.toStorePeriod(),
 )
 
-private fun Period.toStorePeriod(): StorePeriod? = when (unit) {
+internal fun Period.toStorePeriod(): StorePeriod? = when (unit) {
     Period.Unit.DAY -> StorePeriod(value, StorePeriod.Unit.DAY)
     Period.Unit.WEEK -> StorePeriod(value, StorePeriod.Unit.WEEK)
     Period.Unit.MONTH -> StorePeriod(value, StorePeriod.Unit.MONTH)
