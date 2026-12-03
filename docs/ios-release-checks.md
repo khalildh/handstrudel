@@ -1,6 +1,6 @@
 # iOS release checks
 
-The iOS CI job runs the unit target and six signed-out Studio and Feed
+The iOS CI job runs the unit target and seven signed-out Studio, Store and Feed
 journeys on a simulator. The shared `HandStrudel` scheme also includes the
 full UI target. Some UI tests need local fixtures and deliberately skip
 without them; read the `.xcresult` skip messages before calling a run complete.
@@ -8,7 +8,7 @@ without them; read the `.xcresult` skip messages before calling a run complete.
 ## App Store Connect handoff
 
 Before uploading, confirm that the version and build number are unused in
-App Store Connect. The local candidate is **1.0.1 (42)**; check it against
+App Store Connect. The local candidate is **1.0.2 (43)**; check it against
 the version train and TestFlight history. Use a Release archive from the
 reviewed commit, not a Debug install.
 
@@ -29,10 +29,15 @@ reviewed commit, not a Debug install.
   independently and can post, report, block, restore purchases, and delete
   their account. Include where each of those controls is found. Confirm the
   support inbox and report queue have an owner before submission.
-- **Release notes:** "Watch performances full screen, open sound options
-  without covering the video, and find music controls faster in redesigned
-  settings. Pro adds new scales, including Minor Pentatonic, and lets you
-  create and save your own scales."
+- **Release notes (draft):** "Reply to any performance with your own take,
+  and see every take on a sound on its new sound page. Play the daily sound
+  to build a streak, learn a post's notes in Learn mode, and choose triads or
+  7ths for wheel chords. Get notified when people play along, comment or
+  reply, and invite friends to earn rewards."
+- **Before the app:** deploy 1.0.2's migrations and Edge Functions
+  (`send-push`, `grant-invite-rewards`, `moderation-media`), set their
+  secrets (see `supabase/functions/.env.example`), then seed the official
+  posts and daily-sound schedule (`scripts/seed-official/README.md`).
 
 ## On representative iPhones
 
@@ -63,3 +68,29 @@ as well as an upgrade with old drafts and presets.
 Record the build, iOS versions, devices, pass/fail and unresolved evidence.
 A simulator test run or an unsigned device build does not replace these
 device checks or an App Store submission review.
+
+## RevenueCat test isolation
+
+Debug builds, simulators (including Release simulators), development/ad-hoc
+device installs, XCTest hosts, UI automation, previews, CI and demo scripts
+do not initialize RevenueCat.
+Store screens remain usable, but live products, purchases and restore are
+unavailable in those builds. Tests with injected CustomerInfo still exercise
+entitlements and restore outcomes without a network connection.
+
+Device-test signing is detected from `embedded.mobileprovision`, including
+Release installs. `HANDSTRUDEL_DISABLE_REVENUECAT=1` is an additional explicit
+opt-out for test launchers. There is no test-launch override to enable the
+live project.
+
+App Store and TestFlight Release builds keep real commerce enabled. A sandbox
+receipt alone is not a safe reason to disable it: App Review also uses sandbox
+purchases. For isolated end-to-end commerce QA, use a separate RevenueCat
+project and a separately configured QA build, not another app/key in the live
+project. RevenueCat's sandbox transaction switch does not identify every
+test-created customer who never purchased.
+
+Historical customer totals are not first-time App Store downloads. Exclude
+known simulator/fixture records in a local audit, retain the original export,
+and label remaining records as candidates rather than verified unique people.
+Do not delete or merge customer records merely to clean up an analytics chart.

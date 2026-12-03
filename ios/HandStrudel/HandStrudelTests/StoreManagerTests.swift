@@ -5,30 +5,104 @@ import XCTest
 @MainActor
 final class StoreManagerTests: XCTestCase {
 
-    // MARK: - Product ID constants
+    // MARK: - Production analytics isolation
 
-    func testAllProductIds_containsAllPacks() {
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.studioPack))
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.partyPack))
+    func testStoreConfiguration_allowsNormalDeviceRelease() {
+        XCTAssertTrue(shouldConfigurePurchases())
     }
 
-    func testAllProductIds_containsAllKits() {
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.kit808))
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.kitElectronic))
+    func testStoreConfiguration_blocksDebugSimulatorAndXCTest() {
+        XCTAssertFalse(shouldConfigurePurchases(isDebug: true))
+        XCTAssertFalse(shouldConfigurePurchases(isSimulator: true))
+        XCTAssertFalse(shouldConfigurePurchases(isXCTest: true))
+        XCTAssertFalse(shouldConfigurePurchases(isDeviceTestingProfile: true))
     }
 
-    func testAllProductIds_containsPro() {
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.pro))
+    func testStoreConfiguration_distinguishesDeviceTestingFromAppStoreSigning() throws {
+        func profile(_ values: [String: Any]) throws -> Data {
+            let plist = try PropertyListSerialization.data(fromPropertyList: values, format: .xml, options: 0)
+            return Data([0xff, 0x01]) + plist + Data([0xff])
+        }
+        XCTAssertFalse(StoreConfiguration.isDeviceTestingProfile(nil))
+        XCTAssertFalse(StoreConfiguration.isDeviceTestingProfile(try profile(["Entitlements": ["beta-reports-active": true]])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(try profile(["ProvisionedDevices": ["test-phone"]])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(try profile(["ProvisionsAllDevices": true])))
+        XCTAssertTrue(StoreConfiguration.isDeviceTestingProfile(Data("invalid profile".utf8)))
     }
 
-    func testAllProductIds_containsSubscriptions() {
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.plusMonthly))
-        XCTAssertTrue(StoreManager.allProductIds.contains(StoreManager.plusYearly))
+    func testStoreConfiguration_blocksUIAutomationInRelease() {
+        XCTAssertFalse(shouldConfigurePurchases(arguments: ["HandStrudel", "--uitesting"]))
     }
 
-    func testAllProductIds_hasExpectedCount() {
-        // 2 packs + 2 kits + 1 pro + 2 subscriptions = 7
-        XCTAssertEqual(StoreManager.allProductIds.count, 7)
+    func testStoreConfiguration_blocksTestHostsAndDemoScripts() {
+        for key in ["XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier", "HANDSTRUDEL_DEMO_SCRIPT"] {
+            XCTAssertFalse(shouldConfigurePurchases(environment: [key: "fixture"]), key)
+        }
+    }
+
+    func testStoreConfiguration_blocksOfflineCIAndPreviews() {
+        for key in ["HANDSTRUDEL_DISABLE_REVENUECAT", "HANDSTRUDEL_OFFLINE_SMOKE", "CI", "XCODE_RUNNING_FOR_PREVIEWS"] {
+            for value in ["1", "true", "TRUE", "yes"] {
+                XCTAssertFalse(shouldConfigurePurchases(environment: [key: value]), "\(key)=\(value)")
+            }
+            XCTAssertTrue(shouldConfigurePurchases(environment: [key: "0"]), key)
+        }
+    }
+
+    func testStoreConfiguration_cannotEnableProductionFromTests() {
+        XCTAssertFalse(shouldConfigurePurchases(isDebug: true, environment: ["HANDSTRUDEL_DISABLE_REVENUECAT": "0"]))
+        XCTAssertFalse(shouldConfigurePurchases(isSimulator: true, environment: ["HANDSTRUDEL_DISABLE_REVENUECAT": "0"]))
+        XCTAssertFalse(StoreConfiguration.shouldConfigurePurchases)
+        XCTAssertFalse(Purchases.isConfigured, "The XCTest host must not configure the live RevenueCat project.")
+    }
+
+    func testUnconfiguredStore_loadsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        await store.loadProducts()
+        XCTAssertTrue(store.products.isEmpty)
+        XCTAssertFalse(store.isLoading)
+        XCTAssertFalse(Purchases.isConfigured)
+    }
+
+    func testUnconfiguredStore_purchaseFailsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        do {
+            try await store.purchase(productId: StoreManager.pro)
+            XCTFail("An offline test build must not initiate a purchase.")
+        } catch StoreManager.StoreError.purchasesUnavailable {
+            XCTAssertFalse(Purchases.isConfigured)
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testUnconfiguredStore_restoreFailsWithoutStartingRevenueCat() async {
+        let store = StoreManager()
+        let outcome = await store.restorePurchases()
+        XCTAssertEqual(outcome, .failed)
+        XCTAssertFalse(store.isRestoring)
+        XCTAssertFalse(Purchases.isConfigured)
+    }
+
+    private func shouldConfigurePurchases(
+        isDebug: Bool = false,
+        isSimulator: Bool = false,
+        isXCTest: Bool = false,
+        isDeviceTestingProfile: Bool = false,
+        arguments: [String] = ["HandStrudel"],
+        environment: [String: String] = [:]
+    ) -> Bool {
+        StoreConfiguration.shouldConfigurePurchases(
+            isDebug: isDebug, isSimulator: isSimulator, isXCTest: isXCTest,
+            isDeviceTestingProfile: isDeviceTestingProfile,
+            arguments: arguments, environment: environment
+        )
+    }
+
+    // MARK: - What's for sale
+
+    func testStoreSellsOnlyProAndPlus() {
+        XCTAssertEqual(StoreManager.allProductIds, [StoreManager.pro, StoreManager.plusMonthly, StoreManager.plusYearly])
     }
 
     // MARK: - Entitlement IDs (must match RevenueCat dashboard)
@@ -42,56 +116,79 @@ final class StoreManagerTests: XCTestCase {
         XCTAssertEqual(StoreManager.entitlementKitElectronic, "kit_electronic")
     }
 
-    // MARK: - entitlementId(for:) mapping
+    // MARK: - Which offer unlocks an item
 
-    func testEntitlementId_studio() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "studio"), StoreManager.entitlementStudio)
-        XCTAssertEqual(StoreManager.entitlementId(for: StoreManager.studioPack), StoreManager.entitlementStudio)
+    func testMusicItemsAskForProAndLooksAskForPlus() {
+        for packId in ["pro", StoreManager.pro, "studio", "party", "kit_808", "kit_electronic", "scale_pack"] {
+            XCTAssertEqual(StoreManager.offer(for: packId), .pro, packId)
+        }
+        for packId in ["filter_pack", "visual_pack", "theme_pack"] {
+            XCTAssertEqual(StoreManager.offer(for: packId), .plus, packId)
+        }
+        XCTAssertEqual(StoreManager.offer(for: "something_new"), .pro,
+                       "A new item never becomes subscription-only by accident.")
     }
 
-    func testEntitlementId_party() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "party"), StoreManager.entitlementParty)
-        XCTAssertEqual(StoreManager.entitlementId(for: StoreManager.partyPack), StoreManager.entitlementParty)
+    func testLegacyPackEntitlements() {
+        XCTAssertEqual(StoreManager.legacyPackEntitlement(for: "studio"), StoreManager.entitlementStudio)
+        XCTAssertEqual(StoreManager.legacyPackEntitlement(for: StoreManager.partyPack), StoreManager.entitlementParty)
+        XCTAssertEqual(StoreManager.legacyPackEntitlement(for: "kit_808"), StoreManager.entitlementKit808)
+        XCTAssertEqual(StoreManager.legacyPackEntitlement(for: "kit_electronic"), StoreManager.entitlementKitElectronic)
+        XCTAssertNil(StoreManager.legacyPackEntitlement(for: "pro"))
+        XCTAssertNil(StoreManager.legacyPackEntitlement(for: "filter_pack"))
     }
 
-    func testEntitlementId_kit808() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "kit_808"), StoreManager.entitlementKit808)
-        XCTAssertEqual(StoreManager.entitlementId(for: StoreManager.kit808), StoreManager.entitlementKit808)
+    // MARK: - Who can play what
+
+    func testProOwnersGetAllMusicButNotTheLooks() async {
+        let store = await restored(customerInfo(productId: StoreManager.pro, entitlementIds: [StoreManager.entitlementPro]))
+        for packId in ["pro", "studio", "party", "kit_808", "kit_electronic", "something_new"] {
+            XCTAssertTrue(store.isUnlocked(packId), packId)
+        }
+        XCTAssertFalse(store.isUnlocked("filter_pack"))
+        XCTAssertFalse(store.isUnlocked("visual_pack"))
+        XCTAssertTrue(store.ownsPro)
+        XCTAssertFalse(store.hasSubscription, "A Pro owner can still subscribe to HandStrudel+.")
     }
 
-    func testEntitlementId_kitElectronic() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "kit_electronic"), StoreManager.entitlementKitElectronic)
-        XCTAssertEqual(StoreManager.entitlementId(for: StoreManager.kitElectronic), StoreManager.entitlementKitElectronic)
+    func testOldPackBuyersKeepTheirPackOnly() async {
+        let store = await restored(customerInfo(productId: StoreManager.studioPack, entitlementIds: [StoreManager.entitlementStudio]))
+        XCTAssertTrue(store.isUnlocked("studio"))
+        XCTAssertFalse(store.isUnlocked("party"))
+        XCTAssertFalse(store.isUnlocked("kit_808"))
+        XCTAssertFalse(store.isUnlocked("pro"))
+        XCTAssertFalse(store.ownsPro)
     }
 
-    func testEntitlementId_pro() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "pro"), StoreManager.entitlementPro)
-        XCTAssertEqual(StoreManager.entitlementId(for: StoreManager.pro), StoreManager.entitlementPro)
+    func testPlusIncludesProEvenIfTheDashboardOnlyGrantsPlusFeatures() async {
+        let store = await restored(customerInfo(productId: StoreManager.plusYearly,
+                                                entitlementIds: [StoreManager.entitlementPlusFeatures],
+                                                expiration: Date().addingTimeInterval(86_400)))
+        XCTAssertTrue(store.hasProAccess)
+        for packId in ["pro", "studio", "kit_808", "filter_pack", "visual_pack"] {
+            XCTAssertTrue(store.isUnlocked(packId), packId)
+        }
+        XCTAssertFalse(store.ownsPro, "Getting Pro through + isn't owning it.")
     }
 
-    func testEntitlementId_filterAndVisual_mapToPlusFeatures() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "filter_pack"), StoreManager.entitlementPlusFeatures)
-        XCTAssertEqual(StoreManager.entitlementId(for: "visual_pack"), StoreManager.entitlementPlusFeatures)
-        XCTAssertEqual(StoreManager.entitlementId(for: "theme_pack"), StoreManager.entitlementPlusFeatures)
-        XCTAssertEqual(StoreManager.entitlementId(for: "scale_pack"), StoreManager.entitlementPlusFeatures)
+    func testAnActiveSubscriptionCountsAsPlusWithoutEntitlements() async {
+        let store = await restored(customerInfo(productId: StoreManager.plusMonthly, entitlementIds: [],
+                                                expiration: Date().addingTimeInterval(86_400)))
+        XCTAssertTrue(store.hasSubscription)
+        XCTAssertTrue(store.hasPlusFeatures)
+        XCTAssertTrue(store.isUnlocked(.pro))
+        XCTAssertTrue(store.isUnlocked(.plus))
     }
 
-    func testEntitlementId_unknownDefaultsToPlusFeatures() {
-        XCTAssertEqual(StoreManager.entitlementId(for: "unknown_thing"), StoreManager.entitlementPlusFeatures)
-    }
-
-    // MARK: - productId(for:) legacy mapping
-
-    func testProductId_studio() {
-        XCTAssertEqual(StoreManager.productId(for: "studio"), StoreManager.studioPack)
-    }
-
-    func testProductId_party() {
-        XCTAssertEqual(StoreManager.productId(for: "party"), StoreManager.partyPack)
-    }
-
-    func testProductId_unknownDefaultsToPro() {
-        XCTAssertEqual(StoreManager.productId(for: "anything"), StoreManager.pro)
+    func testProOwnerWhoSubscribesHasBoth() async {
+        let info = customerInfo(products: [
+            (StoreManager.pro, nil, [StoreManager.entitlementPro]),
+            (StoreManager.plusYearly, Date().addingTimeInterval(86_400), [StoreManager.entitlementPlusFeatures]),
+        ])
+        let store = await restored(info)
+        XCTAssertTrue(store.ownsPro)
+        XCTAssertTrue(store.hasSubscription)
+        XCTAssertTrue(store.isUnlocked("filter_pack"))
     }
 
     // MARK: - legacyProductId(forEntitlement:)
@@ -157,6 +254,8 @@ final class StoreManagerTests: XCTestCase {
         // Without a customerInfo, isUnlocked returns false in release config
         XCTAssertFalse(store.isUnlocked(StoreManager.studioPack))
         XCTAssertFalse(store.isUnlocked("anything"))
+        XCTAssertFalse(store.isUnlocked("filter_pack"))
+        XCTAssertFalse(store.ownsPro)
     }
 
     // MARK: - Restore
@@ -289,6 +388,36 @@ final class StoreManagerTests: XCTestCase {
         let result = await first.value
         XCTAssertEqual(result, .noActivePurchases)
         XCTAssertFalse(store.isRestoring)
+    }
+
+    private func restored(_ info: CustomerInfo) async -> StoreManager {
+        let store = StoreManager { info }
+        _ = await store.restorePurchases()
+        return store
+    }
+
+    /// Several purchases at once: (product, expiration, entitlements).
+    private func customerInfo(products: [(String, Date?, [String])]) -> CustomerInfo {
+        let now = Date()
+        var entitlements: [String: EntitlementInfo] = [:]
+        var expirations: [String: Date] = [:]
+        for (productId, expiration, ids) in products {
+            expirations[productId] = expiration
+            let isActive = expiration.map { $0 > now } ?? true
+            for id in ids {
+                entitlements[id] = EntitlementInfo(
+                    identifier: id, isActive: isActive, willRenew: isActive && expiration != nil, periodType: .normal,
+                    expirationDate: expiration, store: .appStore, productIdentifier: productId,
+                    isSandbox: true, ownershipType: .purchased
+                )
+            }
+        }
+        return CustomerInfo(
+            entitlements: EntitlementInfos(entitlements: entitlements),
+            expirationDatesByProductId: expirations,
+            allPurchasedProductIds: Set(products.map(\.0)),
+            requestDate: now, firstSeen: now, originalAppUserId: "test-user"
+        )
     }
 
     private func emptyStore() -> StoreManager {

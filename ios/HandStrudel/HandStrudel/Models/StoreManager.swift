@@ -1,10 +1,80 @@
 import Foundation
 import RevenueCat
 
+enum StoreConfiguration {
+    static let productionAPIKey = "appl_AtnBabtuGJDXfdcQzvFykpDHfwf"
+
+    static var shouldConfigurePurchases: Bool {
+        #if DEBUG
+        let isDebug = true
+        #else
+        let isDebug = false
+        #endif
+        #if targetEnvironment(simulator)
+        let isSimulator = true
+        #else
+        let isSimulator = false
+        #endif
+        return shouldConfigurePurchases(
+            isDebug: isDebug,
+            isSimulator: isSimulator,
+            isXCTest: NSClassFromString("XCTestCase") != nil,
+            isDeviceTestingProfile: isDeviceTestingProfile(
+                Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision")
+                    .flatMap { try? Data(contentsOf: $0) }
+            ),
+            arguments: ProcessInfo.processInfo.arguments,
+            environment: ProcessInfo.processInfo.environment
+        )
+    }
+
+    static func shouldConfigurePurchases(
+        isDebug: Bool,
+        isSimulator: Bool,
+        isXCTest: Bool,
+        isDeviceTestingProfile: Bool = false,
+        arguments: [String],
+        environment: [String: String]
+    ) -> Bool {
+        guard !isDebug, !isSimulator, !isXCTest, !isDeviceTestingProfile else { return false }
+        guard !arguments.contains("--uitesting") else { return false }
+        let testEnvironmentKeys = [
+            "XCTestConfigurationFilePath", "XCTestBundlePath", "XCTestSessionIdentifier",
+            "HANDSTRUDEL_DEMO_SCRIPT"
+        ]
+        guard !testEnvironmentKeys.contains(where: { environment[$0] != nil }) else { return false }
+        let disabledValues: Set<String> = ["1", "true", "yes"]
+        let disabledEnvironmentKeys = [
+            "HANDSTRUDEL_DISABLE_REVENUECAT", "HANDSTRUDEL_OFFLINE_SMOKE",
+            "XCODE_RUNNING_FOR_PREVIEWS", "CI"
+        ]
+        return !disabledEnvironmentKeys.contains {
+            disabledValues.contains(environment[$0, default: ""].lowercased())
+        }
+    }
+
+    static func isDeviceTestingProfile(_ profile: Data?) -> Bool {
+        guard let profile else { return false }
+        // CMS provisioning profiles wrap an XML plist. Device lists distinguish
+        // development/ad-hoc installs without disabling App Review's sandbox.
+        let text = String(decoding: profile, as: UTF8.self)
+        guard let start = text.range(of: "<plist"),
+              let end = text.range(of: "</plist>", range: start.lowerBound..<text.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: Data(text[start.lowerBound..<end.upperBound].utf8), options: [], format: nil
+              ) as? [String: Any] else { return true }
+        return plist["ProvisionedDevices"] != nil || plist["ProvisionsAllDevices"] as? Bool == true
+    }
+}
+
 @MainActor
 final class StoreManager: ObservableObject {
 
-    // MARK: - Product IDs (legacy — kept for callers that still reference them)
+    // MARK: - Product IDs
+    //
+    // Two things are for sale: Pro (one-time) and HandStrudel+ (monthly or
+    // yearly). The four old packs are no longer sold; their ids stay so people
+    // who bought one keep it (see `isUnlocked`).
 
     static let studioPack = "com.handstrudel.pack.studio"
     static let partyPack = "com.handstrudel.pack.party"
@@ -14,12 +84,28 @@ final class StoreManager: ObservableObject {
     static let plusMonthly = "com.handstrudel.plus.monthly"
     static let plusYearly = "com.handstrudel.plus.yearly"
 
-    static let allProductIds: Set<String> = [
-        studioPack, partyPack,
-        kit808, kitElectronic,
-        pro,
-        plusMonthly, plusYearly
-    ]
+    /// Products the store sells.
+    static let allProductIds: Set<String> = [pro, plusMonthly, plusYearly]
+
+    /// What a locked item asks the player to buy.
+    enum Offer: Hashable, Identifiable {
+        /// Music: instruments, scales, progressions, preset and drum packs.
+        /// Pro unlocks it once; HandStrudel+ includes it.
+        case pro
+        /// Looks: premium camera filters and hand themes. HandStrudel+ only.
+        case plus
+
+        var id: Self { self }
+    }
+
+    /// Item pack ids that only HandStrudel+ unlocks. Everything else is music,
+    /// which Pro unlocks — including unknown ids, so a new item can never end
+    /// up subscription-only by accident.
+    static let plusOnlyPackIds: Set<String> = ["filter_pack", "visual_pack", "theme_pack"]
+
+    static func offer(for packId: String) -> Offer {
+        plusOnlyPackIds.contains(packId) ? .plus : .pro
+    }
 
     // MARK: - Entitlement IDs (must match RevenueCat dashboard)
 
@@ -46,7 +132,13 @@ final class StoreManager: ObservableObject {
     // MARK: - Init
 
     convenience init() {
-        self.init(restoreCustomerInfo: { try await Purchases.shared.restorePurchases() })
+        self.init(restoreCustomerInfo: {
+            guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
+            return try await Purchases.shared.restorePurchases()
+        })
+
+        // Never initialize RevenueCat just to render a test paywall or store screen.
+        guard Purchases.isConfigured else { return }
 
         // Initial fetch
         Task { await refreshCustomerInfo() }
@@ -73,6 +165,10 @@ final class StoreManager: ObservableObject {
     func loadProducts() async {
         isLoading = true
         defer { isLoading = false }
+        guard Purchases.isConfigured else {
+            products = []
+            return
+        }
 
         // Fetch ALL products (subscriptions + one-time packs/kits/pro) directly
         // from StoreKit via RevenueCat. Just loading offerings.current would only
@@ -92,21 +188,27 @@ final class StoreManager: ObservableObject {
 
     enum StoreError: LocalizedError {
         case productNotFound(String)
+        case purchasesUnavailable
         var errorDescription: String? {
             switch self {
             case .productNotFound(let id): return "Product unavailable: \(id)"
+            case .purchasesUnavailable: return "Purchases are unavailable in this test build."
             }
         }
     }
 
     func purchase(_ product: StoreProduct) async throws {
+        guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
+        Funnel.purchaseStarted(productId: product.productIdentifier)
         let result = try await Purchases.shared.purchase(product: product)
         apply(result.customerInfo)
+        if !result.userCancelled { Funnel.purchaseCompleted(productId: product.productIdentifier) }
     }
 
     /// Convenience: purchase by product ID. Fetches the product on demand if it
     /// hasn't been loaded yet (instead of failing silently).
     func purchase(productId: String) async throws {
+        guard Purchases.isConfigured else { throw StoreError.purchasesUnavailable }
         if let product = products.first(where: { $0.productIdentifier == productId }) {
             try await purchase(product)
             return
@@ -167,6 +269,7 @@ final class StoreManager: ObservableObject {
     // MARK: - Refresh
 
     private func refreshCustomerInfo() async {
+        guard Purchases.isConfigured else { return }
         do {
             let info = try await Purchases.shared.customerInfo()
             apply(info)
@@ -195,21 +298,14 @@ final class StoreManager: ObservableObject {
 
     // MARK: - Access Checks
 
-    /// Map content packIds to the RevenueCat entitlement that unlocks them.
-    /// - Music content (packs, kits) → individual entitlements granted by Pro or Plus.
-    /// - Cosmetic / premium features (filters, themes, premium scales) → `plus_features`,
-    ///   which only Plus subscriptions grant. Pro one-time buyers do NOT get these.
-    static func entitlementId(for packId: String) -> String {
+    /// The entitlement of a pack people could once buy on its own, if any.
+    static func legacyPackEntitlement(for packId: String) -> String? {
         switch packId {
         case "studio", studioPack: return entitlementStudio
         case "party", partyPack: return entitlementParty
         case "kit_808", kit808: return entitlementKit808
         case "kit_electronic", kitElectronic: return entitlementKitElectronic
-        case "pro", pro: return entitlementPro
-        // Filters, hand themes, premium scales — Plus-only features
-        case "filter_pack", "visual_pack", "theme_pack", "scale_pack":
-            return entitlementPlusFeatures
-        default: return entitlementPlusFeatures
+        default: return nil
         }
     }
 
@@ -222,18 +318,6 @@ final class StoreManager: ObservableObject {
         case entitlementKitElectronic: return kitElectronic
         case entitlementPro: return pro
         default: return nil
-        }
-    }
-
-    /// Legacy: kept for callers that pass packId/productId strings
-    static func productId(for packId: String) -> String {
-        switch packId {
-        case "studio", studioPack: return studioPack
-        case "party", partyPack: return partyPack
-        case "kit_808", kit808: return kit808
-        case "kit_electronic", kitElectronic: return kitElectronic
-        case "pro", "filter_pack", "visual_pack": return pro
-        default: return pro
         }
     }
 
@@ -255,30 +339,75 @@ final class StoreManager: ObservableObject {
         #endif
         // NOTE: DEBUG bypass disabled for testing purchase flows.
         // Re-enable by wrapping the body below in `#if DEBUG\nreturn true\n#else ... #endif`.
-        guard let info = customerInfo else { return false }
-        let entId = Self.entitlementId(for: packId)
-        return info.entitlements[entId]?.isActive == true
+        switch Self.offer(for: packId) {
+        case .plus:
+            return hasPlusFeatures
+        case .pro:
+            if hasProAccess { return true }
+            guard let entitlement = Self.legacyPackEntitlement(for: packId) else { return false }
+            return customerInfo?.entitlements[entitlement]?.isActive == true
+        }
     }
+
+    /// A HandStrudel+ hand theme lent for a week by a 7-day daily-sound streak. The server
+    /// grants and times it (`daily_theme_grants`); DailySoundStore passes it in.
+    @Published var streakThemeLoan: StreakThemeLoan?
+
+    func isUnlocked(theme: HandTheme) -> Bool {
+        guard theme.isPremium else { return true }
+        if let packId = theme.packId, isUnlocked(packId) { return true }
+        return streakThemeLoan?.isActive(for: theme.id) == true
+    }
+
+    func isUnlocked(_ offer: Offer) -> Bool {
+        switch offer {
+        case .pro: return hasProAccess
+        case .plus: return hasPlusFeatures
+        }
+    }
+
+    /// Bought the one-time Pro unlock (as opposed to getting Pro through +).
+    var ownsPro: Bool {
+        #if DEBUG
+        if let state = Self.uiTestState { return state == "pro" }
+        #endif
+        return customerInfo?.allPurchasedProductIdentifiers.contains(Self.pro) == true
+    }
+
+    #if DEBUG
+    /// UI tests: `--uitest-store-state=pro|plus|none` fakes what the player owns.
+    static let uiTestState: String? = ProcessInfo.processInfo.arguments
+        .first { $0.hasPrefix("--uitest-store-state=") }
+        .map { String($0.dropFirst("--uitest-store-state=".count)) }
+    #endif
 
     /// True when the user owns Pro music content (via Pro one-time or Plus subscription).
     var hasProAccess: Bool {
         #if DEBUG
         if ProcessInfo.processInfo.environment["HANDSTRUDEL_DEMO_SCRIPT"] != nil { return true }
+        if let state = Self.uiTestState { return state != "none" }
         #endif
         guard let info = customerInfo else { return false }
-        return info.entitlements[Self.entitlementPro]?.isActive == true
+        // HandStrudel+ includes everything in Pro, whatever the dashboard maps.
+        return info.entitlements[Self.entitlementPro]?.isActive == true || hasPlusFeatures
     }
 
-    /// True when the user has Plus-only features (filters, themes, premium scales).
+    /// True when the user has Plus-only features (camera filters, hand themes).
     /// Only Plus subscriptions grant this — Pro one-time does not.
     var hasPlusFeatures: Bool {
+        #if DEBUG
+        if let state = Self.uiTestState { return state == "plus" }
+        #endif
         guard let info = customerInfo else { return false }
-        return info.entitlements[Self.entitlementPlusFeatures]?.isActive == true
+        return info.entitlements[Self.entitlementPlusFeatures]?.isActive == true || hasSubscription
     }
 
     /// True when the user has an active recurring subscription (monthly/yearly).
     /// Does NOT include the one-time Pro purchase — `hasProAccess` covers both.
     var hasSubscription: Bool {
+        #if DEBUG
+        if let state = Self.uiTestState { return state == "plus" }
+        #endif
         guard let info = customerInfo else { return false }
         return info.activeSubscriptions.contains(Self.plusMonthly)
             || info.activeSubscriptions.contains(Self.plusYearly)
