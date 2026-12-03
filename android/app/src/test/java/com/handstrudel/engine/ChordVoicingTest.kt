@@ -3,10 +3,13 @@ package com.handstrudel.engine
 import com.handstrudel.app.InMemoryPrefsStore
 import com.handstrudel.engine.persistence.EnginePersistence
 import com.handstrudel.engine.persistence.SoundPresetPack
+import com.handstrudel.models.ChordProgression
 import com.handstrudel.models.ChordVoicing
+import com.handstrudel.models.DEFAULT_PROGRESSION
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.NamedSoundSetup
 import com.handstrudel.models.Scale
+import com.handstrudel.models.ScaleSelection
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupMode
 import com.handstrudel.models.chordDisplayName
@@ -234,23 +237,134 @@ class ChordVoicingTest {
         assertNull(SoundPresetPack.decode(plainBytes).presets.first().sound.chordVoicing)
     }
 
+    /** The engine's `applySoundSetup` calls [ChordVoicings.adopt], its `buildSoundSetup` [ChordVoicings.forSetup]. */
     @Test fun applyingSetupsDrivesTheOverrides() {
-        // The engine's applySoundSetup calls `voicings.set(setup.chordVoicing, setup.mode)`.
         val v = voicings()
         v.set(ChordVoicing.SEVENTH, SoundSetupMode.SCALE_CHORD_MELODY)
-        fun apply(s: SoundSetup) = v.set(s.chordVoicing, s.mode)
 
-        apply(setup(SoundSetupMode.SCALE_CHORD_MELODY, null))
+        v.adopt(setup(SoundSetupMode.SCALE_CHORD_MELODY, null))
         assertEquals(ChordVoicing.SEVENTH, v.current(SoundSetupMode.SCALE_CHORD_MELODY)) // Scale's default
-        assertNull(v.overrides[SoundSetupMode.SCALE_CHORD_MELODY])
+        assertNull(v.forSetup(SoundSetupMode.SCALE_CHORD_MELODY))
 
-        apply(setup(SoundSetupMode.SCALE_CHORD_MELODY, ChordVoicing.TRIAD))
+        v.adopt(setup(SoundSetupMode.SCALE_CHORD_MELODY, ChordVoicing.TRIAD))
         assertEquals(ChordVoicing.TRIAD, v.current(SoundSetupMode.SCALE_CHORD_MELODY))
-        // currentSoundSetup carries the override, and only the override.
-        assertEquals(ChordVoicing.TRIAD, v.overrides[SoundSetupMode.SCALE_CHORD_MELODY])
+        // A setup built now carries the override, and only the override.
+        assertEquals(ChordVoicing.TRIAD, v.forSetup(SoundSetupMode.SCALE_CHORD_MELODY))
+        assertNull(v.forSetup(SoundSetupMode.SPLIT_CHORD_MELODY))
 
-        apply(setup(SoundSetupMode.SPLIT_CHORD_MELODY, null))
+        v.adopt(setup(SoundSetupMode.SPLIT_CHORD_MELODY, null))
         assertEquals(ChordVoicing.TRIAD, v.current(SoundSetupMode.SPLIT_CHORD_MELODY))
-        assertNull(v.overrides[SoundSetupMode.SPLIT_CHORD_MELODY])
+        assertNull(v.forSetup(SoundSetupMode.SPLIT_CHORD_MELODY))
+        // Opening a Split sound leaves the Scale wheel's pick alone.
+        assertEquals(ChordVoicing.TRIAD, v.forSetup(SoundSetupMode.SCALE_CHORD_MELODY))
+
+        // A setup that names its mode's default is the default: nothing is stored for it.
+        v.adopt(setup(SoundSetupMode.SCALE_CHORD_MELODY, ChordVoicing.SEVENTH))
+        assertNull(v.forSetup(SoundSetupMode.SCALE_CHORD_MELODY))
+        v.adopt(setup(SoundSetupMode.SPLIT_CHORD_MELODY, ChordVoicing.SEVENTH))
+        assertEquals(ChordVoicing.SEVENTH, v.forSetup(SoundSetupMode.SPLIT_CHORD_MELODY))
+        assertEquals(mapOf(SoundSetupMode.SPLIT_CHORD_MELODY to ChordVoicing.SEVENTH), v.overrides)
+    }
+
+    // ---- The setup the engine builds (iOS `buildSoundSetup(mode:useSoundFont:)`) ------
+
+    private val chordWheels = listOf(
+        SoundSetupMode.SCALE_CHORD_MELODY, SoundSetupMode.SPLIT_CHORD_MELODY, SoundSetupMode.RADIAL_CHORD_MELODY,
+        SoundSetupMode.CHORD_MELODY, SoundSetupMode.SOUNDFONT,
+    )
+
+    /** What `HandStrudelEngine.buildSoundSetup` passes on, with a fixed engine state. */
+    private fun built(mode: SoundSetupMode, v: ChordVoicings, progression: ChordProgression = DEFAULT_PROGRESSION) =
+        HandStrudelEngine.soundSetup(
+            mode = mode, useSoundFont = true, instrumentId = "grand_piano", waveform = "sawtooth", key = MusicKey.D,
+            scale = ScaleSelection.PENTATONIC, progression = progression, bpm = 96.0, autoStrum = true, padVolume = 0.45,
+            gridOctave = 3, gridRange = 2, voicings = v,
+        )
+
+    @Test fun aSetupBuiltOnTheDefaultVoicingCarriesNone() {
+        val v = voicings()
+        for (mode in chordWheels) {
+            val setup = built(mode, v)
+            assertNull(mode.raw, setup.chordVoicing)
+            // Byte for byte the 1.0.1 payload, which is what the server's sound identity hashes.
+            assertFalse(mode.raw, setup.encode().contains("chordVoicing"))
+        }
+        assertEquals(
+            SoundSetup(
+                instrument = "grand_piano", waveform = "sawtooth", key = MusicKey.D, scale = ScaleSelection.PENTATONIC,
+                progression = DEFAULT_PROGRESSION.id, customDegrees = null, mode = SoundSetupMode.SCALE_CHORD_MELODY,
+                bpm = 96.0, useSoundFont = true, autoStrum = true, padVolume = 0.45, gridOctave = 3, gridRange = 2,
+            ),
+            built(SoundSetupMode.SCALE_CHORD_MELODY, v),
+        )
+        assertTrue(built(SoundSetupMode.SCALE_CHORD_MELODY, v).isValid)
+    }
+
+    @Test fun aBuiltSetupCarriesItsOwnModesOverrideAndNoOtherVoicing() {
+        val v = voicings()
+        v.set(ChordVoicing.TRIAD, SoundSetupMode.SCALE_CHORD_MELODY)
+        v.set(ChordVoicing.SEVENTH, SoundSetupMode.SPLIT_CHORD_MELODY)
+
+        val scale = built(SoundSetupMode.SCALE_CHORD_MELODY, v)
+        assertEquals(ChordVoicing.TRIAD, scale.chordVoicing)
+        assertTrue(scale.encode(), scale.encode().endsWith(""","chordVoicing":"triad"}"""))
+        val split = built(SoundSetupMode.SPLIT_CHORD_MELODY, v)
+        assertEquals(ChordVoicing.SEVENTH, split.chordVoicing)
+        assertTrue(split.encode(), split.encode().endsWith(""","chordVoicing":"seventh"}"""))
+        // Radial was never changed: no key, although two other wheels have picks.
+        assertNull(built(SoundSetupMode.RADIAL_CHORD_MELODY, v).chordVoicing)
+
+        // Back on the default, the key goes away again.
+        v.set(ChordVoicing.SEVENTH, SoundSetupMode.SCALE_CHORD_MELODY)
+        assertNull(built(SoundSetupMode.SCALE_CHORD_MELODY, v).chordVoicing)
+        assertFalse(built(SoundSetupMode.SCALE_CHORD_MELODY, v).encode().contains("chordVoicing"))
+    }
+
+    /**
+     * Saving from Music home builds a Scale setup whatever wheel was last played
+     * (`soundSetupForSaving`), so it takes the Scale wheel's voicing and not the one on screen.
+     */
+    @Test fun aScaleSetupBuiltWhileAnotherWheelIsOnScreenUsesTheScaleWheelsVoicing() {
+        val v = voicings()
+        v.set(ChordVoicing.SEVENTH, SoundSetupMode.SPLIT_CHORD_MELODY)
+        assertEquals(ChordVoicing.SEVENTH, v.current(SoundSetupMode.SPLIT_CHORD_MELODY)) // what the player hears now
+        assertNull(built(SoundSetupMode.SCALE_CHORD_MELODY, v).chordVoicing)
+    }
+
+    @Test fun customDegreesTravelOnlyWithACustomProgression() {
+        val v = voicings()
+        val plain = built(SoundSetupMode.SPLIT_CHORD_MELODY, v)
+        assertEquals(DEFAULT_PROGRESSION.id, plain.progression)
+        assertNull(plain.customDegrees)
+        assertFalse(plain.encode().contains("customDegrees"))
+
+        val typed = ChordProgression.parse("I V vi IV")!!
+        val custom = built(SoundSetupMode.SPLIT_CHORD_MELODY, v, typed)
+        assertEquals("custom", custom.progression)
+        assertEquals(listOf(0, 4, 5, 3), custom.customDegrees)
+        assertEquals(typed.degrees, custom.resolvedProgression?.degrees)
+        assertTrue(custom.isValid)
+    }
+
+    /** "Play this sound": the take posts the setup it was handed, so it joins the same sound. */
+    @Test fun aSharedSoundIsRebuiltWithTheVoicingItCameWith() {
+        val maker = voicings().apply { set(ChordVoicing.SEVENTH, SoundSetupMode.SPLIT_CHORD_MELODY) }
+        val posted = built(SoundSetupMode.SPLIT_CHORD_MELODY, maker)
+        val received = SoundSetup.decode(posted.encode())
+        assertEquals(ChordVoicing.SEVENTH, received.chordVoicing)
+
+        // The viewer plays Split with triads and has their own pick on the Scale wheel.
+        val viewer = voicings().apply { set(ChordVoicing.TRIAD, SoundSetupMode.SCALE_CHORD_MELODY) }
+        viewer.adopt(received)
+        assertEquals(ChordVoicing.SEVENTH, viewer.current(SoundSetupMode.SPLIT_CHORD_MELODY))
+        assertEquals(posted.encode(), built(SoundSetupMode.SPLIT_CHORD_MELODY, viewer).encode())
+
+        // A sound posted on the default (or from 1.0.1) puts the wheel back and is rebuilt without the key.
+        val plain = SoundSetup.decode(built(SoundSetupMode.SPLIT_CHORD_MELODY, voicings()).encode())
+        assertNull(plain.chordVoicing)
+        viewer.adopt(plain)
+        assertEquals(ChordVoicing.TRIAD, viewer.current(SoundSetupMode.SPLIT_CHORD_MELODY))
+        assertEquals(plain.encode(), built(SoundSetupMode.SPLIT_CHORD_MELODY, viewer).encode())
+        assertEquals(ChordVoicing.TRIAD, viewer.forSetup(SoundSetupMode.SCALE_CHORD_MELODY))
     }
 }

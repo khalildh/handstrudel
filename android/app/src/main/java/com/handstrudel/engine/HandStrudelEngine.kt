@@ -980,8 +980,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         val native = touchNative()
         val degree = chordMelodyManager.degreeForZone(zone)
         // The player's voicing: 7ths in Scale mode by default, else triads.
-        val tones = wheelChordTones(degree).map { it + octave * 12 }
-        val subs = tones.mapIndexed { i, note -> "$touchId-c$i".also { touchNoteOn(it, note, 0.7, native) } }
+        val tones = WheelTouch.chordTones(wheelChordTones(degree), octave)
+        val subs = tones.mapIndexed { i, note -> WheelTouch.chordVoice(touchId, i).also { touchNoteOn(it, note, 0.7, native) } }
         touchVoices[touchId] = TouchVoices(native, subs)
         touchChordStack += TouchChord(touchId, degree, octave, tones)
         touchZones[touchId] = ChordSubzone(zone, octave)
@@ -994,6 +994,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
      * A finger on a melody lane: one voice snapped to the held chord (Scale: the scale octave).
      * [octave] is Scale mode's outer band (−1, 0, +1; iOS 1.0.2 #106), which shifts the note an
      * octave like the chord side and the hand-tracked melody. Other layouts always play 0.
+     * The note itself is [WheelTouch.melody]'s decision, which is unit-tested.
      */
     private fun wheelTouchEnterMelody(touchId: String, lane: Int, octave: Int = 0) {
         if (!touchEnabled) return
@@ -1001,17 +1002,16 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         val native = touchNative()
         val scaleMode = _mode.value == StudioMode.SCALE
         val lanes = if (scaleMode) scaleNotesOneOctave(_key.value, _scale.value)
-        else {
-            val degree = touchChordStack.lastOrNull()?.degree ?: _chordMelody.value.currentDegree
-                ?: chordMelodyManager.zoneDegrees().firstOrNull() ?: 0
-            wheelMelodyLanes(degree)
-        }
-        if (lanes.isEmpty()) return
-        val band = if (scaleMode) octave.coerceIn(-1, 1) else 0
-        val voice = "$touchId-m"
-        touchNoteOn(voice, lanes[lane.coerceIn(0, lanes.size - 1)] + band * 12, 0.75, native)
+        else wheelMelodyLanes(
+            WheelTouch.snapDegree(touchChordStack.lastOrNull()?.degree, _chordMelody.value.currentDegree) {
+                chordMelodyManager.zoneDegrees()
+            },
+        )
+        val touched = WheelTouch.melody(lanes, lane, octave, scaleMode) ?: return
+        val voice = WheelTouch.melodyVoice(touchId)
+        touchNoteOn(voice, touched.midi, 0.75, native)
         touchVoices[touchId] = TouchVoices(native, listOf(voice))
-        touchNotes[touchId] = MelodySubzone(lane, band)
+        touchNotes[touchId] = touched.zone
         publishTouches()
         haptics.noteTrigger()
     }
@@ -1106,17 +1106,12 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         get() = if (_isRunning.value) currentSoundSetup
         else buildSoundSetup(SoundSetupMode.SCALE_CHORD_MELODY, _scaleSF.value)
 
-    private fun buildSoundSetup(mode: SoundSetupMode, useSoundFont: Boolean): SoundSetup {
-        val p = _progression.value
-        return SoundSetup(
-            instrument = _instrument.value.id, waveform = _waveform.value, key = _key.value, scale = _scale.value,
-            progression = p.id, customDegrees = if (p.isCustom) p.degrees else null, mode = mode, bpm = _manualBPM.value,
-            useSoundFont = useSoundFont, autoStrum = _autoStrum.value, padVolume = _padVolume.value,
-            gridOctave = _gridBaseOctave.value, gridRange = _gridOctaveRange.value,
-            // Only when the player's pick differs from the mode's default (iOS `chordVoicingOverrides[mode]`).
-            chordVoicing = voicings.overrides[mode],
-        )
-    }
+    private fun buildSoundSetup(mode: SoundSetupMode, useSoundFont: Boolean): SoundSetup = soundSetup(
+        mode = mode, useSoundFont = useSoundFont, instrumentId = _instrument.value.id, waveform = _waveform.value,
+        key = _key.value, scale = _scale.value, progression = _progression.value, bpm = _manualBPM.value,
+        autoStrum = _autoStrum.value, padVolume = _padVolume.value,
+        gridOctave = _gridBaseOctave.value, gridRange = _gridOctaveRange.value, voicings = voicings,
+    )
 
     override fun applySoundSetup(setup: SoundSetup, store: StoreGate): Boolean {
         val progression = setup.resolvedProgression
@@ -1139,7 +1134,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         setGridBaseOctave(setup.gridOctave)
         setGridOctaveRange(setup.gridRange)
         // A setup without a voicing (older presets and posts) puts the mode back on its default.
-        voicings.set(setup.chordVoicing, setup.mode)
+        // Before switchMode, which publishes the new mode's voicing.
+        voicings.adopt(setup)
         switchMode(mode)
         return true
     }
@@ -1378,6 +1374,25 @@ class HandStrudelEngine(context: Context) : StudioEngine {
 
         /** The Mix tab's VOL slider runs 20–200% (iOS `Slider(in: 0.2...2.0)`); iOS doesn't clamp further. */
         fun clampDrumVolume(volume: Double): Double = if (volume.isFinite()) volume.coerceIn(0.0, 2.0) else 1.0
+
+        /**
+         * iOS `buildSoundSetup(mode:useSoundFont:)` as a pure function (unit-tested): the playable
+         * preset saved, posted or sent with a take. The voicing is [mode]'s own override and
+         * nothing else ([ChordVoicings.forSetup]): it is absent on the mode's default, and it is
+         * not the voicing of whatever mode is on screen (`soundSetupForSaving` builds a Scale
+         * setup while idle).
+         */
+        internal fun soundSetup(
+            mode: SoundSetupMode, useSoundFont: Boolean, instrumentId: String, waveform: String, key: MusicKey,
+            scale: ScaleSelection, progression: ChordProgression, bpm: Double, autoStrum: Boolean, padVolume: Double,
+            gridOctave: Int, gridRange: Int, voicings: ChordVoicings,
+        ): SoundSetup = SoundSetup(
+            instrument = instrumentId, waveform = waveform, key = key, scale = scale,
+            progression = progression.id, customDegrees = if (progression.isCustom) progression.degrees else null,
+            mode = mode, bpm = bpm, useSoundFont = useSoundFont, autoStrum = autoStrum, padVolume = padVolume,
+            gridOctave = gridOctave, gridRange = gridRange,
+            chordVoicing = voicings.forSetup(mode),
+        )
 
         internal fun stackCode(parts: List<String>): String =
             if (parts.isEmpty()) "silence" else if (parts.size == 1) parts[0] else "stack(${parts.joinToString(", ")})"

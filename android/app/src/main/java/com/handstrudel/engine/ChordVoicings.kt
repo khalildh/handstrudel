@@ -2,6 +2,7 @@ package com.handstrudel.engine
 
 import com.handstrudel.engine.persistence.EnginePersistence
 import com.handstrudel.models.ChordVoicing
+import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupMode
 
 /**
@@ -39,4 +40,20 @@ class ChordVoicings(private val persistence: EnginePersistence) {
         overrides = next
         persistence.chordVoicingOverrides = next
     }
+
+    /**
+     * The voicing a setup built in [mode] carries (iOS `buildSoundSetup`:
+     * `chordVoicing: chordVoicingOverrides[mode]`): the player's pick when it differs from the
+     * mode's default, otherwise nothing. Default payloads therefore stay byte-identical to
+     * 1.0.1's, and the server's sound identity, which hashes `setup->'chordVoicing'`, groups a
+     * default take with the posts it was played from.
+     */
+    fun forSetup(mode: SoundSetupMode): ChordVoicing? = overrides[mode]
+
+    /**
+     * iOS `applySoundSetup`: `setChordVoicing(setup.chordVoicing, for: mode)`. Opening a preset
+     * or a shared sound takes its voicing for its mode; a setup without one (older presets and
+     * posts) puts that mode back on its default. Other modes keep their picks.
+     */
+    fun adopt(setup: SoundSetup) = set(setup.chordVoicing, setup.mode)
 }
