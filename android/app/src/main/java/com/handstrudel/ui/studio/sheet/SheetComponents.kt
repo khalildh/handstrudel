@@ -98,6 +98,8 @@ internal fun EmojiTile(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     emojiSize: TextUnit = 20.sp,
+    /** The lock capsule's text: `store.lockBadgeText(packId)` on filters and hand themes (1.0.2), else "PRO". */
+    badge: String = "PRO",
     onClick: () -> Unit,
 ) {
     val palette = LocalStudioPalette.current
@@ -145,27 +147,29 @@ internal fun EmojiTile(
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
         }
-        if (locked) TileProBadge(Modifier.align(Alignment.TopEnd).padding(5.dp))
+        if (locked) TileProBadge(Modifier.align(Alignment.TopEnd).padding(if (compact) 4.dp else 5.dp), badge, compact)
     }
 }
 
 /**
  * iOS's tiny "PRO" capsule on locked tiles (8 pt heavy rounded, ink 80 % on
  * `.ultraThinMaterial`, 5 pt inset from the top-trailing corner). Shown with or without
- * a RevenueCat key, like iOS.
+ * a RevenueCat key, like iOS. The [compact] form is the one on filter and hand-theme tiles
+ * (7 pt bold, ink 15 % capsule, 4 pt inset), whose [text] is "PLUS" or "PRO" (1.0.2).
  */
 @Composable
-internal fun TileProBadge(modifier: Modifier = Modifier) {
+internal fun TileProBadge(modifier: Modifier = Modifier, text: String = "PRO", compact: Boolean = false) {
     val palette = LocalStudioPalette.current
     Text(
-        "PRO",
-        fontSize = 8.sp,
-        fontWeight = FontWeight.ExtraBold,
+        text,
+        fontSize = if (compact) 7.sp else 8.sp,
+        fontWeight = if (compact) FontWeight.Bold else FontWeight.ExtraBold,
         fontFamily = StudioFonts.Rounded,
         color = palette.ink.copy(alpha = 0.8f),
         maxLines = 1,
         softWrap = false,
-        modifier = modifier.clip(CircleShape).background(palette.ink.copy(alpha = 0.12f)).padding(horizontal = 5.dp, vertical = 2.dp),
+        modifier = modifier.clip(CircleShape).background(palette.ink.copy(alpha = if (compact) 0.15f else 0.12f))
+            .padding(horizontal = if (compact) 4.dp else 5.dp, vertical = 2.dp),
     )
 }
 
