@@ -8,6 +8,7 @@ import com.handstrudel.models.LearnSong
 import com.handstrudel.models.LearnSongCategory
 import com.handstrudel.models.NoteTrack
 import com.handstrudel.social.data.PostgrestException
+import com.handstrudel.social.data.RestJson
 import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.social.feed.PerformanceStart
@@ -137,6 +138,22 @@ class LearnFlowTest {
         val navigator = navigator { throw PostgrestException("PGRST301", "JWT expired", 401) }
         navigator.learnToPlay(request())
         assertEquals("JWT expired", navigator.error.value?.message)
+    }
+
+    @Test fun aNoteTrackColumnThatIsNotATrackShowsTheLoadFailedAlert() = runTest {
+        // iOS: the row does not decode, so the alert shows the error and not the "no notes" text.
+        val navigator = navigator { LearnFromPost.decodeTrack(RestJson.parseToJsonElement("""{"notes":"oops"}""")) }
+        navigator.learnToPlay(request())
+        assertEquals(DefaultAppNavigator.ALERT_TITLE, navigator.error.value?.title)
+        assertEquals(LearnFromPost.LOAD_FAILED, navigator.error.value?.message)
+        assertEquals(
+            "Couldn't load this performance's notes. Check your connection and try again.",
+            navigator.error.value?.message,
+        )
+        // The sound stays open; nothing is taught.
+        assertTrue(engine.isRunning.value)
+        assertFalse(StudioMode.LEARN in modes)
+        assertTrue(loaded.isEmpty())
     }
 
     @Test fun withoutABackendThereAreNoNotes() = runTest {

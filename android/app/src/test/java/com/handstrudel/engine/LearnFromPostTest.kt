@@ -192,6 +192,7 @@ class LearnFromPostTest {
     }
 
     @Test fun aMissingNullOrInvalidTrackIsNoNotes() = runTest {
+        // iOS `rows.first?.note_track.flatMap { $0.isValid ? $0 : nil }`.
         for (body in listOf(
             "[]", // hidden, deleted or not visible to this viewer
             """[{"note_track":null}]""",
@@ -199,12 +200,52 @@ class LearnFromPostTest {
             """[{"note_track":{"v":2,"notes":[{"t":0,"d":1,"m":60}]}}]""", // a newer format
             """[{"note_track":{"v":1,"notes":[]}}]""",
             """[{"note_track":{"v":1,"notes":[{"t":0,"d":1,"m":300}]}}]""",
-            """[{"note_track":{"notes":[{"t":0,"d":1,"m":60}]}}]""", // no version
-            """[{"note_track":"oops"}]""",
-            """[{"note_track":[1,2,3]}]""",
+            """[{"note_track":{"v":1,"notes":[{"t":61,"d":1,"m":60}]}}]""",
+            """[{"note_track":{"v":1,"notes":[{"t":0,"d":0,"m":60}]}}]""",
         )) {
             assertNull(body, LearnFromPost.fetchNoteTrack(rest(Transport(body = body)), videoId))
         }
+    }
+
+    /**
+     * A column that is not a note track does not decode on iOS either (`Row`'s `Decodable`
+     * throws and the alert shows the error), so it is a failed load, not a post without notes.
+     */
+    @Test fun aColumnThatIsNotANoteTrackIsAFailedLoadNotAPostWithoutNotes() = runTest {
+        for (body in listOf(
+            """[{"note_track":"oops"}]""",
+            """[{"note_track":[1,2,3]}]""",
+            """[{"note_track":7}]""",
+            """[{"note_track":{"notes":[{"t":0,"d":1,"m":60}]}}]""", // no version
+            """[{"note_track":{"v":1}}]""", // no notes
+            """[{"note_track":{"v":1,"notes":{"t":0,"d":1,"m":60}}}]""", // notes is not a list
+            """[{"note_track":{"v":1,"notes":[{"t":0,"d":1}]}}]""", // a note without a pitch
+            """[{"note_track":{"v":1,"notes":[{"t":0,"d":1,"m":60.5}]}}]""", // a pitch that is not a whole number
+            """[{"note_track":{"v":1,"notes":[{"t":0,"d":1,"m":60,"c":"yes"}]}}]""",
+            """[{"note_track":{"v":1,"notes":["C4"]}}]""",
+        )) {
+            val error = try {
+                val track = LearnFromPost.fetchNoteTrack(rest(Transport(body = body)), videoId)
+                fail("$body decoded to $track")
+                return@runTest
+            } catch (e: Exception) {
+                e
+            }
+            assertFalse(body, error is LearnFromPostException)
+            assertEquals(body, LearnFromPost.LOAD_FAILED, LearnFromPost.message(error))
+        }
+    }
+
+    @Test fun aLessonFromAColumnThatIsNotANoteTrackFailsWithoutTouchingTheSession() = runTest {
+        val engine = LessonEngine()
+        val column = RestJson.parseToJsonElement(""""oops"""")
+        try {
+            LearnFromPost(engine.engine) { LearnFromPost.decodeTrack(column) }.start(request)
+            fail("started a lesson from a malformed column")
+        } catch (e: Exception) {
+            assertEquals(LearnFromPost.LOAD_FAILED, LearnFromPost.message(e))
+        }
+        assertTrue(engine.calls.isEmpty())
     }
 
     @Test fun aServerErrorIsThrownWithItsMessage() = runTest {

@@ -60,29 +60,43 @@ class LearnFromPost(
         const val NOT_A_LESSON = "Couldn't turn this performance into a lesson."
 
         /**
-         * Android only: shown when the notes could not be fetched and the failure has no text
-         * written for people (iOS shows the system's `localizedDescription` there).
+         * The one text here that is not iOS's. When the notes cannot be read (no connection, or
+         * a `note_track` column that is not a note track) iOS shows the system's
+         * `error.localizedDescription`. Android has no counterpart for that: an exception's
+         * message is written for developers and can name the host. Android shows this instead,
+         * in the words both apps use when a link cannot be opened (`DeepLinkRouter.LINK_FAILED`).
          */
         const val LOAD_FAILED = "Couldn't load this performance's notes. Check your connection and try again."
 
         /**
          * iOS `FeedService.noteTrack(for:)`: `GET rest/v1/videos?select=note_track&id=eq.<id>&limit=1`,
          * read only when a viewer opens "Learn to play". A missing row, a null column, or a track
-         * that does not decode or is not valid is "no notes".
+         * that breaks a limit is "no notes". A column that is not a note track at all throws, as
+         * the Swift decode does, so it is reported as a failed load and not as a post without notes.
          */
         suspend fun fetchNoteTrack(rest: SupabaseRest, videoId: UUID): NoteTrack? {
             val rows = rest.from("videos").select("note_track").eq("id", videoId).limit(1).decodeList<NoteTrackRow>()
             return decodeTrack(rows.firstOrNull()?.noteTrack)
         }
 
-        /** The `note_track` column as a valid [NoteTrack], or null. */
+        /**
+         * The `note_track` column as a valid [NoteTrack]; null when the column is null or the
+         * track breaks a limit (iOS `note_track.flatMap { $0.isValid ? $0 : nil }`).
+         *
+         * Throws (a `SerializationException`) when the column does not have a track's shape,
+         * where iOS `Row`'s `Decodable` throws. The server only stores tracks it has checked, so
+         * that takes a row written around `publish-upload`.
+         */
         fun decodeTrack(column: JsonElement?): NoteTrack? {
             if (column == null || column is JsonNull) return null
-            return runCatching { RestJson.decodeFromJsonElement(NoteTrack.serializer(), column) }
-                .getOrNull()?.takeIf { it.isValid }
+            return RestJson.decodeFromJsonElement(NoteTrack.serializer(), column).takeIf { it.isValid }
         }
 
-        /** The alert text for a failed lesson start; null for a cancellation, which shows nothing. */
+        /**
+         * The alert text for a failed lesson start; null for a cancellation, which shows nothing.
+         * iOS shows `error.localizedDescription`: the two lesson texts and a server error's own
+         * message read the same here, and every other failure gets [LOAD_FAILED].
+         */
         fun message(error: Throwable): String? = when (error) {
             is CancellationException -> null
             is LearnFromPostException -> error.message

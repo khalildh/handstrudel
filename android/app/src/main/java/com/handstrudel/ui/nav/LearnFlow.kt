@@ -41,7 +41,9 @@ class LearnFlow(
     /**
      * The session is running: load the post's notes and teach them (fetch the note track, build
      * the lesson, switch to Learn mode and load it). A failure shows the alert titled
-     * `HandStrudel` with one of the iOS texts; a cancelled load shows nothing.
+     * `HandStrudel` with the text [LearnFromPost.message] picks: one of the two iOS lesson
+     * texts, the server's own message, or [LearnFromPost.LOAD_FAILED] when the notes could not
+     * be read. A cancelled load shows nothing.
      */
     fun begin(request: LearnToPlayRequest) {
         load?.cancel()
