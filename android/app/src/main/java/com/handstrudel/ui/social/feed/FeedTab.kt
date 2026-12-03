@@ -51,6 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -102,6 +103,7 @@ import com.handstrudel.ui.social.StudioActionButton
 import com.handstrudel.ui.social.auth.SignInSheet
 import com.handstrudel.ui.social.comments.CommentsSheet
 import com.handstrudel.ui.social.rememberSocial
+import com.handstrudel.ui.social.sound.SoundPageScreen
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -409,6 +411,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                     creator = { creatorVideo = video },
                     showSound = { soundVideo = video },
                     source = ::openSource,
+                    openPost = { sourceVideo = it },
                     // iOS pager "Next video" / "Previous video" accessibility actions.
                     onAccessibilityMove = { movePage(it) },
                 )
@@ -593,7 +596,8 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     sourceVideo?.let { video ->
         CreatorVideoSheet(video, onDismiss = { sourceVideo = null }, onStart = ::startPerformance)
     }
-    soundVideo?.let { video -> FeedSoundSheet(video, onDismiss = { soundVideo = null }, onStart = ::startPerformance) }
+    // 1.0.2 #110: the feed's sound row opens the sound page (it replaced the 1.0.1 sound options sheet).
+    soundVideo?.let { video -> key(video.id) { SoundPageScreen(video, onDismiss = { soundVideo = null }, onStart = ::startPerformance) } }
 
     SocialMaterialTheme {
         deleting?.let { video ->

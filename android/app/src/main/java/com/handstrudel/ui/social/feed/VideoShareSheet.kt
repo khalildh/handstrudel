@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import com.handstrudel.app.shareFile
 import com.handstrudel.social.data.SocialException
 import com.handstrudel.social.model.Video
+import com.handstrudel.ui.slots.GrowthSlots
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -48,7 +49,8 @@ object VideoShareSheet {
         )
         val send = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
-            putExtra(Intent.EXTRA_TEXT, video.watchUrl)
+            // 1.0.2 #113: growth adds the viewer's invite code to links to their own posts.
+            putExtra(Intent.EXTRA_TEXT, GrowthSlots.shareUrl(video))
         }
         context.startActivity(Intent.createChooser(send, null, callback.intentSender).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }

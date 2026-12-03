@@ -57,6 +57,7 @@ import com.handstrudel.social.model.VideoEngagement
 import com.handstrudel.ui.social.FeedVideoIcon
 import com.handstrudel.ui.social.SocialMaterialTheme
 import com.handstrudel.ui.social.compactCount
+import com.handstrudel.ui.slots.GrowthSlots
 import com.handstrudel.ui.theme.LocalStudioPalette
 
 /** Callbacks for the feed's action rail and its More menu (iOS `FeedActionRail`). */
@@ -110,7 +111,10 @@ fun FeedActionRail(
         Glyph(StudioIcons.ArrowTriangle2Circlepath, engagement?.reposts, tint = if (didRepost) p.mediaAccent else Color.White,
             label = if (isMine) "Reposts" else if (didRepost) "Remove repost" else "Repost",
             enabled = !isMine, tag = "feed-repost", onClick = actions.repost)
-        Glyph(StudioIcons.Paperplane, engagement?.shares, label = "Share video", tag = "feed-share", onClick = actions.share)
+        // 1.0.2 #116: growth turns the tap into a "Share video" / "Challenge a friend" menu when the post can be replied to.
+        GrowthSlots.ShareMenu(video, tag = "feed-share", onShareVideo = actions.share) { onClick ->
+            Glyph(StudioIcons.Paperplane, engagement?.shares, label = "Share video", tag = "feed-share", onClick = onClick)
+        }
         Glyph(if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder, engagement?.saves,
             tint = if (isSaved) p.mediaAccent else Color.White,
             label = if (isSaved) "Remove from Saved" else "Save privately", tag = "save-performance", onClick = actions.bookmark)

@@ -7,7 +7,6 @@ import com.handstrudel.ui.theme.StudioFonts
 import android.view.LayoutInflater
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material3.Button
@@ -57,6 +55,8 @@ import androidx.media3.ui.PlayerView
 import com.handstrudel.R
 import com.handstrudel.social.model.Video
 import com.handstrudel.social.model.VideoEngagement
+import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.social.sound.FeedSoundRow
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlin.math.abs
 
@@ -178,6 +178,8 @@ fun FeedCell(
     creator: () -> Unit,
     showSound: () -> Unit,
     source: (java.util.UUID) -> Unit,
+    /** Opens a post that is already loaded (the parent of a reply, 1.0.2 #116). */
+    openPost: (Video) -> Unit = {},
     onAccessibilityMove: ((Int) -> Boolean)? = null,
 ) {
     Box(Modifier.fillMaxSize()) {
@@ -200,7 +202,7 @@ fun FeedCell(
         }
         if (!isFullscreen) {
             PostControls(
-                video, engagement, isMine, isFollowing, follow, creator, showSound, source,
+                video, engagement, isMine, isFollowing, follow, creator, showSound, source, openPost,
                 Modifier.align(Alignment.BottomStart).padding(start = 15.dp, end = 79.dp, bottom = bottomInset),
             )
         }
@@ -217,6 +219,7 @@ private fun PostControls(
     creator: () -> Unit,
     showSound: () -> Unit,
     source: (java.util.UUID) -> Unit,
+    openPost: (Video) -> Unit,
     modifier: Modifier,
 ) {
     val p = LocalStudioPalette.current
@@ -248,20 +251,8 @@ private fun PostControls(
             Text(video.caption, color = Color.White, fontSize = 15.sp, maxLines = 3, overflow = TextOverflow.Ellipsis)
         }
         if (video.soundSetup != null || video.backingEnabled == true) {
-            val title = video.soundSetup?.instrumentName ?: video.instrument ?: "Sound"
-            Row(
-                Modifier.heightIn(min = 34.dp).clip(RoundedCornerShape(50)).background(Color.Black.copy(alpha = 0.66f))
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(50))
-                    .clickable(onClick = showSound).padding(horizontal = 11.dp, vertical = 7.dp)
-                    .semantics { contentDescription = "Sound options: $title" }.testTag("feed-sound-options"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(StudioIcons.Waveform, null, tint = p.mediaAccent, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(title, color = p.mediaAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
-                Spacer(Modifier.width(6.dp))
-                Icon(Icons.Filled.KeyboardArrowUp, null, tint = p.mediaAccent, modifier = Modifier.size(12.dp))
-            }
+            // 1.0.2 #110: instrument, key and take count; opens the sound page.
+            FeedSoundRow(video, onClick = showSound)
         } else if (video.instrument != null) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(StudioIcons.Waveform, null, tint = p.mediaAccent, modifier = Modifier.size(14.dp))
@@ -277,6 +268,10 @@ private fun PostControls(
                 modifier = Modifier.clickable { source(sourceId) }.padding(vertical = 4.dp),
             )
         }
+        // 1.0.2 #116 (growth's): "Reply to @user" opens the post this take answers; "N takes in
+        // reply" opens this post, whose detail lists them.
+        GrowthSlots.ReplyCredit(video, onOpenParent = openPost)
+        GrowthSlots.ReplyCount(video, onOpen = { source(video.id) })
     }
 }
 

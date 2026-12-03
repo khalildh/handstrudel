@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -41,13 +44,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.handstrudel.app.Funnel
 import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.data.UnavailableException
+import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.Video
 import com.handstrudel.social.model.WeeklyChallenge
 import com.handstrudel.ui.social.SocialRefreshBox
 import com.handstrudel.ui.social.SocialScreen
 import com.handstrudel.ui.social.rememberSocial
+import com.handstrudel.ui.social.sound.rememberSoundLocked
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.launch
 import java.time.ZoneId
@@ -139,6 +145,28 @@ fun PerformanceLibraryScreen(kind: LibraryKind, onDismiss: () -> Unit, onRemove:
     val light = iosLight()
     val secondary = IosGrouped.secondaryLabel(light)
     val rowPad = Modifier.padding(horizontal = IosGrouped.CellInset, vertical = 11.dp)
+    val sourceLocked = rememberSoundLocked(source?.soundSetup)
+
+    /** iOS `sourceSoundActions`: the backing clip's own sound, to practise with before recording a take. */
+    fun MutableList<@Composable () -> Unit>.addSourceSoundActions(s: Video) {
+        s.soundSetup?.let { setup ->
+            add {
+                GroupedButtonRow(
+                    if (sourceLocked) Icons.Filled.LockOpen else Icons.Filled.PlayArrow,
+                    if (sourceLocked) "Unlock & play this sound" else "Play this sound",
+                    p.accent, modifier = Modifier.testTag("challenge-play-sound"),
+                ) { Funnel.playThisSoundTapped(); onStart(PerformanceStart.Preset(setup)) }
+            }
+            if (sourceLocked) add { Text("This sound uses Pro.", color = secondary, fontSize = 12.sp, modifier = rowPad) }
+        }
+        LearnToPlayRequest.from(s)?.let { learn ->
+            add {
+                GroupedButtonRow(Icons.Outlined.School, "Learn to play", p.accent, modifier = Modifier.testTag("challenge-learn-notes")) {
+                    onStart(PerformanceStart.Learn(learn))
+                }
+            }
+        }
+    }
     SocialScreen(kind.title, onDismiss, background = IosGrouped.background(light)) {
         SocialRefreshBox(onRefresh = { load() }, modifier = Modifier.weight(1f).fillMaxWidth()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 35.dp, bottom = 24.dp)) {
@@ -156,6 +184,7 @@ fun PerformanceLibraryScreen(kind: LibraryKind, onDismiss: () -> Unit, onRemove:
                                 onStart(PerformanceStart.Backing(s))
                             }
                         }
+                        addSourceSoundActions(s)
                     } else if (!loading && error == null) {
                         add { Text("This challenge is no longer available.", color = secondary, fontSize = 17.sp, modifier = rowPad) }
                     }
@@ -164,10 +193,12 @@ fun PerformanceLibraryScreen(kind: LibraryKind, onDismiss: () -> Unit, onRemove:
                 item { Spacer(Modifier.height(35.dp)); GroupedHeader("Community takes") }
             } else if (kind is LibraryKind.Remixes) {
                 source?.let { s ->
-                    item {
-                        GroupedCell(0, 1) { GroupedButtonRow(StudioIcons.Waveform, "Play along", p.accent, bold = true) { onStart(PerformanceStart.Backing(s)) } }
-                        Spacer(Modifier.height(35.dp))
+                    val rows = buildList<@Composable () -> Unit> {
+                        add { GroupedButtonRow(StudioIcons.Waveform, "Play along", p.accent, bold = true) { onStart(PerformanceStart.Backing(s)) } }
+                        addSourceSoundActions(s)
                     }
+                    itemsIndexed(rows) { i, row -> GroupedCell(i, rows.size) { row() } }
+                    item { Spacer(Modifier.height(35.dp)) }
                 }
             }
             val rows = buildList<@Composable () -> Unit> {

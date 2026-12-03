@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.model.PublicCreator
 import com.handstrudel.social.model.Video
+import com.handstrudel.ui.slots.GrowthSlots
 import com.handstrudel.ui.social.ProfileActionButton
 import com.handstrudel.ui.social.SocialRefreshBox
 import com.handstrudel.ui.social.SocialScreen
@@ -145,6 +146,8 @@ fun PublicCreatorScreen(creatorId: UUID, onDismiss: () -> Unit, onFollowChange: 
                         )
                     }
                 }
+                // 1.0.2 #113 (growth's): the creator's intro badge, between the header and the portfolio.
+                GrowthSlots.PublicIntroBadge(creatorId)
                 CreatorPortfolio(
                     videos = videos, loading = loading || busy, failed = postsFailed, more = more, isOwner = false,
                     open = { opened = it }, trySound = { onStart(PerformanceStart.Preset(it)) },
