@@ -51,4 +51,26 @@ class HandThemeTileTest {
             assertTrue("$packId -> $text", text == "PRO" || text == "PLUS")
         }
     }
+
+    /**
+     * iOS draws a fixed "PLUS" capsule on locked filter and hand theme tiles. Android asks the
+     * store (`lockBadgeText(packId)`), which answers "PLUS" for the pack ids only HandStrudel+
+     * unlocks (iOS `StoreManager.plusOnlyPackIds`) and "PRO" for everything else. Stage's half
+     * of the visible text is therefore the pack id each locked tile asks with; the store's half
+     * is pinned in its `EntitlementsTest`. The seam's stub, in place until the store workstream
+     * is merged, answers "PRO" for every pack, which is why this pins the ids and not the text.
+     */
+    @Test fun lockedFilterAndThemeTilesAskWithAHandStrudelPlusPackId() {
+        val plusOnlyPackIds = setOf("filter_pack", "visual_pack", "theme_pack")
+        val themes = HAND_THEMES.filter { it.isPremium }
+        val filters = CAMERA_FILTERS.filter { it.isPremium }
+        assertEquals(5, themes.size)
+        assertEquals(13, filters.size)
+        for (theme in themes) assertEquals(theme.id, "visual_pack", theme.packId)
+        for (filter in filters) assertEquals(filter.id, "filter_pack", filter.packId)
+        assertTrue((themes.map { it.packId } + filters.map { it.packId }).all { it in plusOnlyPackIds })
+        // Free tiles are never locked, so they have no pack to ask with.
+        for (theme in HAND_THEMES.filter { !it.isPremium }) assertEquals(theme.id, null, theme.packId)
+        for (filter in CAMERA_FILTERS.filter { !it.isPremium }) assertEquals(filter.id, null, filter.packId)
+    }
 }
