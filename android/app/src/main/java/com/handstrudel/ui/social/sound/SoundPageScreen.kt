@@ -86,6 +86,7 @@ import com.handstrudel.ui.social.SocialScreen
 import com.handstrudel.ui.social.compactCount
 import com.handstrudel.ui.social.feed.CreatorVideoSheet
 import com.handstrudel.ui.social.feed.PerformanceStart
+import com.handstrudel.ui.social.feed.playThisSound
 import com.handstrudel.ui.social.rememberSocial
 import com.handstrudel.ui.studio.common.isAccessibilityTextSize
 import com.handstrudel.ui.theme.LocalStudioPalette
@@ -290,7 +291,7 @@ private fun Actions(
                     modifier = Modifier.fillMaxWidth()
                         .clickHint(if (locked) "unlock Pro, then open this setup in the Music tab" else "open this setup in the Music tab")
                         .testTag("play-clip-preset"),
-                    onClick = { Funnel.playThisSoundTapped(); onStart(PerformanceStart.Preset(setup)) },
+                    onClick = { playThisSound(setup, onStart) },
                 )
             }
             // "Reply with a take" (iOS id `reply-with-take`) is growth's, through its slot.

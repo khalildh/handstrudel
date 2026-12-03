@@ -64,7 +64,6 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.handstrudel.app.Funnel
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.CreatorActivity
@@ -271,7 +270,8 @@ fun PerformanceDetail(
                 if (setup != null) {
                     ClipPresetCard(
                         setup, video.username ?: social.auth.profile.value?.username,
-                        onPlay = start?.let { play -> { s: SoundSetup -> play(PerformanceStart.Preset(s)) } },
+                        // `playThisSound` also counts the tap (iOS counts it on the button).
+                        onPlay = start?.let { play -> { s: SoundSetup -> playThisSound(s, play) } },
                         openSound = if (video.hidden == true) null else ({ showSoundPage = true }),
                     )
                 } else if (video.instrument != null) {
@@ -388,9 +388,7 @@ private fun ClipPresetCard(setup: SoundSetup, username: String?, onPlay: ((Sound
                 Row(
                     Modifier.heightIn(min = 44.dp).clip(RoundedCornerShape(9.dp)).background(p.mediaAccent)
                         // iOS hint: "Opens this setup in the Music tab".
-                        .clickable(onClickLabel = "open this setup in the Music tab", role = Role.Button) {
-                            Funnel.playThisSoundTapped(); onPlay(setup)
-                        }
+                        .clickable(onClickLabel = "open this setup in the Music tab", role = Role.Button) { onPlay(setup) }
                         .padding(horizontal = 11.dp).testTag("play-clip-preset"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {

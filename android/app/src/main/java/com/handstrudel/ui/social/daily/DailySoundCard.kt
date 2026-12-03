@@ -82,6 +82,15 @@ import com.handstrudel.ui.theme.StudioIcons
 import kotlinx.coroutines.delay
 
 /**
+ * The tap on "Play today's sound" / "Unlock & play today's sound": counted as
+ * `daily_sound_opened`, then started.
+ */
+internal fun playTodaysSound(setup: SoundSetup, onStart: (PerformanceStart) -> Unit) {
+    Funnel.dailySoundOpened()
+    onStart(PerformanceStart.Preset(setup))
+}
+
+/**
  * iOS `DailySoundCard`: "Today's sound" at the top of the Music home — the featured sound and
  * its creator, a countdown to the 00:00 UTC rollover, today's takes and the player's streak.
  * Shows nothing while social is unconfigured or the server has no sound for today.
@@ -110,10 +119,7 @@ fun DailySoundCard(modifier: Modifier = Modifier) {
         val locked = rememberSoundLocked(sound.setup)
         Card(
             today, sound, timeLeft, locked, modifier,
-            onPlay = { setup ->
-                Funnel.dailySoundOpened()
-                navigator.start(PerformanceStart.Preset(setup))
-            },
+            onPlay = { setup -> playTodaysSound(setup) { navigator.start(it) } },
             onWatch = { watching = it },
             onSignIn = { navigator.select(Destination.Account) },
         )

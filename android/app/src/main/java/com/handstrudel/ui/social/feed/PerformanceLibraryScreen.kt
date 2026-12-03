@@ -44,7 +44,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.handstrudel.app.Funnel
 import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.data.UnavailableException
 import com.handstrudel.social.model.LearnToPlayRequest
@@ -155,7 +154,7 @@ fun PerformanceLibraryScreen(kind: LibraryKind, onDismiss: () -> Unit, onRemove:
                     if (sourceLocked) Icons.Filled.LockOpen else Icons.Filled.PlayArrow,
                     if (sourceLocked) "Unlock & play this sound" else "Play this sound",
                     p.accent, modifier = Modifier.testTag("challenge-play-sound"),
-                ) { Funnel.playThisSoundTapped(); onStart(PerformanceStart.Preset(setup)) }
+                ) { playThisSound(setup, onStart) }
             }
             if (sourceLocked) add { Text("This sound uses Pro.", color = secondary, fontSize = 12.sp, modifier = rowPad) }
         }
