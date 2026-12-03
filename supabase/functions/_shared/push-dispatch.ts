@@ -1,22 +1,33 @@
 // The send-push loop, with the database and network injected so it can be tested
-// against a mocked APNs.
+// against a mocked APNs and a mocked FCM.
 import {
-  type ApnsEnvironment, type ApnsTokenCache, apnsRequest, type ClaimedPush, deliveryOutcome, type PushMessage,
-  pushMessage,
+  type ApnsEnvironment, type ApnsTokenCache, apnsRequest, type ClaimedPush, type DeliveryOutcome, deliveryOutcome,
+  type PushMessage, pushMessage,
 } from "./apns.ts";
+import { type FcmAccessTokenCache, type FcmError, fcmErrorCode, fcmOutcome, fcmRequest } from "./fcm.ts";
 
 export type DispatchDb = {
   /** `claim_push_notifications`: marks due rows as sending and returns them. */
   claim(batchSize: number, env: ApnsEnvironment): Promise<ClaimedPush[]>;
   finish(id: string, result: { delivered: true } | { delivered: false; error: string }): Promise<void>;
+  /** Deletes dead tokens, APNs and FCM alike (a token is unique across both). */
   removeTokens(tokens: string[]): Promise<void>;
 };
 
+/** iOS devices. Present when the five `APNS_*` secrets are set. */
+export type ApnsTransport = { env: ApnsEnvironment; bundleId: string; auth: ApnsTokenCache };
+/** Android devices. Present when the three `FCM_*` secrets are set. */
+export type FcmTransport = { projectId: string; auth: FcmAccessTokenCache };
+
 export type DispatchOptions = {
   db: DispatchDb;
-  env: ApnsEnvironment;
-  bundleId: string;
-  auth: ApnsTokenCache;
+  /**
+   * The two transports are independent; at least one should be given. A device whose transport
+   * is missing is left alone: nothing is sent to it, its token is kept, and it does not count
+   * as delivered.
+   */
+  apns?: ApnsTransport;
+  fcm?: FcmTransport;
   fetch: (request: Request) => Promise<Response>;
   /** Stop claiming new batches after this time (ms since epoch). */
   deadline: number;
@@ -25,12 +36,15 @@ export type DispatchOptions = {
 
 export type DispatchTotals = { sent: number; failed: number; removedTokens: number };
 
+type SendResult = { outcome: DeliveryOutcome; detail: string };
+
 export async function dispatch(options: DispatchOptions): Promise<DispatchTotals> {
-  const { db, env, bundleId, auth, deadline } = options;
+  const { db, apns, fcm, deadline } = options;
   const batchSize = options.batchSize ?? 100;
   const totals = { sent: 0, failed: 0, removedTokens: 0 };
   while (Date.now() < deadline) {
-    const batch = await db.claim(batchSize, env);
+    // Without APNs the environment only decides which iOS tokens are listed; none are used.
+    const batch = await db.claim(batchSize, apns?.env ?? "production");
     if (!batch.length) break;
 
     const deadTokens = new Set<string>();
@@ -44,11 +58,19 @@ export async function dispatch(options: DispatchOptions): Promise<DispatchTotals
         } catch (e) {
           lastError = e instanceof Error ? e.message : String(e);
         }
-        for (const device of message ? notification.tokens : []) {
-          const result = await send(options, device, message!);
+        const iosDevices = notification.tokens ?? [];
+        // A database from before the Android migration returns no such column.
+        const androidDevices = notification.android_tokens ?? [];
+        const record = (device: string, result: SendResult) => {
           if (result.outcome === "sent") delivered = true;
           else if (result.outcome === "remove-token") deadTokens.add(device);
           else lastError = result.detail;
+        };
+        if (message) {
+          if (iosDevices.length && !apns) lastError = "APNs is not configured";
+          if (androidDevices.length && !fcm) lastError = "FCM is not configured";
+          for (const device of apns ? iosDevices : []) record(device, await sendApns(apns!, device, message));
+          for (const device of fcm ? androidDevices : []) record(device, await sendFcm(fcm!, device, message));
         }
         await db.finish(notification.id, delivered ? { delivered } : { delivered, error: lastError.slice(0, 200) });
         if (delivered) totals.sent++;
@@ -63,13 +85,13 @@ export async function dispatch(options: DispatchOptions): Promise<DispatchTotals
   }
   return totals;
 
-  async function send(o: DispatchOptions, device: string, message: PushMessage) {
+  async function sendApns(apns: ApnsTransport, device: string, message: PushMessage): Promise<SendResult> {
     for (let attempt = 0; attempt < 2; attempt++) {
       let response: Response;
       try {
-        response = await o.fetch(apnsRequest(env, device, bundleId, await auth.get(), message));
+        response = await options.fetch(apnsRequest(apns.env, device, apns.bundleId, await apns.auth.get(), message));
       } catch (e) {
-        return { outcome: "failed" as const, detail: e instanceof Error ? e.message : String(e) };
+        return { outcome: "failed", detail: e instanceof Error ? e.message : String(e) };
       }
       const reason = response.status === 200
         ? undefined
@@ -77,11 +99,67 @@ export async function dispatch(options: DispatchOptions): Promise<DispatchTotals
       if (response.status === 200) await response.body?.cancel();
       const outcome = deliveryOutcome(response.status, reason);
       if (outcome === "refresh-auth" && attempt === 0) {
-        auth.invalidate();
+        apns.auth.invalidate();
         continue;
       }
       return { outcome, detail: `APNs ${response.status} ${reason ?? ""}`.trim() };
     }
-    return { outcome: "failed" as const, detail: "APNs auth rejected" };
+    return { outcome: "failed", detail: "APNs auth rejected" };
   }
+
+  async function sendFcm(fcm: FcmTransport, device: string, message: PushMessage): Promise<SendResult> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let response: Response;
+      try {
+        // `auth.get()` is inside the try: a failed token exchange fails this send, not the run.
+        response = await options.fetch(fcmRequest(fcm.projectId, device, await fcm.auth.get(), message));
+      } catch (e) {
+        return { outcome: "failed", detail: e instanceof Error ? e.message : String(e) };
+      }
+      const error = response.status === 200
+        ? undefined
+        : ((await response.json().catch(() => ({}))) as { error?: FcmError } | null)?.error;
+      if (response.status === 200) await response.body?.cancel();
+      const outcome = fcmOutcome(response.status, error);
+      if (outcome === "refresh-auth" && attempt === 0) {
+        fcm.auth.invalidate();
+        continue;
+      }
+      return { outcome, detail: `FCM ${response.status} ${fcmErrorCode(error) ?? ""}`.trim() };
+    }
+    return { outcome: "failed", detail: "FCM auth rejected" };
+  }
+}
+
+/** The secrets of each transport, when all of them are set. */
+export type PushSecrets = {
+  apns?: { privateKey: string; keyId: string; teamId: string; bundleId: string; env: string };
+  fcm?: { projectId: string; clientEmail: string; privateKey: string };
+  /** Secrets that are missing, per transport that is not configured (for the error and the log). */
+  missing: { apns: string[]; fcm: string[] };
+};
+
+const APNS_SECRETS = ["APNS_PRIVATE_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_BUNDLE_ID", "APNS_ENV"];
+const FCM_SECRETS = ["FCM_PROJECT_ID", "FCM_CLIENT_EMAIL", "FCM_PRIVATE_KEY"];
+
+/**
+ * Reads which transports are configured. Each is all or nothing: APNs needs its five secrets,
+ * FCM the three fields of a Firebase service-account key. An empty value counts as not set.
+ */
+export function pushSecrets(get: (name: string) => string | undefined): PushSecrets {
+  const value = (name: string) => get(name) || undefined;
+  const missing = { apns: APNS_SECRETS.filter((name) => !value(name)), fcm: FCM_SECRETS.filter((name) => !value(name)) };
+  const secrets: PushSecrets = { missing };
+  if (!missing.apns.length) {
+    secrets.apns = {
+      privateKey: value("APNS_PRIVATE_KEY")!, keyId: value("APNS_KEY_ID")!, teamId: value("APNS_TEAM_ID")!,
+      bundleId: value("APNS_BUNDLE_ID")!, env: value("APNS_ENV")!,
+    };
+  }
+  if (!missing.fcm.length) {
+    secrets.fcm = {
+      projectId: value("FCM_PROJECT_ID")!, clientEmail: value("FCM_CLIENT_EMAIL")!, privateKey: value("FCM_PRIVATE_KEY")!,
+    };
+  }
+  return secrets;
 }

@@ -20,7 +20,9 @@ Legacy clips and profile photos keep using `media.handstrudel.com`.
 - `migrations/20261120000000_video_note_tracks.sql`: "Learn to play" note tracks (`videos.note_track`, at most 600 notes / 32 KB), written only by screened publication and only with a shared sound setup; feeds expose `has_note_track`.
 - `migrations/20261120010000_locked_sound_events.sql`: adds opt-in daily counters for Pro sounds opened from the feed (`locked_sound_tapped`) and unlocked from that screen (`locked_sound_unlocked`).
 - `migrations/20261121000000_push_notifications.sql`: push notifications. `device_tokens` (each account manages only its own), `notification_preferences` (per type, all on by default), and the `notifications` queue/log, filled by triggers on new posts, play-alongs, comments, likes (batched to one push per post per hour), and weekly challenges when their window opens. A pg_cron job wakes `send-push` every minute when something is due. Take replies call `push_internal.notify_take_reply(reply_video, replied_to_video)` from their own trigger.
-- `functions/send-push`: drains the queue through APNs (token-based .p8 auth, ES256 JWT, HTTP/2), skips blocked pairs, turned-off types and your own actions, and deletes tokens APNs reports as gone (410 or `BadDeviceToken`).
+- `migrations/20261201000000_android_push_tokens.sql`: Android push. `device_tokens.platform` (`ios` or `android`), `register_device_token(p_token, p_environment, p_platform default 'ios')` (FCM tokens keep their case and are always stored as `production`), and `claim_push_notifications` returns the recipient's FCM tokens in a new last column, `android_tokens`, next to the APNs `tokens`.
+- `migrations/20261201010000_app_diagnostics_android.sql`: `app_diagnostics.platform` also accepts `android`.
+- `functions/send-push`: drains the queue through APNs for iOS (token-based .p8 auth, ES256 JWT, HTTP/2) and FCM HTTP v1 for Android (service-account OAuth token, data messages), skips blocked pairs, turned-off types and your own actions, and deletes tokens APNs reports as gone (410 or `BadDeviceToken`) or FCM reports as unregistered, malformed or from another project. Each transport is optional; see [Push notifications setup](#push-notifications-setup-one-time).
 - `migrations/20261121040000_daily_sound_streaks.sql`: the daily sound, its takes, posting streaks with a weekly freeze, streak badges and the 7-day hand theme loan. See [Daily sound](#daily-sound).
 - `migrations/20261121030000_invite_rewards.sql`: personal invite codes, one redemption per new account, the reward queue (`invite_reward_grants`) filled by a trigger on an invited account's first screened post, and private abuse signals in the `invite_internal` schema. See [Invite rewards](#invite-rewards).
 - `functions/grant-invite-rewards`: grants queued rewards through RevenueCat. `publish-upload` also tries right after publishing.
@@ -69,7 +71,22 @@ Do these in order. Nothing is sent until step 4 is done.
    select vault.create_secret('<secret>', 'push_dispatch_secret');
    ```
    Until both exist, the `send-push-notifications` cron job does nothing.
-5. **Check:** sign in on a device, post or follow someone, and allow notifications. Confirm a row in `public.device_tokens`, have a second account like the post, and watch `public.notifications` move from `pending` to `sent` within a minute. Failures keep the APNs reason in `last_error`; `select * from cron.job_run_details order by start_time desc limit 5` shows the wake-ups.
+5. **Check:** sign in on a device, post or follow someone, and allow notifications. Confirm a row in `public.device_tokens`, have a second account like the post, and watch `public.notifications` move from `pending` to `sent` within a minute. Failures keep the APNs or FCM reason in `last_error`; `select * from cron.job_run_details order by start_time desc limit 5` shows the wake-ups.
+
+### Android (FCM)
+`send-push` sends to Android devices through FCM HTTP v1 when three more secrets are set. APNs and FCM are independent: with only the `APNS_*` secrets it sends to iOS only, with only the `FCM_*` secrets to Android only, and with neither it answers 500. Devices of a platform whose secrets are missing are left alone: nothing is sent to them, their tokens are kept, and a notification whose only devices are on that platform is recorded as `failed` with `APNs is not configured` or `FCM is not configured`. `PUSH_DISPATCH_SECRET` is always required.
+
+1. **Firebase project:** create one (or use an existing one) and add an Android app with package `com.handstrudel.app`. In Google Cloud, make sure **Firebase Cloud Messaging API (V1)** is enabled for the project. The app side (four Gradle properties, no `google-services.json`) is in [docs/android-push-diagnostics.md](../docs/android-push-diagnostics.md).
+2. **Service account:** Firebase console → Project settings → Service accounts → Generate new private key (or create a service account with the role **Firebase Cloud Messaging API Admin** and add a JSON key). Set the three fields of that JSON as secrets; do not commit the file:
+   ```bash
+   supabase secrets set FCM_PROJECT_ID=<project_id> FCM_CLIENT_EMAIL=<client_email>
+   supabase secrets set FCM_PRIVATE_KEY="$(jq -r .private_key service-account.json)"
+   ```
+   `FCM_PRIVATE_KEY` is the PEM text (`-----BEGIN PRIVATE KEY-----` …). Real newlines and `\n` escapes both work.
+3. **Migration and function:** apply `20261201000000_android_push_tokens.sql` with `supabase db push` and deploy `send-push`. Either order is safe: the new function treats a claim without `android_tokens` as having none, and the old function ignores the extra column.
+4. **Check:** sign in on an Android build that has the Firebase values, allow notifications, and confirm a row in `public.device_tokens` with `platform = 'android'`. Have a second account like a post and watch the notification move to `sent`. A token FCM rejects for good (`UNREGISTERED`, an invalid token, `SENDER_ID_MISMATCH`) is deleted; other failures keep `FCM <status> <code>` in `last_error`.
+
+Android messages are data-only (`title`, `body`, `kind`, and when present `link` and `collapse`), high priority, with a one-day lifetime. The app builds the notification itself, so the text is the same as on iOS and likes on one post replace each other.
 
 ## Comment moderation
 Before enabling public comments, assign a reviewer to check `public.comment_reports` in the Supabase dashboard and monitor the community support inbox. Reports are never visible to clients. Three reports from distinct accounts hide a comment and its replies; moderators can set `comments.hidden` to hide or restore a comment after reviewing it. The server checks links and configured harmful phrases in `comment_internal.blocked_patterns` before posting. Treat this as a starter filter, not a replacement for review.
@@ -130,6 +147,12 @@ Opted-in installs upload MetricKit crash, hang, CPU and disk-write diagnostics t
 
 ```sh
 SUPABASE_URL=https://<project>.supabase.co SUPABASE_SERVICE_ROLE_KEY=… node scripts/diagnostics-report.mjs --version 1.0.2 --dsym ~/Library/Developer/Xcode/Archives/…/dSYMs/HandStrudel.app.dSYM
+```
+
+Android installs upload to the same table with `platform = 'android'`: uncaught exceptions (`crash`), native crashes (`crash`) and ANRs (`hang`), with class names and stack frames but no exception messages. `--platform ios|android` limits the report to one platform. Android frames from a release build are obfuscated; read them with that release's `mapping.txt` (see [docs/android-push-diagnostics.md](../docs/android-push-diagnostics.md)):
+
+```sh
+SUPABASE_URL=https://<project>.supabase.co SUPABASE_SERVICE_ROLE_KEY=… node scripts/diagnostics-report.mjs --platform android --version 1.0.2
 ```
 
 To prune old reports: `delete from public.app_diagnostics where received_at < now() - interval '180 days';`
