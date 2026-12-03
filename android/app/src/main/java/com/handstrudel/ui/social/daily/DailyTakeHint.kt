@@ -87,6 +87,10 @@ fun DailyRootEffects() {
     LaunchedEffect(discovery, services) {
         /** The loan on [endedThemeId] is over: leave that theme unless the player owns it. */
         fun fallBack(endedThemeId: String?) {
+            // TODO(store): expose "the customer's entitlements were loaded at least once" on
+            // StoreGate/StoreState. When a loan ended while the app was closed, this check can run
+            // at launch before the store knows what is owned, and a player who owns the lent theme
+            // would be moved off it once.
             val selected = handTheme(services.engine.selectedHandTheme.value)
             StreakThemeLoanRules.fallback(selected, endedThemeId) { theme ->
                 services.store.isThemeUnlocked(theme.id, theme.isPremium, theme.packId)
