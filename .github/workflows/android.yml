@@ -1,0 +1,79 @@
+name: Android CI
+
+on:
+  push:
+    branches: ["android/**"]
+  pull_request:
+    paths:
+      - "android/**"
+      - "core/**"
+      - ".github/workflows/android.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+# Keep this gate independent of Supabase, RevenueCat, Google sign-in, Firebase, a camera, or a device.
+jobs:
+  test:
+    name: Build & Test
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      # What the Gradle build uses: compileSdk 36, the CMake version pinned in
+      # android/app/build.gradle.kts, and the build-tools and NDK that AGP 8.7.0
+      # defaults to (the project sets neither). Update these with the Gradle files.
+      ANDROID_PLATFORM: android-36
+      ANDROID_BUILD_TOOLS: 34.0.0
+      ANDROID_NDK_VERSION: 27.0.12077973
+      ANDROID_CMAKE_VERSION: 3.22.1
+      CARGO_NDK_VERSION: 4.1.2
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install the Android SDK packages and NDK
+        run: |
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" --install \
+            "platforms;$ANDROID_PLATFORM" \
+            "build-tools;$ANDROID_BUILD_TOOLS" \
+            "ndk;$ANDROID_NDK_VERSION" \
+            "cmake;$ANDROID_CMAKE_VERSION"
+          # The Rust core links with the same NDK that Gradle uses for the C++ code.
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK_VERSION" >> "$GITHUB_ENV"
+
+      - name: Install the Rust Android targets and cargo-ndk
+        run: |
+          rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
+          cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Test the Rust core
+        working-directory: core
+        run: cargo test
+
+      - name: Build the debug app
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebug
+
+      - name: Run unit tests
+        working-directory: android
+        run: ./gradlew --no-daemon :app:testDebugUnitTest
+
+      - name: Upload unit test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-unit-test-reports
+          path: android/app/build/reports/tests
+          if-no-files-found: ignore
