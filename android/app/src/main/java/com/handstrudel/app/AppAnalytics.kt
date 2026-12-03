@@ -44,6 +44,33 @@ enum class AppAnalyticsEvent(val raw: String) {
     RECORDING_STARTED("recording_started"),
     RECORDING_SAVED("recording_saved"),
     RECORDING_POSTED("recording_posted"),
+
+    // 1.0.2 (iOS `AppAnalytics.Event`; every name is on the server allow-list in
+    // `supabase/migrations/20261121070000_crash_diagnostics_funnel.sql`).
+    /** A Pro sound opened from the feed by someone without Pro. Recorded by store, not through `Funnel`. */
+    LOCKED_SOUND_TAPPED("locked_sound_tapped"),
+    /** That sound unlocked (purchase or restore) from its unlock screen. Recorded by store. */
+    LOCKED_SOUND_UNLOCKED("locked_sound_unlocked"),
+
+    // Growth funnel. See `Funnel` for when each is sent.
+    STORE_VIEWED("store_viewed"),
+    PURCHASE_STARTED("purchase_started"),
+    PURCHASE_COMPLETED("purchase_completed"),
+    RESTORE_TAPPED("restore_tapped"),
+    INVITE_LINK_SHARED("invite_link_shared"),
+    INVITE_CODE_REDEEMED("invite_code_redeemed"),
+    INVITED_FIRST_POST("invited_first_post"),
+    REPLY_STARTED("reply_started"),
+    REPLY_POSTED("reply_posted"),
+    CHALLENGE_LINK_SHARED("challenge_link_shared"),
+    CHALLENGE_LINK_OPENED("challenge_link_opened"),
+    DAILY_SOUND_OPENED("daily_sound_opened"),
+    DAILY_TAKE_POSTED("daily_take_posted"),
+    STREAK_EXTENDED("streak_extended"),
+    SOUND_PAGE_OPENED("sound_page_opened"),
+    PLAY_THIS_SOUND_TAPPED("play_this_sound_tapped"),
+    NOTIFICATION_OPENED("notification_opened"),
+    FIRST_POST_PUBLISHED("first_post_published"),
 }
 
 /** Stores the opt-in, sends nothing (tests / previews). */
