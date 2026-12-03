@@ -1,6 +1,7 @@
 package com.handstrudel.app
 
 import android.app.Application
+import com.handstrudel.app.launch.PlatformLaunch
 import com.handstrudel.ui.nav.DefaultAppNavigator
 import kotlinx.coroutines.MainScope
 
@@ -11,6 +12,13 @@ import kotlinx.coroutines.MainScope
  */
 class HandStrudelApplication : Application() {
     private val appScope = MainScope()
+
+    override fun onCreate() {
+        super.onCreate()
+        // 1.0.2: before anything else of ours (crash diagnostics, Firebase). This file is
+        // frozen; platform fills `PlatformLaunch.onApplicationCreate`.
+        PlatformLaunch.onApplicationCreate(this)
+    }
 
     val services: AppServices by lazy { AppServices.create(this) }
     val navigator: DefaultAppNavigator by lazy {

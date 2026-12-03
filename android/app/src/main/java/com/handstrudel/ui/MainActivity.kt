@@ -16,6 +16,7 @@ import com.handstrudel.app.DebugFakeSocial
 import com.handstrudel.app.DebugShellHooks
 import com.handstrudel.app.DeepLinkRouter
 import com.handstrudel.app.HandStrudelApplication
+import com.handstrudel.app.launch.PlatformLaunch
 import com.handstrudel.ui.nav.DefaultAppNavigator
 import java.lang.ref.WeakReference
 
@@ -112,14 +113,13 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
+    /** Once for every intent this activity routes: the launch intent and each new one. */
     private fun handleDeepLink(intent: Intent?) {
-        if (intent?.action != Intent.ACTION_VIEW) return
-        val link = DeepLinkRouter.linkFrom(intent)
-        if (link == null) {
-            Log.i(TAG, "ignored unsupported link")
-            return
-        }
-        navigator.openPerformance(link)
+        // 1.0.2: a notification tap is counted before its link opens. Platform fills the hook.
+        PlatformLaunch.onIntent(intent)
+        val url = DeepLinkRouter.urlFrom(intent) ?: return
+        // iOS `openSocialLink`: invite links first, then performance links.
+        if (!navigator.openLink(url)) Log.i(TAG, "ignored unsupported link")
     }
 
     private companion object {

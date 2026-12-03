@@ -4,6 +4,11 @@ import android.content.Context
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.handstrudel.BuildConfig
+import com.handstrudel.app.launch.DiscoveryLaunch
+import com.handstrudel.app.launch.GrowthLaunch
+import com.handstrudel.app.launch.PlatformLaunch
+import com.handstrudel.app.launch.StageLaunch
+import com.handstrudel.app.launch.StoreLaunch
 import com.handstrudel.capture.CaptureController
 import com.handstrudel.capture.CaptureControllerImpl
 import com.handstrudel.engine.HandStrudelEngine
@@ -35,6 +40,9 @@ class AppServices(
          * Called once per process by `HandStrudelApplication` (services outlive the activity).
          * Shell's prefs/analytics/review prompt are real; at integration (3.8 step 2) each
          * other WS's constructor replaces its stub here; keep one line per service.
+         *
+         * 1.0.2: this file is frozen and [AppServices] gets no new fields. A workstream that
+         * must start something at launch does it in its own file under `app/launch/`.
          */
         fun create(context: Context): AppServices {
             val app = context.applicationContext
@@ -58,7 +66,15 @@ class AppServices(
                 auth = auth,
                 capture = capture,
                 reviewPrompt = reviewPrompt,
-            )
+            ).also { services ->
+                // 1.0.2 launch hooks, one file per workstream. Platform first: it installs the
+                // funnel recorder the others may already use.
+                PlatformLaunch.start(app, services)
+                StoreLaunch.start(app, services)
+                StageLaunch.start(app, services)
+                DiscoveryLaunch.start(app, services)
+                GrowthLaunch.start(app, services)
+            }
         }
 
         private fun createAnalytics(prefs: AppPrefs, prefsStore: PrefsStore): AppAnalytics {
