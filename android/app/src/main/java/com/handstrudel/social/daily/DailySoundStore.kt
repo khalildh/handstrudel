@@ -1,13 +1,15 @@
 package com.handstrudel.social.daily
 
+import com.handstrudel.app.PrefsStore
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.data.RestJson
 import com.handstrudel.social.data.SupabaseRest
 import com.handstrudel.store.StreakThemeLoan
-import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -56,10 +58,23 @@ class DailySoundStore(
 
     /** The hand theme a 7-day streak lent the player, if it's still running. */
     val themeLoan: StateFlow<StreakThemeLoan?> = _themeLoan.asStateFlow()
+    private val _themeLoanResolved = MutableStateFlow(false)
+
+    /**
+     * False until a load has succeeded in this process: before that, a null [themeLoan] only
+     * means "not asked yet", not "no loan". (iOS has no such flag; Android restores the saved
+     * session after launch, so its first null is not the server's word.)
+     */
+    val themeLoanResolved: StateFlow<Boolean> = _themeLoanResolved.asStateFlow()
 
     private var fetchedAtElapsedMs = 0L
     private var loadedViewer: UUID? = null
     private var serverNowAtFetch: Instant? = null
+    private var loadingViewer: UUID? = null
+
+    /** A refresh for another account that arrived during a load; it runs when that load ends. */
+    private var waiting: Waiting? = null
+    private class Waiting(val viewer: UUID?)
 
     /** The server's clock, advanced by the device's uptime since the last fetch. */
     val serverNow: Instant? get() = serverNowAtFetch?.plusMillis(elapsedMs() - fetchedAtElapsedMs)
@@ -74,33 +89,60 @@ class DailySoundStore(
 
     val isStale: Boolean get() = timeLeft == 0.0
 
-    /** Reloads unless a load for the same account finished within [maxAgeSeconds] on the same day. */
+    /**
+     * Reloads unless a load for the same account finished within [maxAgeSeconds] on the same day.
+     *
+     * Like iOS, a refresh that arrives while another one is loading is dropped. Two things
+     * differ, because here the callers are screen effects that are cancelled when the account
+     * changes, and the account changes right after launch (the saved session is restored
+     * asynchronously): a load always runs to its end, so the loading flag cannot stick; and a
+     * refresh for a different [viewer] is not dropped but runs next, and the load it interrupts
+     * is not shown (it was made for the wrong account).
+     */
     suspend fun refresh(viewer: UUID? = null, maxAgeSeconds: Double = 0.0) {
         if (maxAgeSeconds > 0 && _payload.value != null && !isStale && loadedViewer == viewer &&
             (elapsedMs() - fetchedAtElapsedMs) / 1000.0 < maxAgeSeconds
         ) return
-        if (_isLoading.value) return
+        if (_isLoading.value) {
+            waiting = if (viewer != loadingViewer) Waiting(viewer) else null
+            return
+        }
         _isLoading.value = true
         try {
-            val next = load()
-            val previous = _payload.value?.streak?.takeIf { viewer != null && loadedViewer == viewer }
-            serverNowAtFetch = next.serverNow
-            fetchedAtElapsedMs = elapsedMs()
-            loadedViewer = viewer
-            _payload.value = next
-            _themeLoan.value = next.streak?.themeGrant?.loan(next.serverNow, fetchedAtElapsedMs)
-            _loadFailed.value = false
-            val streak = next.streak
-            if (previous != null && streak != null) {
-                if (!previous.postedToday && streak.postedToday) onTakePosted()
-                if (streak.current > previous.current) onStreakExtended()
+            withContext(NonCancellable) {
+                var next: Waiting? = Waiting(viewer)
+                while (next != null) {
+                    loadingViewer = next.viewer
+                    loadOnce(next.viewer)
+                    next = waiting
+                    waiting = null
+                }
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            _loadFailed.value = true
         } finally {
             _isLoading.value = false
+        }
+    }
+
+    private suspend fun loadOnce(viewer: UUID?) {
+        val next = try {
+            load()
+        } catch (_: Exception) {
+            if (waiting == null) _loadFailed.value = true
+            return
+        }
+        if (waiting != null) return
+        val previous = _payload.value?.streak?.takeIf { viewer != null && loadedViewer == viewer }
+        serverNowAtFetch = next.serverNow
+        fetchedAtElapsedMs = elapsedMs()
+        loadedViewer = viewer
+        _payload.value = next
+        _themeLoan.value = next.streak?.themeGrant?.loan(next.serverNow, fetchedAtElapsedMs)
+        _themeLoanResolved.value = true
+        _loadFailed.value = false
+        val streak = next.streak
+        if (previous != null && streak != null) {
+            if (!previous.postedToday && streak.postedToday) onTakePosted()
+            if (streak.current > previous.current) onStreakExtended()
         }
     }
 
@@ -117,5 +159,32 @@ class DailySoundStore(
         val today = _payload.value?.sound?.setup ?: return false
         if (isStale) return false
         return setup.isSameDailySound(today)
+    }
+}
+
+/**
+ * Remembers, across launches, which hand theme the streak loan is lending, so the app notices
+ * a loan that ended while it was closed. (iOS does not need this: it forgets the selected theme
+ * whenever it is not unlocked. Android keeps the selection and learns what is owned after
+ * launch, so it has to know that the theme was on loan.)
+ */
+class StreakThemeLoanMemory(private val prefs: PrefsStore) {
+    /** The theme of the last loan the server reported, or null. */
+    val lentThemeId: String? get() = prefs.getString(KEY)
+
+    /**
+     * The server's word on the loan: [loanThemeId] is the theme it lends now, or null for no
+     * loan. Returns the theme whose loan just ended (to check against the selection), or null
+     * when nothing ended.
+     */
+    fun update(loanThemeId: String?): String? {
+        val previous = lentThemeId
+        if (previous == loanThemeId) return null
+        prefs.putString(KEY, loanThemeId)
+        return previous
+    }
+
+    private companion object {
+        const val KEY = "dailyStreakLentTheme"
     }
 }
