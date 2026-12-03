@@ -25,11 +25,13 @@ import com.handstrudel.engine.modes.LearnModeController
 import com.handstrudel.engine.modes.MelodicModeController
 import com.handstrudel.engine.modes.ModeController
 import com.handstrudel.engine.modes.SoundFontModeController
+import com.handstrudel.engine.notes.PerformanceNoteCapture
 import com.handstrudel.engine.persistence.EnginePersistence
 import com.handstrudel.engine.persistence.SoundPresetPack
 import com.handstrudel.engine.strudel.StrudelBridge
 import com.handstrudel.models.CIRCLE_OF_FIFTHS
 import com.handstrudel.models.ChordProgression
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.CustomScale
 import com.handstrudel.models.DEFAULT_MAPPING
 import com.handstrudel.models.DEFAULT_PROGRESSION
@@ -48,7 +50,6 @@ import com.handstrudel.models.WAVEFORMS
 import com.handstrudel.models.cameraFilter
 import com.handstrudel.models.chordDisplayName
 import com.handstrudel.models.chordNotes
-import com.handstrudel.models.chordNotesWithSeventh
 import com.handstrudel.models.drumLoop
 import com.handstrudel.models.fmt
 import com.handstrudel.models.handTheme
@@ -58,6 +59,7 @@ import com.handstrudel.models.midiToStrudelNote
 import com.handstrudel.models.scaleNotes
 import com.handstrudel.models.scaleNotesOneOctave
 import com.handstrudel.models.soundFontInstrument
+import com.handstrudel.models.wheelMelodyLanes as voicedMelodyLanes
 import com.handstrudel.store.StoreGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,6 +93,9 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     internal val soundFont = SoundFontEngine(appContext).also { it.preload() }
     internal val strudel = StrudelBridge(appContext, debugMeter = BuildConfig.DEBUG)
     internal val loopStore = AudioLoopStore(File(appContext.filesDir, "loops"), persistence)
+
+    /** iOS `noteCapture`: the notes of the take being recorded (1.0.2, #104). */
+    override val noteCapture = PerformanceNoteCapture()
 
     /** Shared Rust chord+melody state machine (Grid/Radial/Split/Scale layouts). */
     val chordMelodyManager: ChordMelodyModeManager = ChordMelodyModeManager()
@@ -233,6 +238,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
 
         // iOS resets every mode flag (→ melodic) and the lane state on stop.
         _mode.value = StudioMode.MELODIC
+        refreshChordVoicing()
         leadVoiceMidi = null
         lastGridNote = ""
         lastDrumHit = ""
@@ -389,6 +395,32 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     override val mode: StateFlow<StudioMode> = _mode
     override val currentModeString: String get() = _mode.value.raw
 
+    /** iOS `chordVoicingOverrides` and `chordVoicing` (1.0.2, #108): each mode keeps its own pick. */
+    internal val voicings = ChordVoicings(persistence)
+    private val _chordVoicing = MutableStateFlow(voicings.current(_mode.value.setupMode))
+    override val chordVoicing: StateFlow<ChordVoicing> = _chordVoicing
+    internal val voicing: ChordVoicing get() = _chordVoicing.value
+
+    private fun refreshChordVoicing() {
+        _chordVoicing.value = voicings.current(_mode.value.setupMode)
+    }
+
+    override fun setChordVoicing(voicing: ChordVoicing) {
+        val setupMode = _mode.value.setupMode ?: return
+        voicings.set(voicing, setupMode)
+        refreshChordVoicing()
+    }
+
+    /** iOS `wheelChordTones(degree:)`: hand-tracked pads, accents, auto-strum and touch chords all use this. */
+    override fun wheelChordTones(degree: Int): List<Int> = _chordVoicing.value.notes(_key.value, _scale.value, degree)
+
+    /** iOS `wheelMelodyLanes(degree:)`: the melody hand's notes on the chord-tone wheels. */
+    override fun wheelMelodyLanes(degree: Int): List<Int> =
+        voicedMelodyLanes(_key.value, _scale.value.intervals, degree, _chordVoicing.value)
+
+    /** iOS `wheelChordName(degree:)`. */
+    override fun wheelChordName(degree: Int): String = chordName(degree) + _chordVoicing.value.chordNameSuffix
+
     private val melodicMode = MelodicModeController()
     private val gridMode = GridModeController()
     private val drumMode = DrumModeController()
@@ -415,6 +447,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         silenceAll()
         clearTouches()
         _mode.value = mode
+        refreshChordVoicing()
         if (mode == StudioMode.SOUNDFONT) soundFont.startIfNeeded(_instrument.value.program)
         if (mode != StudioMode.LEARN) persistence.lastMode = mode.raw
         updateLearnPause()
@@ -855,7 +888,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         currentLearnSong?.let(::loadLearnSong)
     }
 
-    private fun loadLearnSong(song: LearnSong) {
+    /** Also the entry point for a lesson built from a post's note track (1.0.2, #104). */
+    override fun loadLearnSong(song: LearnSong) {
         currentLearnSong = song
         _key.value = song.suggestedKey
         _scale.value = song.suggestedScale
@@ -911,7 +945,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     private val touchChordStack = mutableListOf<TouchChord>()
     private val touchVoices = mutableMapOf<String, TouchVoices>()
     private val touchZones = mutableMapOf<String, ChordSubzone>()
-    private val touchLanes = mutableMapOf<String, Int>()
+    private val touchNotes = mutableMapOf<String, MelodySubzone>()
     private val gridTouches = mutableMapOf<String, String>()
 
     private val touchEnabled: Boolean get() = _isRunning.value && !_isPaused.value && sceneActive
@@ -935,7 +969,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     private fun publishTouches() {
         _chordMelody.value = _chordMelody.value.copy(
             touchedChordZones = touchZones.values.toSet(),
-            touchedMelodyLanes = touchLanes.values.toSet(),
+            touchedMelodyNotes = touchNotes.values.toSet(),
         )
     }
 
@@ -945,9 +979,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         wheelTouchExit(touchId)
         val native = touchNative()
         val degree = chordMelodyManager.degreeForZone(zone)
-        val voicing = if (_mode.value == StudioMode.SCALE) chordNotesWithSeventh(_key.value, _scale.value, degree)
-        else chordNotes(_key.value, _scale.value, degree)
-        val tones = voicing.map { it + octave * 12 }
+        // The player's voicing: 7ths in Scale mode by default, else triads.
+        val tones = wheelChordTones(degree).map { it + octave * 12 }
         val subs = tones.mapIndexed { i, note -> "$touchId-c$i".also { touchNoteOn(it, note, 0.7, native) } }
         touchVoices[touchId] = TouchVoices(native, subs)
         touchChordStack += TouchChord(touchId, degree, octave, tones)
@@ -957,23 +990,28 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         haptics.noteTrigger()
     }
 
-    /** A finger on a melody lane: one voice snapped to the held chord (Scale: the scale octave). */
-    private fun wheelTouchEnterMelody(touchId: String, lane: Int) {
+    /**
+     * A finger on a melody lane: one voice snapped to the held chord (Scale: the scale octave).
+     * [octave] is Scale mode's outer band (−1, 0, +1; iOS 1.0.2 #106), which shifts the note an
+     * octave like the chord side and the hand-tracked melody. Other layouts always play 0.
+     */
+    private fun wheelTouchEnterMelody(touchId: String, lane: Int, octave: Int = 0) {
         if (!touchEnabled) return
         wheelTouchExit(touchId)
         val native = touchNative()
-        val lanes = if (_mode.value == StudioMode.SCALE) scaleNotesOneOctave(_key.value, _scale.value)
+        val scaleMode = _mode.value == StudioMode.SCALE
+        val lanes = if (scaleMode) scaleNotesOneOctave(_key.value, _scale.value)
         else {
             val degree = touchChordStack.lastOrNull()?.degree ?: _chordMelody.value.currentDegree
                 ?: chordMelodyManager.zoneDegrees().firstOrNull() ?: 0
-            val triad = chordNotes(_key.value, _scale.value, degree)
-            (0 until 3).flatMap { oct -> triad.map { it + oct * 12 } }.sorted()
+            wheelMelodyLanes(degree)
         }
         if (lanes.isEmpty()) return
+        val band = if (scaleMode) octave.coerceIn(-1, 1) else 0
         val voice = "$touchId-m"
-        touchNoteOn(voice, lanes[lane.coerceIn(0, lanes.size - 1)], 0.75, native)
+        touchNoteOn(voice, lanes[lane.coerceIn(0, lanes.size - 1)] + band * 12, 0.75, native)
         touchVoices[touchId] = TouchVoices(native, listOf(voice))
-        touchLanes[touchId] = lane
+        touchNotes[touchId] = MelodySubzone(lane, band)
         publishTouches()
         haptics.noteTrigger()
     }
@@ -982,8 +1020,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         touchVoices.remove(touchId)?.let { route -> route.voices.forEach { touchNoteOff(it, route.native) } }
         if (touchChordStack.removeAll { it.touchId == touchId }) syncTouchChordToManager()
         val zone = touchZones.remove(touchId)
-        val lane = touchLanes.remove(touchId)
-        if (zone != null || lane != null) publishTouches()
+        val note = touchNotes.remove(touchId)
+        if (zone != null || note != null) publishTouches()
     }
 
     private fun clearTouches() {
@@ -991,7 +1029,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         touchVoices.clear()
         touchChordStack.clear()
         touchZones.clear()
-        touchLanes.clear()
+        touchNotes.clear()
         gridTouches.values.forEach { strudel.noteOff(it) }
         gridTouches.clear()
         syncTouchChordToManager()
@@ -1003,6 +1041,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     override fun splitTouchExit(touchId: String) = wheelTouchExit(touchId)
     override fun scaleTouchEnterChord(touchId: String, wedge: Int, octave: Int) = wheelTouchEnterChord(touchId, wedge, octave)
     override fun scaleTouchEnterMelody(touchId: String, lane: Int) = wheelTouchEnterMelody(touchId, lane)
+    override fun scaleTouchEnterMelody(touchId: String, lane: Int, octave: Int) = wheelTouchEnterMelody(touchId, lane, octave)
     override fun scaleTouchExit(touchId: String) = wheelTouchExit(touchId)
     override fun radialTouchEnterChord(touchId: String, zone: Int) = wheelTouchEnterChord(touchId, zone, 0)
     override fun radialTouchEnterMelody(touchId: String, lane: Int) = wheelTouchEnterMelody(touchId, lane)
@@ -1074,6 +1113,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
             progression = p.id, customDegrees = if (p.isCustom) p.degrees else null, mode = mode, bpm = _manualBPM.value,
             useSoundFont = useSoundFont, autoStrum = _autoStrum.value, padVolume = _padVolume.value,
             gridOctave = _gridBaseOctave.value, gridRange = _gridOctaveRange.value,
+            // Only when the player's pick differs from the mode's default (iOS `chordVoicingOverrides[mode]`).
+            chordVoicing = voicings.overrides[mode],
         )
     }
 
@@ -1097,6 +1138,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         _padVolume.value = setup.padVolume
         setGridBaseOctave(setup.gridOctave)
         setGridOctaveRange(setup.gridRange)
+        // A setup without a voicing (older presets and posts) puts the mode back on its default.
+        voicings.set(setup.chordVoicing, setup.mode)
         switchMode(mode)
         return true
     }
@@ -1295,6 +1338,9 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         val firstNote: () -> Unit = { notifyFirstNote() }
         soundFont.onNoteStarted = firstNote
         strudel.onNoteStarted = firstNote
+        // Both synths report what they sound; the capture keeps it only while a take records.
+        soundFont.noteCapture = noteCapture
+        strudel.noteCapture = noteCapture
         handTracker.isActive = false
         handTracker.onCameraIssue = { issue ->
             if (issue == CameraIssue.PERMISSION_DENIED || issue == CameraIssue.RESTRICTED) main.post { fallBackToTouch() }

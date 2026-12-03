@@ -1,6 +1,8 @@
 package com.handstrudel.ui.studio.common
 
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
+import com.handstrudel.models.wheelMelodyLanes
 
 /**
  * Display-side music helpers for the studio overlays, ported from iOS
@@ -76,21 +78,40 @@ object StudioMusic {
         return rootName + quality
     }
 
-    /** ContentView `splitChordNames`: Scale mode adds "⁷". */
-    fun splitChordNames(key: MusicKey, intervals: List<Int>, zoneDegrees: List<Int>, scaleMode: Boolean): List<String> =
-        zoneDegrees.map { chordDisplayName(key, intervals, it) + if (scaleMode) "⁷" else "" }
+    /**
+     * ContentView `splitChordNames` (engine `wheelChordName`): lettered chord names per zone,
+     * with a "⁷" suffix when the player's voicing is 7ths (Scale mode's default). 1.0.2, #108.
+     */
+    fun splitChordNames(key: MusicKey, intervals: List<Int>, zoneDegrees: List<Int>, voicing: ChordVoicing): List<String> =
+        zoneDegrees.map { chordDisplayName(key, intervals, it) + voicing.chordNameSuffix }
 
-    /** ContentView `splitMelodyMidis`: Split = triad × 3 octaves (9), Scale = one octave of the scale. */
-    fun splitMelodyMidis(key: MusicKey, intervals: List<Int>, melodyDegree: Int, scaleMode: Boolean): List<Int> {
+    /** The 1.0.1 form: the layout's default voicing (Scale = 7ths, the others triads). */
+    fun splitChordNames(key: MusicKey, intervals: List<Int>, zoneDegrees: List<Int>, scaleMode: Boolean): List<String> =
+        splitChordNames(key, intervals, zoneDegrees, ChordVoicing.defaultFor(scaleWheel = scaleMode))
+
+    /**
+     * ContentView `splitMelodyMidis`: Split = the voiced chord × 3 octaves (engine
+     * `wheelMelodyLanes`: 9 notes for triads, 12 for 7ths), Scale = one octave of the scale.
+     */
+    fun splitMelodyMidis(
+        key: MusicKey, intervals: List<Int>, melodyDegree: Int, scaleMode: Boolean,
+        voicing: ChordVoicing = ChordVoicing.defaultFor(scaleWheel = scaleMode),
+    ): List<Int> {
         if (scaleMode) return scaleNotesOneOctave(key, intervals)
-        val triad = chordNotes(key, intervals, melodyDegree)
-        return (0 until 3).flatMap { oct -> triad.map { it + oct * 12 } }.sorted()
+        return wheelMelodyLanes(key, intervals, melodyDegree, voicing)
     }
 
-    /** ContentView `splitChordToneLanes`: Scale mode lanes that are tones of the active 7th chord. */
-    fun splitChordToneLanes(key: MusicKey, intervals: List<Int>, melodyMidis: List<Int>, melodyDegree: Int, scaleMode: Boolean): Set<Int> {
+    /**
+     * ContentView `splitChordToneLanes`: Scale mode lanes that are tones of the active chord in
+     * the player's voicing (so with triads the 7th is no longer marked). Split returns an empty
+     * set since every lane is already a chord tone.
+     */
+    fun splitChordToneLanes(
+        key: MusicKey, intervals: List<Int>, melodyMidis: List<Int>, melodyDegree: Int, scaleMode: Boolean,
+        voicing: ChordVoicing = ChordVoicing.defaultFor(scaleWheel = scaleMode),
+    ): Set<Int> {
         if (!scaleMode) return emptySet()
-        val classes = chordNotesWithSeventh(key, intervals, melodyDegree).map { it % 12 }.toSet()
+        val classes = voicing.notes(key, intervals, melodyDegree).map { it % 12 }.toSet()
         return melodyMidis.withIndex().filter { (it.value % 12) in classes }.map { it.index }.toSet()
     }
 

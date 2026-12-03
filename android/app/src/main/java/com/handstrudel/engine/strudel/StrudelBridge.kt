@@ -12,9 +12,11 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import com.handstrudel.engine.notes.PerformanceNoteCapture
 import com.handstrudel.models.MIDI_NOTES
 import com.handstrudel.models.MappingConfig
 import com.handstrudel.models.NOTES
+import com.handstrudel.models.NoteCaptureRole
 import com.handstrudel.models.PARAM_MAP
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -44,6 +46,9 @@ class StrudelBridge(context: Context, debugMeter: Boolean) {
     var onBeat: ((Int) -> Unit)? = null
     var onLog: ((String) -> Unit)? = null
     var onNoteStarted: (() -> Unit)? = null
+
+    /** iOS `noteCapture`: told about every note sounded, for a take's "Learn to play" notes (1.0.2, #104). */
+    var noteCapture: PerformanceNoteCapture? = null
 
     /** iOS `tempoScale`: 0.5 while recording at half speed. */
     var tempoScale: Double = 1.0
@@ -184,17 +189,29 @@ class StrudelBridge(context: Context, debugMeter: Boolean) {
         val safeVel = velocity.coerceIn(0.0, 1.0)
         js("noteOn('$hand',$safeMidi,'$waveform',${f(safeVel, 2)})")
         if (isReady && !hand.startsWith("jam-")) onNoteStarted?.invoke()
+        noteCapture?.noteOn(hand, safeMidi, PerformanceNoteCapture.role(hand))
     }
 
-    fun noteOff(hand: String) = js("noteOff('$hand')")
+    fun noteOff(hand: String) {
+        js("noteOff('$hand')")
+        noteCapture?.noteOff(hand)
+    }
 
-    fun noteSlide(hand: String, midi: Int) = js("noteSlide('$hand',$midi)")
+    fun noteSlide(hand: String, midi: Int) {
+        js("noteSlide('$hand',$midi)")
+        noteCapture?.slide(hand, midi.coerceIn(0, 127))
+    }
 
     fun setSynthParam(id: String, value: Double) = js("__hp.$id=${f(value, 4)}")
 
-    fun playNote(midi: Int, waveform: String = "sawtooth", velocity: Double = 0.6, duration: Double = 0.3) {
+    /** [capture] is how a recording take remembers the note (iOS `capture role:`). */
+    fun playNote(
+        midi: Int, waveform: String = "sawtooth", velocity: Double = 0.6, duration: Double = 0.3,
+        capture: NoteCaptureRole = NoteCaptureRole.MELODY,
+    ) {
         val safeMidi = midi.coerceIn(0, 127)
         js("playNote($safeMidi,'$waveform',${f(velocity, 2)},${f(duration, 2)})")
+        noteCapture?.oneShot(safeMidi, duration, capture)
     }
 
     fun stop() = js("strudelStop()")

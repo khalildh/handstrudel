@@ -10,9 +10,13 @@ import com.handstrudel.models.NamedSoundSetup
 import com.handstrudel.models.Scale
 import com.handstrudel.models.ScaleSelection
 import com.handstrudel.models.SoundSetup
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.SoundSetupJson
+import com.handstrudel.models.SoundSetupMode
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import java.io.File
 import java.util.UUID
 
@@ -97,6 +101,29 @@ class EnginePersistence(private val store: PrefsStore) {
     var lastLoopBars: Int
         get() = int("loopRecordingBars").takeIf { it in LOOP_BAR_OPTIONS } ?: 4
         set(v) { if (v in LOOP_BAR_OPTIONS) store.putString("loopRecordingBars", v.toString()) }
+
+    /**
+     * iOS `chordVoicingOverrides` (1.0.2, #108): the player's chord voicing per mode, only for
+     * modes that differ from their default. Stored as a JSON object `{ "<mode raw>": "<voicing raw>" }`
+     * (iOS keeps the same dictionary in `UserDefaults`); unknown modes or voicings are skipped.
+     */
+    var chordVoicingOverrides: Map<SoundSetupMode, ChordVoicing>
+        get() {
+            val raw = store.getString(CHORD_VOICING_KEY)?.let { json ->
+                runCatching { SoundSetupJson.decodeFromString(STRING_MAP, json) }.getOrNull()
+            } ?: return emptyMap()
+            val result = LinkedHashMap<SoundSetupMode, ChordVoicing>()
+            for ((mode, voicing) in raw) {
+                val m = SoundSetupMode.fromRaw(mode) ?: continue
+                val v = ChordVoicing.fromRaw(voicing) ?: continue
+                result[m] = v
+            }
+            return result
+        }
+        set(v) = store.putString(
+            CHORD_VOICING_KEY,
+            SoundSetupJson.encodeToString(STRING_MAP, v.entries.associate { it.key.raw to it.value.raw }),
+        )
 
     /** iOS `saveEngineState` (minus the unreachable preset id). */
     fun saveEngineState(
@@ -193,6 +220,8 @@ class EnginePersistence(private val store: PrefsStore) {
         private const val SETUPS_KEY = "savedSoundSetups"
         private const val CUSTOM_SCALES_KEY = "savedCustomScales"
         private const val LOOPS_KEY = "savedLoops"
+        private const val CHORD_VOICING_KEY = "chordVoicingOverrides"
+        private val STRING_MAP = MapSerializer(String.serializer(), String.serializer())
     }
 }
 

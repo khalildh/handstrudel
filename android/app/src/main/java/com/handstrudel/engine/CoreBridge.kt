@@ -9,6 +9,12 @@ import uniffi.handstrudel_core.Scale as CoreScale
 /// Used as a hashable id for touch highlight tracking.
 data class ChordSubzone(val wedge: Int, val octave: Int)
 
+/**
+ * One element on the melody half of the wheel: lane + octave sub-band (iOS 1.0.2
+ * `MelodySubzone`, #106). Only Scale mode has bands; every other layout reports octave 0.
+ */
+data class MelodySubzone(val lane: Int, val octave: Int = 0)
+
 internal fun HandsState.toCoreHands(): uniffi.handstrudel_core.HandsState =
     uniffi.handstrudel_core.HandsState(
         left = this.left?.toCoreHand(),

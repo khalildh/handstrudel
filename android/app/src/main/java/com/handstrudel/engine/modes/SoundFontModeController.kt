@@ -1,6 +1,7 @@
 package com.handstrudel.engine.modes
 
 import com.handstrudel.engine.HandStrudelEngine
+import com.handstrudel.models.NoteCaptureRole
 import uniffi.handstrudel_core.ChordMelodyAction
 
 /**
@@ -30,7 +31,7 @@ internal class SoundFontModeController : ModeController {
                 // Hard cut so pads with long release tails go silent at once.
                 is ChordMelodyAction.PadOff -> for (i in 0 until 4) sf.hardStop("pad$i")
                 is ChordMelodyAction.ChordAccent -> {
-                    for (midi in action.midiNotes) sf.oneShot(midi, action.velocity * 0.6, 0.5)
+                    for (midi in action.midiNotes) sf.oneShot(midi, action.velocity * 0.6, 0.5, capture = NoteCaptureRole.CHORD)
                     engine.haptics.noteTrigger()
                 }
                 is ChordMelodyAction.MelodyOn -> {
@@ -50,7 +51,7 @@ internal class SoundFontModeController : ModeController {
         val chordMidi = manager.currentChordMidi()
         if (engine.autoStrum && chordMidi.isNotEmpty() && engine.currentBeat.value != lastBeat) {
             lastBeat = engine.currentBeat.value
-            for (midi in chordMidi) sf.oneShot(midi, 0.3, 0.4)
+            for (midi in chordMidi) sf.oneShot(midi, 0.3, 0.4, capture = NoteCaptureRole.CHORD)
         }
         engine.evaluateDrumLoopsIfChanged("soundfont")
     }

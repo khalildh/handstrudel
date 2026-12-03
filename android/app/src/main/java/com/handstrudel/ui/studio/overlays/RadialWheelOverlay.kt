@@ -39,7 +39,9 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
+import com.handstrudel.models.wheelMelodyLanes
 import com.handstrudel.ui.studio.common.StudioMusic
 import com.handstrudel.ui.studio.common.WheelGeometry
 import com.handstrudel.ui.theme.LocalStudioPalette
@@ -52,7 +54,8 @@ import kotlin.math.max
  *
  * iOS 1.0.1 has no touch layer for Radial (the wheel is hand-only); Android adds
  * one with the same geometry as the drawn wheel: inner ring → melody lane
- * (wedge index, 9 wedges), outer ring and beyond → chord zone, rest hole → nothing.
+ * (wedge index; 9 wedges with triads, 12 with 7ths), outer ring and beyond → chord
+ * zone, rest hole → nothing.
  */
 @Composable
 fun RadialWheelOverlay(touchEnabled: Boolean, modifier: Modifier = Modifier) {
@@ -60,15 +63,17 @@ fun RadialWheelOverlay(touchEnabled: Boolean, modifier: Modifier = Modifier) {
     val cm by engine.chordMelody.collectAsState()
     val key by engine.selectedKey.collectAsState()
     val scale by engine.selectedScale.collectAsState()
+    val voicing by engine.chordVoicing.collectAsState()
     val intervals = scale.intervals
     val colors = rememberOverlayColors()
 
     val progression by engine.chordMelodyProgression.collectAsState()
     // The engine publishes zoneDegrees; fall back to the progression before its first tick.
     val zoneDegrees = cm.zoneDegrees.ifEmpty { progression.degrees }
-    val chordNames = zoneDegrees.map { StudioMusic.chordDisplayName(key, intervals, it) }
+    // Wedge names carry "⁷" when the voicing is 7ths; the centre chord name stays plain (iOS).
+    val chordNames = StudioMusic.splitChordNames(key, intervals, zoneDegrees, voicing)
     val melodyDegree = cm.currentDegree ?: zoneDegrees.firstOrNull() ?: 0
-    val melodyNames = RadialGeometry.melodyNames(key, intervals, melodyDegree)
+    val melodyNames = RadialGeometry.melodyNames(key, intervals, melodyDegree, voicing)
     val zoneCount = max(1, chordNames.size)
     val melodyCount = max(1, melodyNames.size)
 
@@ -205,7 +210,7 @@ fun RadialWheelOverlay(touchEnabled: Boolean, modifier: Modifier = Modifier) {
 object RadialGeometry {
     /** iOS overlay `ringSplitFraction`: boundary between the inner melody ring and the outer chord ring. */
     const val RING_SPLIT_FRACTION = 0.60
-    /** iOS Radial melody wedge count (`radialWedgeIndex(angle:count: 9)`). */
+    /** The Radial melody wedge count with triads (1.0.2: the count follows the voicing, 12 with 7ths). */
     const val MELODY_COUNT = 9
 
     sealed interface Hit {
@@ -233,14 +238,15 @@ object RadialGeometry {
         else Hit.Chord(WheelGeometry.radialWedgeIndex(deg, max(1, zoneCount)))
     }
 
-    /** ContentView: melody wedges are the current chord's triad over 3 octaves, as pitch-class names. */
-    fun melodyMidis(key: MusicKey, intervals: List<Int>, melodyDegree: Int): List<Int> {
-        val triad = StudioMusic.chordNotes(key, intervals, melodyDegree)
-        return (0 until 3).flatMap { oct -> triad.map { it + oct * 12 } }.sorted()
-    }
+    /**
+     * ContentView: melody wedges are the current chord in the player's [voicing] over 3 octaves
+     * (engine `wheelMelodyLanes`), drawn as pitch-class names.
+     */
+    fun melodyMidis(key: MusicKey, intervals: List<Int>, melodyDegree: Int, voicing: ChordVoicing = ChordVoicing.TRIAD): List<Int> =
+        wheelMelodyLanes(key, intervals, melodyDegree, voicing)
 
-    fun melodyNames(key: MusicKey, intervals: List<Int>, melodyDegree: Int): List<String> =
-        melodyMidis(key, intervals, melodyDegree).map { StudioMusic.pitchClassName(it) }
+    fun melodyNames(key: MusicKey, intervals: List<Int>, melodyDegree: Int, voicing: ChordVoicing = ChordVoicing.TRIAD): List<String> =
+        melodyMidis(key, intervals, melodyDegree, voicing).map { StudioMusic.pitchClassName(it) }
 }
 
 // ---------------------------------------------------------------------------------

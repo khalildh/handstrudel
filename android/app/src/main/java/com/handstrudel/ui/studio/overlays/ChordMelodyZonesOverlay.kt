@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
+import com.handstrudel.models.ChordVoicing
+import com.handstrudel.models.MusicKey
+import com.handstrudel.models.wheelMelodyLanes
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -45,7 +48,8 @@ private val OCTAVES = listOf(1, 0, -1)
 /**
  * iOS `ChordMelodyOverlayView` (Chord+Melody and SoundFont modes): the chord
  * hand's half holds one column per chord zone (3 octave cells each), the melody
- * hand's half holds 9 lanes (highest pitch on top).
+ * hand's half holds the voiced chord's lanes (9 with triads, 12 with 7ths; highest
+ * pitch on top). The chord name carries "⁷" when the voicing is 7ths (1.0.2, #108).
  *
  * iOS has no touch layer for this overlay; Android adds one: a finger on a chord
  * column plays that zone, a finger on the melody half plays the lane under it.
@@ -62,7 +66,11 @@ fun ChordMelodyZonesOverlay(touchEnabled: Boolean, modifier: Modifier = Modifier
     // The engine publishes zoneDegrees; fall back to the progression before its first tick.
     val zoneDegrees = cm.zoneDegrees.ifEmpty { progression.degrees }
     val zoneCount = max(1, zoneDegrees.size)
-    val melodyLaneCount = ZonesGeometry.MELODY_LANES
+    val key by engine.selectedKey.collectAsState()
+    val scale by engine.selectedScale.collectAsState()
+    val voicing by engine.chordVoicing.collectAsState()
+    val melodyLaneCount = ZonesGeometry.melodyLaneCount(key, scale.intervals, cm.currentDegree, voicing)
+    val chordName = ZonesGeometry.chordNameLabel(cm.currentChordName, voicing)
     val chordsOnLeft = !swapHands
 
     var touches by remember { mutableStateOf<Map<Long, ZonesGeometry.Zone>>(emptyMap()) }
@@ -165,12 +173,12 @@ fun ChordMelodyZonesOverlay(touchEnabled: Boolean, modifier: Modifier = Modifier
         }
 
         // ---- chord name display ----
-        if (cm.currentChordName.isNotEmpty()) {
+        if (chordName.isNotEmpty()) {
             var textSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
             val cx = with(density) { (maxWidth / 2).toPx() }
             val cy = with(density) { (h * 0.18f).toPx() }
             Text(
-                cm.currentChordName,
+                chordName,
                 maxLines = 1,
                 softWrap = false,
                 style = TextStyle(
@@ -258,8 +266,19 @@ private fun OctaveCell(
 
 /** Pure Chord+Melody zones geometry and labels (JVM-tested). */
 object ZonesGeometry {
-    /** ContentView passes `melodyLaneCount: 9`. */
+    /** The lane count with triads (1.0.1 passed `melodyLaneCount: 9`; 1.0.2 follows the voicing, see [melodyLaneCount]). */
     const val MELODY_LANES = 9
+
+    /**
+     * ContentView 1.0.2: `engine.wheelMelodyLanes(degree: chordMelodyCurrentDegree ?? 0).count`,
+     * the voiced chord across three octaves (9 with triads, 12 with 7ths). At least 1.
+     */
+    fun melodyLaneCount(key: MusicKey, intervals: List<Int>, currentDegree: Int?, voicing: ChordVoicing): Int =
+        max(1, wheelMelodyLanes(key, intervals, currentDegree ?: 0, voicing).size)
+
+    /** ContentView 1.0.2: the sounding chord's name with "⁷" when the voicing is 7ths; empty stays empty. */
+    fun chordNameLabel(currentChordName: String, voicing: ChordVoicing): String =
+        if (currentChordName.isEmpty()) "" else currentChordName + voicing.chordNameSuffix
     /** Melody lanes are inset by 15 % of the height top and bottom. */
     const val MELODY_VERTICAL_INSET = 0.15
 

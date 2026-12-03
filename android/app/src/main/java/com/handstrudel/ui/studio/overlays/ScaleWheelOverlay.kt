@@ -55,9 +55,11 @@ import kotlin.math.max
 /**
  * The Split and Scale wheels (iOS `SplitChordMelodyOverlayView` +
  * `SplitTouchOverlay`): one circle cut in half, chords on the chord hand's
- * half with a ±1 octave outer band, melody on the other half. Split: 9 melody
- * wedges of chord tones. Scale: one octave of the scale, chord tones of the
- * active 7th chord highlighted, its own ±1 octave band.
+ * half with a ±1 octave outer band, melody on the other half. Split: melody
+ * wedges of chord tones (9 with triads, 12 with 7ths). Scale: one octave of the
+ * scale, chord tones of the active chord highlighted, its own ±1 octave band
+ * that both the melody hand and a finger can play (iOS 1.0.2, #106). Chord
+ * names carry "⁷" when the player's voicing is 7ths (#108).
  */
 @Composable
 fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: Modifier = Modifier) {
@@ -67,15 +69,16 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
     val scale by engine.selectedScale.collectAsState()
     val progression by engine.chordMelodyProgression.collectAsState()
     val swap by engine.chordMelodySwapHands.collectAsState()
+    val voicing by engine.chordVoicing.collectAsState()
     val colors = rememberOverlayColors()
     val intervals = scale.intervals
 
     val zoneDegrees = cm.zoneDegrees.ifEmpty { progression.degrees }
-    val chordNames = StudioMusic.splitChordNames(key, intervals, zoneDegrees, scaleMode)
+    val chordNames = StudioMusic.splitChordNames(key, intervals, zoneDegrees, voicing)
     val melodyDegree = cm.currentDegree ?: zoneDegrees.firstOrNull() ?: 0
-    val melodyMidis = StudioMusic.splitMelodyMidis(key, intervals, melodyDegree, scaleMode)
+    val melodyMidis = StudioMusic.splitMelodyMidis(key, intervals, melodyDegree, scaleMode, voicing)
     val melodyNames = melodyMidis.map { StudioMusic.pitchClassName(it) }
-    val chordToneLanes = StudioMusic.splitChordToneLanes(key, intervals, melodyMidis, melodyDegree, scaleMode)
+    val chordToneLanes = StudioMusic.splitChordToneLanes(key, intervals, melodyMidis, melodyDegree, scaleMode, voicing)
     val zoneCount = max(1, chordNames.size)
     // Scale arc: the engine's lane count (the scale length); it can lag a scale change by a
     // frame, so fall back to the drawn names until they agree.
@@ -87,14 +90,17 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
     val active = touches.values + previews.values
     val touchedChords = active.filterIsInstance<Zone.Chord>().map { it.sub }.toSet() +
         cm.touchedChordZones.map { ChordSubzone(it.wedge, it.octave) }
-    val touchedLanes = active.filterIsInstance<Zone.Melody>().map { it.lane }.toSet() + cm.touchedMelodyLanes
+    // Notes under a finger, each with its octave band (iOS `touchedMelodyNotes`); Split only has band 0.
+    val touchedNotes = active.filterIsInstance<Zone.Melody>().toSet() +
+        cm.touchedMelodyNotes.map { Zone.Melody(it.lane, it.octave) }
+    val touchedLanes = touchedNotes.map { it.lane }.toSet()
 
     fun enter(id: String, zone: Zone) = when (zone) {
         is Zone.Chord ->
             if (scaleMode) engine.scaleTouchEnterChord(id, zone.sub.wedge, zone.sub.octave)
             else engine.splitTouchEnterChord(id, zone.sub.wedge, zone.sub.octave)
         is Zone.Melody ->
-            if (scaleMode) engine.scaleTouchEnterMelody(id, zone.lane)
+            if (scaleMode) engine.scaleTouchEnterMelody(id, zone.lane, zone.octave)
             else engine.splitTouchEnterMelody(id, zone.lane)
     }
     fun exit(id: String) = if (scaleMode) engine.scaleTouchExit(id) else engine.splitTouchExit(id)
@@ -127,7 +133,11 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
             .zoneMultitouch(
                 enabled = touchEnabled,
                 resolve = { p, size ->
-                    WheelGeometry.splitZoneForPoint(p.x, p.y, size.width.toFloat(), size.height.toFloat(), zoneCount, melodyCount, swap)
+                    // Only Scale mode has an octave band on the notes side.
+                    WheelGeometry.splitZoneForPoint(
+                        p.x, p.y, size.width.toFloat(), size.height.toFloat(), zoneCount, melodyCount, swap,
+                        melodyOctaveBand = scaleMode,
+                    )
                 },
                 onEnter = { id, zone -> enter(id, zone) },
                 onExit = { id -> exit(id) },
@@ -148,7 +158,7 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
             drawScaleMelodyHalf(
                 measurer, colors, center, deadR, octaveR, outerR, melodyCount, melodyNames, swap,
                 lane = cm.melodyLane, resting = cm.melodyResting, pinching = cm.isMelodyHandPinching,
-                touched = touchedLanes, chordTones = chordToneLanes, octaveShift = melodyOctaveShift,
+                touched = touchedNotes, chordTones = chordToneLanes, octaveShift = melodyOctaveShift,
             )
         } else {
             drawSplitMelodyHalf(
@@ -205,11 +215,17 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
                         role = Role.Button
                         // TalkBack reads this as "Double-tap to play" (iOS hint).
                         onClick(label = "play") { preview(w.zone) }
-                        val chord = w.zone as? Zone.Chord
-                        if (chord != null) {
-                            customActions = listOf(
-                                CustomAccessibilityAction("Play an octave lower") { preview(Zone.Chord(ChordSubzone(chord.sub.wedge, -1))) },
-                                CustomAccessibilityAction("Play an octave higher") { preview(Zone.Chord(ChordSubzone(chord.sub.wedge, 1))) },
+                        when (val zone = w.zone) {
+                            is Zone.Chord -> customActions = listOf(
+                                CustomAccessibilityAction("Play an octave lower") { preview(Zone.Chord(ChordSubzone(zone.sub.wedge, -1))) },
+                                CustomAccessibilityAction("Play an octave higher") { preview(Zone.Chord(ChordSubzone(zone.sub.wedge, 1))) },
+                            )
+                            // Only Scale mode has an octave band on the notes side (iOS offers the
+                            // actions on every wheel and fails them outside Scale; here they are
+                            // simply not offered where they cannot work).
+                            is Zone.Melody -> if (scaleMode) customActions = listOf(
+                                CustomAccessibilityAction("Play an octave lower") { preview(Zone.Melody(zone.lane, -1)) },
+                                CustomAccessibilityAction("Play an octave higher") { preview(Zone.Melody(zone.lane, 1)) },
                             )
                         }
                     },
@@ -312,7 +328,7 @@ private fun DrawScope.drawSplitMelodyHalf(
 private fun DrawScope.drawScaleMelodyHalf(
     measurer: TextMeasurer, colors: OverlayColors, center: Offset, innerR: Float, octaveR: Float, outerR: Float,
     count: Int, names: List<String>, swap: Boolean, lane: Int?, resting: Boolean, pinching: Boolean,
-    touched: Set<Int>, chordTones: Set<Int>, octaveShift: Int,
+    touched: Set<Zone.Melody>, chordTones: Set<Int>, octaveShift: Int,
 ) {
     val wedge = 180.0 / count
     val melodyIsRight = !swap
@@ -320,12 +336,13 @@ private fun DrawScope.drawScaleMelodyHalf(
         val isTone = i in chordTones
         val tone = if (isTone) colors.green else colors.cyan
         val handActive = lane == i && !resting
-        val isCurrent = handActive || i in touched
         val isHeld = handActive && pinching
+        // A band lights for the hand's octave or for any touch in that band (iOS `active(_:)`).
+        fun active(octave: Int) = WheelGeometry.melodyBandActive(i, octave, lane, resting, octaveShift, touched)
         val c = WheelGeometry.melodyCenterAngle(i, count, swap)
         val start = c - wedge / 2
         val end = c + wedge / 2
-        val baseActive = isCurrent && octaveShift == 0
+        val baseActive = active(0)
         val baseHeld = isHeld && octaveShift == 0
 
         val inner = annularWedge(center, innerR, octaveR, start, end)
@@ -344,7 +361,7 @@ private fun DrawScope.drawScaleMelodyHalf(
         val (upS, upE) = if (melodyIsRight) start to c else c to end
         val (dnS, dnE) = if (melodyIsRight) c to end else start to c
         for ((range, shift) in listOf((upS to upE) to 1, (dnS to dnE) to -1)) {
-            val cur = isCurrent && octaveShift == shift
+            val cur = active(shift)
             val held = isHeld && octaveShift == shift
             val path = annularWedge(center, octaveR, outerR, range.first, range.second)
             drawPath(path, tone.copy(alpha = if (cur) (if (held) 0.55f else 0.35f) else if (isTone) 0.16f else 0.10f))
@@ -360,8 +377,8 @@ private fun DrawScope.drawScaleMelodyHalf(
         val dnMid = if (melodyIsRight) c + wedge / 4 else c - wedge / 4
         val arrowR = (octaveR + outerR) / 2f
         drawArrowGlyph(WheelGeometry.polar(center.x, center.y, upMid, arrowR), up = true, fontSize = 9f,
-            color = if (isCurrent && octaveShift == 1) Color.White else tone.copy(alpha = 0.35f))
+            color = if (active(1)) Color.White else tone.copy(alpha = 0.35f))
         drawArrowGlyph(WheelGeometry.polar(center.x, center.y, dnMid, arrowR), up = false, fontSize = 9f,
-            color = if (isCurrent && octaveShift == -1) Color.White else tone.copy(alpha = 0.35f))
+            color = if (active(-1)) Color.White else tone.copy(alpha = 0.35f))
     }
 }

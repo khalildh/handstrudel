@@ -108,4 +108,48 @@ class SoundSetupJsonTest {
         val setup = SoundSetup.decode(iosBuiltIn.replace("\"version\":1", "\"version\":1,\"futureField\":{\"a\":1}"))
         assertTrue(setup.isValid)
     }
+
+    // ---- chordVoicing (iOS 1.0.2, ChordVoicingTests.testSoundSetupRoundTripsWithAndWithoutVoicing) ----
+
+    @Test fun chordVoicingRoundTripsWithAndWithoutAValue() {
+        val base = SoundSetup.decode(iosBuiltIn)
+        for (voicing in listOf(null, ChordVoicing.TRIAD, ChordVoicing.SEVENTH)) {
+            val sound = base.copy(chordVoicing = voicing)
+            val json = JSONObject(sound.encode())
+            // Omitted when null, the raw value otherwise.
+            assertEquals(voicing?.raw, if (json.has("chordVoicing")) json.getString("chordVoicing") else null)
+            val decoded = SoundSetup.decode(sound.encode())
+            assertEquals(sound, decoded)
+            assertTrue(decoded.isValid)
+        }
+        // A setup without a voicing writes exactly what 1.0.1 wrote.
+        assertSameJson(iosBuiltIn, base.encode())
+        assertFalse(base.encode().contains("chordVoicing"))
+    }
+
+    @Test fun presetDetailsNameAnOverriddenVoicing() {
+        val split = SoundSetup.decode(iosBuiltIn).copy(mode = SoundSetupMode.SPLIT_CHORD_MELODY)
+        assertEquals("C Major · 100 BPM · 1-4-5", split.presetDetails)
+        assertEquals("C Major · 100 BPM · 1-4-5 · 7ths", split.copy(chordVoicing = ChordVoicing.SEVENTH).presetDetails)
+        assertEquals("C Major · 100 BPM · 1-4-5 · Triads", split.copy(chordVoicing = ChordVoicing.TRIAD).presetDetails)
+    }
+
+    @Test fun oldPayloadWithoutVoicingDecodesToNull() {
+        val decoded = SoundSetup.decode(iosBuiltIn)
+        assertNull(decoded.chordVoicing)
+        assertTrue(decoded.isValid)
+        val seventh = SoundSetup.decode(iosBuiltIn.replace("\"version\":1", "\"version\":1,\"chordVoicing\":\"seventh\""))
+        assertEquals(ChordVoicing.SEVENTH, seventh.chordVoicing)
+    }
+
+    @Test fun unknownVoicingIsNotAPlayableSound() {
+        // Swift's decoder throws on an unknown raw value, so the post's sound is simply unavailable.
+        val bad = iosBuiltIn.replace("\"version\":1", "\"version\":1,\"chordVoicing\":\"ninth\"")
+        try {
+            SoundSetup.decode(bad)
+            fail("decoded $bad")
+        } catch (_: Exception) {
+        }
+        assertNull(SoundSetup.decodeValidOrNull(SoundSetupJson.parseToJsonElement(bad)))
+    }
 }

@@ -751,25 +751,28 @@ impl ChordMelodyState {
             }
         }
         if let Some(h) = melody_hand {
+            // The count `tick` actually fanned: 9 chord-tone lanes with triads, 12 with 7ths
+            // (fewer when tones coincide), so the highlighted lane is the one that sounds.
+            let melody_count = self.last_melody_target_count.max(1);
             match self.layout {
                 Layout::Grid => {
-                    let count = self.current_chord_midi.len().max(9) as i32;
-                    self.last_melody_lane = Some(y_to_melody_lane(h.pinch_y, count));
+                    self.last_melody_lane = Some(y_to_melody_lane(h.pinch_y, melody_count));
                     self.melody_resting = false;
                 }
                 Layout::Radial => {
                     let v = self.radial(h);
                     self.melody_resting = v.radius < RADIAL_DEADZONE;
                     if !self.melody_resting {
-                        self.last_melody_lane = Some(radial_wedge_index(v.angle, 9));
+                        self.last_melody_lane = Some(radial_wedge_index(v.angle, melody_count));
                     }
                 }
                 Layout::Split => {
                     let v = self.radial(h);
                     if v.radius < SPLIT_DEADZONE {
                         self.melody_resting = true;
-                    } else if let Some(wedge) = split_wedge_index(self.melody_side(), v.angle, 9) {
-                        self.last_melody_lane = Some(9 - 1 - wedge);
+                    } else if let Some(wedge) = split_wedge_index(self.melody_side(), v.angle, melody_count) {
+                        // Same inversion as read_melody_hand: top of arc = highest pitch.
+                        self.last_melody_lane = Some(melody_count - 1 - wedge);
                         self.melody_resting = false;
                     } else {
                         self.melody_resting = true;
@@ -1223,5 +1226,78 @@ mod tests {
         let (x, y) = polar(10.0, 0.6);
         let a = m.tick_at(HandsState { left: None, right: Some(hand(x, y, 0.9)) }, t, false, false, 0.0);
         assert!(a.iter().any(is_pad_on), "{a:?}");
+    }
+
+    // ---- chord voicing: the melody fans 12 lanes with 7ths (iOS 1.0.2, #108) ----
+    /// C major I⁷ across three octaves: what `wheelMelodyLanes` hands the manager with 7ths on.
+    fn seventh_lanes() -> Vec<i32> {
+        vec![48, 52, 55, 59, 60, 64, 67, 71, 72, 76, 79, 83]
+    }
+
+    fn seventh_tables() -> ChordToneTables {
+        ChordToneTables { chord_tones: vec![vec![48, 52, 55, 59]; 7], melody_tones: vec![seventh_lanes(); 7] }
+    }
+
+    fn melody_on_midi(actions: &[ChordMelodyAction]) -> Option<i32> {
+        actions.iter().find_map(|a| match a {
+            ChordMelodyAction::MelodyOn { midi, .. } => Some(*midi),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn split_layout_zones_follow_twelve_melody_lanes() {
+        let m = ChordMelodyModeManager::new();
+        m.set_layout(Layout::Split);
+        m.set_aspects(0.5, 0.5);
+        // 12 wedges of 15° on the right arc: 102° → wedge 6 → lane 5 (E4). With 9 it was lane 3.
+        let (x, y) = polar(102.0, 0.6);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let a = m.tick_at(h.clone(), seventh_tables(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(64), "{a:?}");
+        assert_eq!(m.current_zones(h).melody_lane, Some(5));
+        // The top of the arc is the highest of the 12 lanes.
+        let (x, y) = polar(5.0, 0.6);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        m.tick_at(h.clone(), seventh_tables(), false, false, 0.1);
+        assert_eq!(m.current_zones(h).melody_lane, Some(11));
+    }
+
+    #[test]
+    fn radial_layout_zones_follow_twelve_melody_lanes() {
+        let m = radial_manager();
+        // 12 wedges of 30° centred on their angle: 200° → wedge 7 (B4). With 9 it was wedge 5.
+        let (x, y) = polar(200.0, 0.6);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let a = m.tick_at(h.clone(), seventh_tables(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(71), "{a:?}");
+        assert_eq!(m.current_zones(h).melody_lane, Some(7));
+    }
+
+    #[test]
+    fn grid_layout_zones_follow_twelve_melody_lanes() {
+        let m = ChordMelodyModeManager::new();
+        m.set_aspects(0.5, 0.5);
+        // y 0.3 is 77% up the usable band: lane 9 of 12 (E5). With 9 lanes it was lane 6.
+        let h = HandsState { left: None, right: Some(hand(0.75, 0.3, 0.95)) };
+        let a = m.tick_at(h.clone(), seventh_tables(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(76), "{a:?}");
+        assert_eq!(m.current_zones(h).melody_lane, Some(9));
+    }
+
+    #[test]
+    fn zones_keep_nine_melody_lanes_with_triads() {
+        // Triads: the voiced chord across three octaves is still 9 lanes.
+        let triad_lanes = vec![48, 52, 55, 60, 64, 67, 72, 76, 79];
+        let t = ChordToneTables { chord_tones: vec![vec![48, 52, 55]; 7], melody_tones: vec![triad_lanes; 7] };
+        let m = ChordMelodyModeManager::new();
+        m.set_layout(Layout::Split);
+        m.set_aspects(0.5, 0.5);
+        // 9 wedges of 20°: 102° → wedge 5 → lane 3 (C4).
+        let (x, y) = polar(102.0, 0.6);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let a = m.tick_at(h.clone(), t, false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(60), "{a:?}");
+        assert_eq!(m.current_zones(h).melody_lane, Some(3));
     }
 }
