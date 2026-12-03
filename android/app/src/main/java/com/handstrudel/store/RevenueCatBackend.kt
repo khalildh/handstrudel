@@ -2,6 +2,7 @@ package com.handstrudel.store
 
 import android.app.Activity
 import android.content.Context
+import com.revenuecat.purchases.CacheFetchPolicy
 import com.revenuecat.purchases.CustomerInfo
 import com.revenuecat.purchases.LogLevel
 import com.revenuecat.purchases.ProductType
@@ -15,10 +16,10 @@ import com.revenuecat.purchases.awaitCustomerInfo
 import com.revenuecat.purchases.awaitGetProducts
 import com.revenuecat.purchases.awaitLogIn
 import com.revenuecat.purchases.awaitLogOut
-import com.revenuecat.purchases.awaitOfferings
 import com.revenuecat.purchases.awaitPurchase
 import com.revenuecat.purchases.awaitRestore
 import com.revenuecat.purchases.interfaces.UpdatedCustomerInfoListener
+import com.revenuecat.purchases.models.Period
 import com.revenuecat.purchases.models.StoreProduct as RcProduct
 
 /** [PurchasesBackend] over the RevenueCat Android SDK. Only created when an API key exists. */
@@ -27,7 +28,13 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
     /** RevenueCat products by id, so a purchase doesn't refetch what the store already loaded. */
     private val cache = mutableMapOf<String, RcProduct>()
 
-    override suspend fun customerInfo(): CustomerSnapshot = purchases.awaitCustomerInfo().snapshot()
+    /**
+     * [fresh] uses `FETCH_CURRENT` rather than `invalidateCustomerInfoCache()`. Both ask the
+     * server; invalidating also deletes the cached info, which would lock a paying customer out
+     * if the fetch then failed (offline) and the app was restarted before the next success.
+     */
+    override suspend fun customerInfo(fresh: Boolean): CustomerSnapshot =
+        purchases.awaitCustomerInfo(if (fresh) CacheFetchPolicy.FETCH_CURRENT else CacheFetchPolicy.default()).snapshot()
 
     override suspend fun restore(): CustomerSnapshot = translating { purchases.awaitRestore().snapshot() }
 
@@ -37,13 +44,12 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
         return fetched.sortedBy { order(it.id) }.map { it.toStoreProduct() }
     }
 
-    override suspend fun hasCurrentOffering(): Boolean = purchases.awaitOfferings().current != null
-
     override suspend fun purchase(activity: Activity, productId: String): CustomerSnapshot {
         val product = cache[productId]
-            ?: fetch(listOf(productId.substringBefore(':'))).firstOrNull { it.id == productId || productId == it.id.substringBefore(':') }
+            ?: fetch(listOf(ProductIds.fetchId(productId))).firstOrNull { it.id == productId }
             ?: throw IllegalStateException(StoreCopy.productUnavailable(productId))
         return translating {
+            // A subscription product buys its default option: the free trial when there is one.
             purchases.awaitPurchase(PurchaseParams.Builder(activity, product).build()).customerInfo.snapshot()
         }
     }
@@ -57,6 +63,10 @@ class RevenueCatBackend private constructor(private val purchases: Purchases) : 
         purchases.updatedCustomerInfoListener = UpdatedCustomerInfoListener { listener(it.snapshot()) }
     }
 
+    /**
+     * Play returns the subscription `com.handstrudel.plus` as one product per base plan, with
+     * the ids `com.handstrudel.plus:monthly` and `com.handstrudel.plus:yearly`.
+     */
     private suspend fun fetch(ids: List<String>): List<RcProduct> {
         val inApp = ids.filterNot { it == ProductIds.PLUS_SUBSCRIPTION }
         val subs = ids.filter { it == ProductIds.PLUS_SUBSCRIPTION }
@@ -107,10 +117,27 @@ private fun CustomerInfo.snapshot() = CustomerSnapshot(
     managementUrl = managementURL?.toString(),
 )
 
+/**
+ * `price` is the full recurring price of a subscription's base plan (never an offer's price),
+ * and `defaultOption` is what a purchase of the product buys: the option with the longest free
+ * trial this customer is eligible for, else the cheapest one, else the base plan.
+ */
 private fun RcProduct.toStoreProduct() = StoreProduct(
     id = id,
     title = name.ifBlank { title },
     description = description,
     displayPrice = price.formatted,
     isSubscription = type == ProductType.SUBS,
+    priceMicros = price.amountMicros,
+    currencyCode = price.currencyCode,
+    period = period?.toStorePeriod(),
+    freeTrial = defaultOption?.freePhase?.billingPeriod?.toStorePeriod(),
 )
+
+private fun Period.toStorePeriod(): StorePeriod? = when (unit) {
+    Period.Unit.DAY -> StorePeriod(value, StorePeriod.Unit.DAY)
+    Period.Unit.WEEK -> StorePeriod(value, StorePeriod.Unit.WEEK)
+    Period.Unit.MONTH -> StorePeriod(value, StorePeriod.Unit.MONTH)
+    Period.Unit.YEAR -> StorePeriod(value, StorePeriod.Unit.YEAR)
+    Period.Unit.UNKNOWN -> null
+}

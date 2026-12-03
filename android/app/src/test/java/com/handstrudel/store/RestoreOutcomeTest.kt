@@ -167,4 +167,48 @@ class RestoreOutcomeTest {
         assertEquals(RestoreOutcome.NO_ACTIVE_PURCHASES, first.await())
         assertFalse(store.state.value.isRestoring)
     }
+
+    // 1.0.2: Pro covers all the music, HandStrudel+ covers everything
+
+    @Test fun proRestoresEveryMusicItemIncludingTheOldPacks() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.restoreHandler = { customer(ProductIds.PRO, listOf(Entitlements.PRO)) }
+        val store = store(backend)
+
+        listOf("scale_pack", "kit_808", "kit_electronic", "studio", "party", "unknown_item").forEach {
+            assertEquals(it, RestoreOutcome.ACCESS_AVAILABLE, store.restore(it))
+        }
+        listOf("filter_pack", "visual_pack", "theme_pack").forEach {
+            assertEquals(it, RestoreOutcome.REQUESTED_ITEM_UNAVAILABLE, store.restore(it))
+        }
+    }
+
+    @Test fun aSubscriptionWithoutEntitlementsIsStillAnActivePurchase() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.restoreHandler = {
+            CustomerSnapshot(activeSubscriptions = setOf(ProductIds.PLUS_MONTHLY), allPurchasedProductIds = setOf(ProductIds.PLUS_MONTHLY))
+        }
+        val store = store(backend)
+
+        assertEquals(RestoreOutcome.ACCESS_AVAILABLE, store.restore())
+        assertEquals(RestoreOutcome.ACCESS_AVAILABLE, store.restore("theme_pack"))
+        assertEquals(RestoreOutcome.ACCESS_AVAILABLE, store.restore(ProductIds.PRO))
+    }
+
+    @Test fun aPackBoughtBeforeDoesNotRestoreTheLooks() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend()
+        backend.restoreHandler = { customer(ProductIds.STUDIO_PACK, listOf(Entitlements.STUDIO)) }
+        val store = store(backend)
+
+        assertEquals(RestoreOutcome.ACCESS_AVAILABLE, store.restore("studio"))
+        assertEquals(RestoreOutcome.REQUESTED_ITEM_UNAVAILABLE, store.restore("theme_pack"))
+        assertEquals(RestoreOutcome.REQUESTED_ITEM_UNAVAILABLE, store.restore("scale_pack"))
+    }
+
+    @Test fun unconfiguredRestoreFails() = runTest(UnconfinedTestDispatcher()) {
+        val store = StoreManager(backend = null, scope = backgroundScope, debug = null)
+        assertEquals(RestoreOutcome.FAILED, store.restore())
+        assertEquals(RestoreOutcome.FAILED, store.restore("pro"))
+        assertFalse(store.state.value.isRestoring)
+    }
 }

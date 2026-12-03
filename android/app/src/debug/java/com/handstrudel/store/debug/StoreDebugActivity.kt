@@ -49,8 +49,9 @@ import com.handstrudel.ui.store.StoreScreen
  * adb shell am start -n …/StoreDebugActivity --ez reset true --es screen paywall --es pack kit_808
  * ```
  * Extras: `reset` (clear overrides), `grant` (entitlement csv), `subscriptions`
- * (subscription id csv), `forceLocked` (bool), `screen` = gating | store | paywall,
- * `pack` (paywall packId, default `pro`). Overrides persist for the process, so
+ * (subscription id csv), `purchased` (bought product id csv, e.g. `com.handstrudel.pro` for
+ * "You own Pro"), `forceLocked` (bool), `screen` = gating | store | paywall,
+ * `pack` (the locked item the store is opened for, default `pro`). Overrides persist for the process, so
  * the real app screens see them too.
  */
 class StoreDebugActivity : ComponentActivity() {
@@ -75,6 +76,7 @@ class StoreDebugActivity : ComponentActivity() {
         if (intent.getBooleanExtra("reset", false)) o.reset()
         intent.getStringExtra("grant")?.let { o.grantedEntitlements.value = csv(it) }
         intent.getStringExtra("subscriptions")?.let { o.grantedSubscriptions.value = csv(it) }
+        intent.getStringExtra("purchased")?.let { o.grantedPurchases.value = csv(it) }
         if (intent.hasExtra("forceLocked")) o.forceLocked.value = intent.getBooleanExtra("forceLocked", false)
         intent.getStringExtra("screen")?.let { screen.value = it }
         intent.getStringExtra("pack")?.let { pack.value = it }
@@ -101,6 +103,7 @@ class StoreDebugActivity : ComponentActivity() {
             Line("hasProAccess", store.hasProAccess)
             Line("hasPlusFeatures", store.hasPlusFeatures)
             Line("hasSubscription", store.hasSubscription)
+            Line("ownsPro", store.ownsPro)
             Text("entitlements: ${state.activeEntitlements.sorted().joinToString().ifEmpty { "-" }}",
                 color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp, modifier = Modifier.testTag("debug-entitlements"))
             Spacer(Modifier.padding(4.dp))
@@ -122,12 +125,13 @@ class StoreDebugActivity : ComponentActivity() {
                 ) {
                     Text(name, color = Color.White, fontSize = 15.sp, modifier = Modifier.weight(1f))
                     Text(if (unlocked) "unlocked" else "locked", color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
-                    if (!unlocked) ProBadge()
+                    if (!unlocked) ProBadge(packId = packId)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("corner badge:", color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp)
                 ProBadge(style = ProBadgeStyle.CORNER)
+                ProBadge(style = ProBadgeStyle.CORNER, packId = "filter_pack")
             }
             Text("Open store", color = Color(0xFF30D158), fontWeight = FontWeight.Bold,
                 modifier = Modifier.testTag("debug-open-store").clickable { current = "store" }.padding(vertical = 8.dp))

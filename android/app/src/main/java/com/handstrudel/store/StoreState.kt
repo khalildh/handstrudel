@@ -2,6 +2,7 @@ package com.handstrudel.store
 
 /** Store UI state, published by [StoreGate.state]. */
 data class StoreState(
+    /** What is for sale and loaded: Pro and the two HandStrudel+ plans (iOS `products`). */
     val products: List<StoreProduct> = emptyList(),
     val isLoading: Boolean = false,
     val isRestoring: Boolean = false,
@@ -13,18 +14,35 @@ data class StoreState(
     val purchasedIds: Set<String> = emptySet(),
     /** Active subscription product ids (any store in the RevenueCat project). */
     val activeSubscriptions: Set<String> = emptySet(),
-    /** Where "Manage subscription" goes (RevenueCat's management URL), when known. */
+    /** Where RevenueCat says this customer manages their subscription, when known. */
     val managementUrl: String? = null,
-    /** True when RevenueCat has a current offering, so the HandStrudel+ paywall can show. */
-    val offeringAvailable: Boolean = false,
+    /**
+     * iOS `streakThemeLoan`: the hand theme a 7-day daily-sound streak lends for a week. Part of
+     * the state so everything that collects it re-checks its locks when a loan starts or ends.
+     */
+    val streakThemeLoan: StreakThemeLoan? = null,
 )
+
+/** A billing or trial period (RevenueCat `Period`, iOS `SubscriptionPeriod`). */
+data class StorePeriod(val value: Int, val unit: Unit) {
+    enum class Unit { DAY, WEEK, MONTH, YEAR }
+}
 
 data class StoreProduct(
     val id: String,
     val title: String,
     val description: String,
+    /** The store's own formatted price, e.g. `$4.99` (iOS `localizedPriceString`). */
     val displayPrice: String,
     val isSubscription: Boolean,
+    /** The price in millionths of the currency unit; 0 when unknown. */
+    val priceMicros: Long = 0,
+    /** ISO 4217 code of [priceMicros]; blank when unknown. */
+    val currencyCode: String = "",
+    /** How often a subscription renews; null for a one-time product. */
+    val period: StorePeriod? = null,
+    /** The free trial this customer would get (iOS `introductoryDiscount` with `.freeTrial`), if any. */
+    val freeTrial: StorePeriod? = null,
 )
 
 sealed interface PurchaseResult {
@@ -38,5 +56,10 @@ sealed interface PurchaseResult {
 object StoreCopy {
     /** Google Play pending purchase (e.g. cash or a slow payment method). */
     const val PENDING = "Your purchase is pending. It will unlock once the payment completes."
+
+    /** iOS `StoreError.purchasesUnavailable`: the build has no connection to the live store. */
+    const val PURCHASES_UNAVAILABLE = "Purchases are unavailable in this test build."
+
+    /** iOS `StoreError.productNotFound`. */
     fun productUnavailable(id: String) = "Product unavailable: $id"
 }

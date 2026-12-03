@@ -16,8 +16,9 @@ import org.junit.Test
 import java.util.UUID
 
 /**
- * The 1.0.2 store seam as the seams commit leaves it (S4): the `StoreGate` defaults every fake
- * inherits, the unlock offer's texts and the theme loan's clock rule. Owner: store.
+ * The 1.0.2 store seam (S4) as every fake and `UnconfiguredStoreGate` see it: the `StoreGate` defaults,
+ * the unlock offer's texts, the theme loan's clock rule and the lock badge. `StoreManagerTest` and
+ * `LockedSoundTest` cover the real store. Owner: store.
  */
 class StoreSeamTest {
     private val free = SOUNDFONT_INSTRUMENTS.first { !it.isPremium }
@@ -97,8 +98,21 @@ class StoreSeamTest {
         assertFalse(loan.isActive("aurora", nowElapsedMs = 0))
     }
 
-    @Test fun lockBadgeStubSaysPro() {
+    @Test fun theLockBadgeSaysPlusForLooksAndProForMusic() {
         assertEquals("PRO", lockBadgeText("pro"))
         assertEquals("PRO", lockBadgeText(null))
+        assertEquals("PRO", lockBadgeText("scale_pack"))
+        assertEquals("PLUS", lockBadgeText("filter_pack"))
+        assertEquals("PLUS", lockBadgeText("theme_pack"))
+    }
+
+    @Test fun theUnconfiguredGateSaysWhyNothingCanBeBought() = kotlinx.coroutines.test.runTest {
+        val store = UnconfiguredStoreGate()
+        assertEquals(
+            PurchaseResult.Failed("Purchases are unavailable in this test build."),
+            store.purchase(Activity(), ProductIds.PRO),
+        )
+        assertFalse(store.isConfigured)
+        assertTrue(store.state.value.products.isEmpty())
     }
 }

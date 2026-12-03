@@ -12,16 +12,24 @@ import java.util.UUID
  */
 interface StoreGate {
     /**
-     * False when `BuildConfig.REVENUECAT_API_KEY` is blank: nothing paid unlocks. The store and
-     * PRO badges still show (iOS with no products loaded); purchases fail with "Product unavailable".
+     * False when `BuildConfig.REVENUECAT_API_KEY` is blank (iOS `!Purchases.isConfigured`): nothing
+     * paid unlocks. The store and the lock badges still show; the store screen says "Purchases
+     * unavailable" and a purchase fails with "Purchases are unavailable in this test build."
      */
     val isConfigured: Boolean
     val state: StateFlow<StoreState>
 
-    /** True for free content (`packId == null`) and for packs whose entitlement is active. */
+    /**
+     * True for free content (`packId == null`). Looks (`filter_pack`, `visual_pack`, `theme_pack`)
+     * need HandStrudel+; everything else is music, which Pro unlocks, HandStrudel+ includes, and
+     * a pack bought before 1.0.2 keeps unlocked for its own pack.
+     */
     fun isUnlocked(packId: String?): Boolean
+    /** Pro music content: Pro one-time, or HandStrudel+ (which includes everything in Pro). */
     val hasProAccess: Boolean
+    /** HandStrudel+ features (camera filters, hand themes). Pro one-time does not grant these. */
     val hasPlusFeatures: Boolean
+    /** An active recurring HandStrudel+ subscription (monthly or yearly, on either store). */
     val hasSubscription: Boolean
 
     suspend fun purchase(activity: Activity, productId: String): PurchaseResult
@@ -39,8 +47,8 @@ interface StoreGate {
     /** Shell calls this once in `AppServices` wiring; store follows sign-in/out (RevenueCat logIn/logOut). */
     fun bind(userId: StateFlow<UUID?>)
 
-    // ---- 1.0.2 (seam S4). Defaults keep fakes and [UnconfiguredStoreGate] compiling; store
-    // overrides them in `StoreManager`. ----------------------------------------------------
+    // ---- 1.0.2 (seam S4). Defaults keep fakes and [UnconfiguredStoreGate] compiling;
+    // `StoreManager` overrides `ownsPro`, `isThemeUnlocked` and `setStreakThemeLoan`. ---------
 
     /**
      * iOS `SoundSetup.isLocked(unlocked:)`: a playable sound the viewer can't open until they
@@ -74,7 +82,7 @@ class UnconfiguredStoreGate : StoreGate {
     override val hasPlusFeatures: Boolean = false
     override val hasSubscription: Boolean = false
     override suspend fun purchase(activity: Activity, productId: String): PurchaseResult =
-        PurchaseResult.Failed(StoreCopy.productUnavailable(productId))
+        PurchaseResult.Failed(StoreCopy.PURCHASES_UNAVAILABLE)
     override suspend fun restore(packId: String?): RestoreOutcome = RestoreOutcome.FAILED
     override suspend fun logIn(appUserId: String) = Unit
     override suspend fun logOut() = Unit

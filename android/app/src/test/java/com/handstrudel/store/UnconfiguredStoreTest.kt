@@ -7,13 +7,15 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
 
 /**
- * No RevenueCat key: nothing paid unlocks and nothing crashes. Purchases fail the way iOS
- * fails when StoreKit returns no product ("Product unavailable: <id>"), restore fails.
+ * No RevenueCat key (debug and CI builds): nothing paid unlocks and nothing crashes. A purchase
+ * fails the way an iOS test build fails ("Purchases are unavailable in this test build."), a
+ * restore fails, no product loads.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class UnconfiguredStoreTest {
@@ -22,6 +24,7 @@ class UnconfiguredStoreTest {
         "pro", ProductIds.PRO, "kit_808", "kit_electronic", "studio", "party",
         "filter_pack", "visual_pack", "theme_pack", "scale_pack", "unknown",
     )
+    private val unavailable = "Purchases are unavailable in this test build."
 
     private fun assertLocked(store: StoreGate) {
         assertFalse(store.isConfigured)
@@ -30,14 +33,17 @@ class UnconfiguredStoreTest {
         assertFalse(store.hasProAccess)
         assertFalse(store.hasPlusFeatures)
         assertFalse(store.hasSubscription)
+        assertFalse(store.ownsPro)
+        assertTrue(store.isThemeUnlocked("classic", isPremium = false, packId = null))
+        assertFalse(store.isThemeUnlocked("neon", isPremium = true, packId = "theme_pack"))
     }
 
     @Test fun managerWithoutBackend_locksEverythingPaid() = runTest(UnconfinedTestDispatcher()) {
         val store = StoreManager(backend = null, scope = backgroundScope, debug = null)
         assertLocked(store)
 
-        assertEquals(PurchaseResult.Failed("Product unavailable: com.handstrudel.pro"), store.purchase(Activity(), ProductIds.PRO))
-        assertEquals("Product unavailable: com.handstrudel.pro", store.state.value.lastError)
+        assertEquals(PurchaseResult.Failed(unavailable), store.purchase(Activity(), ProductIds.PRO))
+        assertEquals(unavailable, store.state.value.lastError)
         assertEquals(RestoreOutcome.FAILED, store.restore())
         // Reloading the store (on appear) clears the old error, like a configured store.
         store.refresh()
@@ -51,30 +57,35 @@ class UnconfiguredStoreTest {
     @Test fun unconfiguredFake_matchesManager() = runTest {
         val store = UnconfiguredStoreGate()
         assertLocked(store)
-        assertEquals(PurchaseResult.Failed("Product unavailable: com.handstrudel.pro"), store.purchase(Activity(), ProductIds.PRO))
+        assertEquals(PurchaseResult.Failed(unavailable), store.purchase(Activity(), ProductIds.PRO))
         assertEquals(RestoreOutcome.FAILED, store.restore())
+        store.refresh()
+        assertEquals(StoreState(), store.state.value)
     }
 
-    @Test fun noKey_everyStoreProductFailsWithItsId() = runTest(UnconfinedTestDispatcher()) {
+    @Test fun noKey_nothingCanBeBoughtAndNothingLoads() = runTest(UnconfinedTestDispatcher()) {
         val store = StoreManager(backend = null, scope = backgroundScope, debug = null)
-        listOf(ProductIds.KIT_808, ProductIds.KIT_ELECTRONIC, ProductIds.PRO, ProductIds.PLUS_MONTHLY).forEach { id ->
-            val result = store.purchase(Activity(), id)
-            assertEquals(PurchaseResult.Failed(StoreCopy.productUnavailable(id)), result)
-            assertEquals("Product unavailable: $id", store.state.value.lastError)
-            // Nothing is left "purchasing", and nothing loaded (paywall shows "---").
-            assertEquals(null, store.state.value.purchasingProductId)
+        listOf(ProductIds.PRO, ProductIds.PLUS_MONTHLY, ProductIds.PLUS_YEARLY, ProductIds.KIT_808).forEach { id ->
+            assertEquals(id, PurchaseResult.Failed(unavailable), store.purchase(Activity(), id))
+            assertEquals(unavailable, store.state.value.lastError)
+            // Nothing is left "purchasing", and nothing loaded (the store shows "—" for prices).
+            assertNull(store.state.value.purchasingProductId)
             assertTrue(store.state.value.products.isEmpty())
         }
-        assertFalse(store.state.value.offeringAvailable)
+        store.refresh()
+        assertTrue(store.state.value.products.isEmpty())
+        assertFalse(store.state.value.isLoading)
         assertLocked(store)
     }
 
-    @Test fun noKey_paywallProductIdsResolveLikeIos() {
-        // Locked rows open the paywall for these pack ids; UNLOCK buys the resolved product.
-        assertEquals(ProductIds.PRO, ProductIds.productId("pro"))
-        assertEquals(ProductIds.PRO, ProductIds.productId("filter_pack"))
-        assertEquals(ProductIds.KIT_808, ProductIds.productId("kit_808"))
-        assertEquals(ProductIds.KIT_ELECTRONIC, ProductIds.productId("kit_electronic"))
+    @Test fun noKey_aThemeLoanStillWorks() = runTest(UnconfinedTestDispatcher()) {
+        // The loan comes from our own server, not from RevenueCat.
+        val store = StoreManager(backend = null, scope = backgroundScope, debug = null, elapsedRealtimeMs = { testScheduler.currentTime })
+        store.setStreakThemeLoan(StreakThemeLoan("neon", expiresAtElapsedMs = 5_000))
+        assertTrue(store.isThemeUnlocked("neon", isPremium = true, packId = "theme_pack"))
+        assertFalse(store.isUnlocked("theme_pack"))
+        store.setStreakThemeLoan(null)
+        assertLocked(store)
     }
 
     @Test fun debugGrant_unlocksWithoutKey() = runTest(UnconfinedTestDispatcher()) {
@@ -85,9 +96,15 @@ class UnconfiguredStoreTest {
         debug.grantedEntitlements.value = setOf(Entitlements.PRO)
         assertTrue(store.hasProAccess)
         assertTrue(store.isUnlocked("pro"))
+        assertTrue(store.isUnlocked("scale_pack"))
+        assertTrue(store.isUnlocked("kit_808"))
         assertFalse(store.isUnlocked("filter_pack"))
         assertEquals(setOf(Entitlements.PRO), store.state.value.activeEntitlements)
         assertTrue(ProductIds.PRO in store.state.value.purchasedIds)
+        // Pro access, but the product was not bought until the override says so.
+        assertFalse(store.ownsPro)
+        debug.grantedPurchases.value = setOf(ProductIds.PRO)
+        assertTrue(store.ownsPro)
         // Still no way to buy.
         assertFalse(store.isConfigured)
 
@@ -96,10 +113,21 @@ class UnconfiguredStoreTest {
         assertTrue(store.hasPlusFeatures)
         assertTrue(store.hasSubscription)
         assertTrue(store.isUnlocked("theme_pack"))
+        assertEquals(setOf(ProductIds.PLUS_MONTHLY), store.state.value.activeSubscriptions)
 
         debug.reset()
         assertLocked(store)
         assertTrue(store.state.value.activeEntitlements.isEmpty())
+    }
+
+    @Test fun debugSubscriptionAlone_isAMember() = runTest(UnconfinedTestDispatcher()) {
+        val debug = StoreDebugOverrides()
+        val store = StoreManager(backend = null, scope = backgroundScope, debug = debug)
+        debug.grantedSubscriptions.value = setOf(ProductIds.PLUS_YEARLY)
+        assertTrue(store.hasSubscription)
+        assertTrue(store.hasPlusFeatures)
+        assertTrue(store.hasProAccess)
+        assertFalse(store.ownsPro)
     }
 
     @Test fun debugForceLocked_overridesRealEntitlements() = runTest(UnconfinedTestDispatcher()) {
@@ -107,9 +135,11 @@ class UnconfiguredStoreTest {
         val backend = FakePurchasesBackend(FakePurchasesBackend.customer(ProductIds.PRO, listOf(Entitlements.PRO)))
         val store = StoreManager(backend, scope = backgroundScope, debug = debug)
         assertTrue(store.hasProAccess)
+        assertTrue(store.ownsPro)
 
         debug.forceLocked.value = true
         assertFalse(store.hasProAccess)
+        assertFalse(store.ownsPro)
         assertFalse(store.isUnlocked("pro"))
         assertTrue(store.isUnlocked(null))
 
