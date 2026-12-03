@@ -85,6 +85,8 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
     val userId by controller.auth.userId.collectAsState()
     val drafts by controller.drafts.drafts.collectAsState()
     val submission = userId?.let { id -> drafts.firstOrNull { it.id == draft.id }?.postSubmission(id) }
+    // 1.0.2 (#104, iOS `noteTrack`): the notes as they line up with the clip being posted, read from the stored draft.
+    val noteTrack = drafts.firstOrNull { it.id == draft.id }?.postedNoteTrack
     var caption by remember { mutableStateOf("") }
     var sharing by remember { mutableStateOf(PostSharingOptions()) }
     var commentsEnabled by remember { mutableStateOf(true) }
@@ -180,7 +182,7 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                         SwitchRow("Share playable preset", sharing.sharePlayablePreset, !locked, "post-share-preset") {
                             sharing = sharing.copy(sharePlayablePreset = it)
                         }
-                        Text(if (sharing.sharePlayablePreset) sound.presetDetails else "Your instrument settings won't be shared.",
+                        Text(sharing.presetCaption(sound, noteTrack),
                             fontSize = 12.sp, color = secondary)
                     }
                 }
@@ -215,6 +217,7 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                             commentsEnabled = commentsEnabled,
                             backingEnabled = sharing.sharesBacking(hasAudio == true, credit),
                             replyTo = draft.replyTo.takeIf { postAsReply },
+                            noteTrack = sharing.sharedNotes(noteTrack, draft.soundSetup),
                             onLeave = onDismiss,
                         )
                     },
