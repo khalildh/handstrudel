@@ -3,6 +3,7 @@ package com.handstrudel.social
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import com.handstrudel.push.Push
 import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.data.PostgrestException
 import com.handstrudel.social.data.ProfileImageStore
@@ -169,6 +170,7 @@ class AuthManager(
             _userId.value = null; _email.value = null; _profile.value = null
             _isLoadingProfile.value = false
             accountPortfolio.selectAccount(null)
+            Push.registrar.accountChanged(null) // 1.0.2 seam S6 (platform)
             return
         }
         val changed = _userId.value != id
@@ -180,6 +182,7 @@ class AuthManager(
         }
         _userId.value = id
         _email.value = user.email
+        Push.registrar.accountChanged(id) // 1.0.2 seam S6 (platform)
         if (changed) scope.launch { refreshProfile() }
     }
 
@@ -302,6 +305,8 @@ class AuthManager(
 
     /** iOS `signOut()`: supabase-swift revokes every session (`.global`); supabase-kt defaults to LOCAL. */
     suspend fun signOut() {
+        // 1.0.2 seam S6 (platform): remove this device's push token while the session is still valid.
+        runCatching { Push.registrar.signingOut() }
         runCatching { auth.signOut(SignOutScope.GLOBAL) }
         if (auth.currentSessionOrNull() != null) runCatching { auth.clearSession() }
     }

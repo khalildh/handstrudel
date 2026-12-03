@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
@@ -47,7 +48,9 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- handstrudel://watch|comments|sound|play/<uuid> -->
+            <!-- handstrudel://watch|comments|sound|play|reply/<uuid> and handstrudel://invite/<CODE>
+                 (1.0.2: reply = "Challenge a friend", invite = invite codes; parsed by
+                 PerformanceLink and LinkHooks.inviteCapture) -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -57,9 +60,12 @@
                 <data android:host="comments" />
                 <data android:host="sound" />
                 <data android:host="play" />
+                <data android:host="reply" />
+                <data android:host="invite" />
             </intent-filter>
 
-            <!-- https://handstrudel.com/watch?v=<uuid> (App Link; needs assetlinks.json, Risk R6) -->
+            <!-- https://handstrudel.com/watch?v=<uuid>[&reply=1][&invite=<CODE>] and
+                 https://handstrudel.com/invite?c=<CODE> (App Links; need assetlinks.json, Risk R6) -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -68,6 +74,8 @@
                 <data android:host="handstrudel.com" />
                 <data android:path="/watch" />
                 <data android:path="/watch/" />
+                <data android:path="/invite" />
+                <data android:path="/invite/" />
             </intent-filter>
         </activity>
 
@@ -85,5 +93,26 @@
             android:name=".capture.CaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- platform (push) -->
+        <!-- Owner: platform (docs/android-1.0.2-parity.md 2.5, 3.4). FCM without the
+             google-services plugin: Firebase is only initialised in code, when all four
+             FIREBASE_* BuildConfig values are set, so the automatic init provider is removed
+             and token auto-init is off. -->
+        <service
+            android:name=".push.HandStrudelMessagingService"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
+        <meta-data
+            android:name="firebase_messaging_auto_init_enabled"
+            android:value="false" />
+        <provider
+            android:name="com.google.firebase.provider.FirebaseInitProvider"
+            android:authorities="${applicationId}.firebaseinitprovider"
+            tools:node="remove" />
+        <!-- end platform -->
     </application>
 </manifest>

@@ -54,6 +54,20 @@ android {
         buildConfigField("String", "GOOGLE_WEB_CLIENT_ID",
             buildConfigString(configValue("handstrudel.googleWebClientId", "")))
 
+        // --- platform (firebase config) ---
+        // Push (docs/android-1.0.2-parity.md 2.5, 3.4). No google-services plugin and no
+        // google-services.json: the four values come from Gradle properties or the environment
+        // and default to empty. With any of them empty the app never initialises Firebase.
+        buildConfigField("String", "FIREBASE_PROJECT_ID",
+            buildConfigString(configValue("handstrudel.firebaseProjectId", "", env = "FIREBASE_ANDROID_PROJECT_ID")))
+        buildConfigField("String", "FIREBASE_APP_ID",
+            buildConfigString(configValue("handstrudel.firebaseAppId", "", env = "FIREBASE_ANDROID_APP_ID")))
+        buildConfigField("String", "FIREBASE_API_KEY",
+            buildConfigString(configValue("handstrudel.firebaseApiKey", "", env = "FIREBASE_ANDROID_API_KEY")))
+        buildConfigField("String", "FIREBASE_SENDER_ID",
+            buildConfigString(configValue("handstrudel.firebaseSenderId", "", env = "FIREBASE_ANDROID_SENDER_ID")))
+        // --- end platform (firebase config) ---
+
         // Build the TinySoundFont JNI wrapper (`libhandstrudel_tsf.so`) for
         // every ABI we ship. The .cpp lives in src/main/cpp and shares the
         // abiFilters declared in the `ndk { ... }` block above with the Rust
@@ -126,6 +140,11 @@ android {
 // ---------------------------------------------------------------------------
 // Workstream-owned Gradle tasks go in their own marked blocks.
 // ---------------------------------------------------------------------------
+
+// --- store (release config) ---
+// Owner: store (docs/android-1.0.2-parity.md 2.1). The release guard goes here: release
+// tasks fail, naming what is missing, unless -Phandstrudel.allowIncompleteRelease=true.
+// --- end store (release config) ---
 
 // --- engine (assets) ---
 // The Strudel engine (HTML, bundle, sampled instruments) is the iOS one, copied
@@ -251,4 +270,14 @@ dependencies {
     implementation("com.revenuecat.purchases:purchases:8.10.8")
     implementation("com.revenuecat.purchases:purchases-ui:8.10.8")
     // --- end store ---
+
+    // 1.0.2 workstreams (docs/android-1.0.2-parity.md 3.4). stage, discovery and growth need
+    // no new library: Media3, Coil, OkHttp and kotlinx-serialization are declared above.
+
+    // --- platform ---
+    // FCM push (#111). Declared without the google-services plugin: FirebaseBootstrap
+    // builds FirebaseOptions from the BuildConfig fields above, and the manifest removes
+    // FirebaseInitProvider, so nothing initialises unless all four values are set.
+    implementation("com.google.firebase:firebase-messaging:24.1.0")
+    // --- end platform ---
 }

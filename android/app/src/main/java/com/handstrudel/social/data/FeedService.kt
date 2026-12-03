@@ -381,8 +381,13 @@ class FeedService(private val rest: SupabaseRest) {
     }
 
     suspend fun setFollowing(follow: Boolean, target: UUID, user: UUID) {
-        if (follow) rest.from("follows").insert(buildJsonObject { put("follower_id", id(user)); put("followee_id", id(target)) }).execute()
-        else rest.from("follows").delete().eq("follower_id", user).eq("followee_id", target).execute()
+        if (follow) {
+            rest.from("follows").insert(buildJsonObject { put("follower_id", id(user)); put("followee_id", id(target)) }).execute()
+            // 1.0.2 seam S6 (platform): a follow is a moment worth asking for notifications.
+            com.handstrudel.push.Push.registrar.askAfterMilestone()
+        } else {
+            rest.from("follows").delete().eq("follower_id", user).eq("followee_id", target).execute()
+        }
     }
 
     // ---- Moderation --------------------------------------------------------------
