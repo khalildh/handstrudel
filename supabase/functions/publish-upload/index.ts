@@ -5,6 +5,7 @@ import { videoUploadsEnabledFor } from "../_shared/video-rollout.ts";
 import { noteTrack } from "../_shared/note-track.ts";
 import { grantInviteRewardsFor } from "../_shared/invite-grant-store.ts";
 import { bannedMessage, isAccountBanned } from "../_shared/moderation.ts";
+import { postedInstrument } from "../_shared/instrument-spec.ts";
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
@@ -37,6 +38,7 @@ function postFields(input: unknown) {
     backing_enabled: p.backing_enabled === true, source_video_id: p.source_video_id ?? null,
     // The database drops the link if the target is gone or blocked by the time the take is published.
     reply_to_id: p.reply_to_id ?? null,
+    ...postedInstrument(p),
   };
 }
 

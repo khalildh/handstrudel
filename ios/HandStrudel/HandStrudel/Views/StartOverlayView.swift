@@ -55,6 +55,7 @@ struct StartOverlayView: View {
     let onSetups: () -> Void
     /// "Today's sound", shown under the title when social features are available.
     var dailyCard: AnyView? = nil
+    var onInstruments: (() -> Void)? = nil
 
     @State private var showSounds = false
     @State private var showAppearance = false
@@ -128,6 +129,10 @@ struct StartOverlayView: View {
                 .accessibilityIdentifier("music-presets-button")
             libraryShortcut("Loops", icon: "repeat", action: onLoops)
                 .accessibilityIdentifier("music-loop-shelf")
+            if let onInstruments {
+                libraryShortcut("Instruments", icon: "circle.circle", action: onInstruments)
+                    .accessibilityIdentifier("my-instruments-button")
+            }
         }
         .font(.subheadline.weight(.semibold))
         .buttonStyle(.plain)

@@ -63,6 +63,9 @@
 		9428BDE6E6BECDC9EAA5FC3B /* VideoUploader.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0F27BAFEE657ED1D0F721C12 /* VideoUploader.swift */; };
 		9B6081609E3BF5FDD39821DA /* SocialModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60394D480F9BC9261829DBBB /* SocialModels.swift */; };
 		C5C1AE9D93EE68CCEB0D2D44 /* InviteRewards.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44999FA614FA1E7A78DF79F0 /* InviteRewards.swift */; };
+		5A1D0C0E0F1A2B3C4D5E6017 /* InstrumentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E6016 /* InstrumentViews.swift */; };
+		5A1D0C0E0F1A2B3C4D5E6015 /* MyInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E6014 /* MyInstruments.swift */; };
+		5A1D0C0E0F1A2B3C4D5E6013 /* PostInstruments.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E6012 /* PostInstruments.swift */; };
 		9B766C4CA61883B90F7A937E /* ParamDefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10F66A4286F922F3805EADFE /* ParamDefs.swift */; };
 		A1B2C3D4E5F600000000FF02 /* PinchDetector.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F600000000FF01 /* PinchDetector.swift */; };
 		A1B2C3D4E5F600000000FF11 /* MusicConfig.generated.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1B2C3D4E5F600000000FF10 /* MusicConfig.generated.swift */; };
@@ -133,15 +136,18 @@
 		WEAVEVIEW0000000000001 /* WeaveView.swift in Sources */ = {isa = PBXBuildFile; fileRef = WEAVEVIEW0000000000002 /* WeaveView.swift */; };
 		7E3C0F1A2B4D4E5F8A9B0001 /* RemoteConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B0002 /* RemoteConfig.swift */; };
 		7E3C0F1A2B4D4E5F8A9B0003 /* InstrumentCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B0004 /* InstrumentCatalog.swift */; };
+		5A1D0C0E0F1A2B3C4D5E6011 /* InstrumentDocument.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E6010 /* InstrumentDocument.swift */; };
 		7E3C0F1A2B4D4E5F8A9B0005 /* RemoteUpdateGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B0006 /* RemoteUpdateGate.swift */; };
 		7E3C0F1A2B4D4E5F8A9B0007 /* RemoteConfigTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B0008 /* RemoteConfigTests.swift */; };
 		7E3C0F1A2B4D4E5F8A9B0009 /* InstrumentCatalogTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B000A /* InstrumentCatalogTests.swift */; };
+		5A1D0C0E0F1A2B3C4D5E6019 /* PostInstrumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E6018 /* PostInstrumentTests.swift */; };
 		7E3C0F1A2B4D4E5F8A9B000B /* RemoteConfigUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9B000C /* RemoteConfigUITests.swift */; };
 		9C5A2E7B1D3F4A6B8C0E0021 /* InstrumentLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5A2E7B1D3F4A6B8C0E0020 /* InstrumentLayout.swift */; };
 		9C5A2E7B1D3F4A6B8C0E0023 /* InstrumentSurfaceGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5A2E7B1D3F4A6B8C0E0022 /* InstrumentSurfaceGeometry.swift */; };
 		9C5A2E7B1D3F4A6B8C0E0025 /* InstrumentSurfacePlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5A2E7B1D3F4A6B8C0E0024 /* InstrumentSurfacePlayer.swift */; };
 		9C5A2E7B1D3F4A6B8C0E0027 /* InstrumentSurfaceView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5A2E7B1D3F4A6B8C0E0026 /* InstrumentSurfaceView.swift */; };
 		9C5A2E7B1D3F4A6B8C0E0029 /* InstrumentLayoutTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9C5A2E7B1D3F4A6B8C0E0028 /* InstrumentLayoutTests.swift */; };
+		5A1D0C0E0F1A2B3C4D5E601B /* PostInstrumentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -207,6 +213,9 @@
 		5F0E9E5A8B7C40119EE3B008 /* SoundFontInstrumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SoundFontInstrumentTests.swift; sourceTree = "<group>"; };
 		60394D480F9BC9261829DBBB /* SocialModels.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SocialModels.swift; sourceTree = "<group>"; };
 		44999FA614FA1E7A78DF79F0 /* InviteRewards.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InviteRewards.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E6016 /* InstrumentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentViews.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E6014 /* MyInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MyInstruments.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E6012 /* PostInstruments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostInstruments.swift; sourceTree = "<group>"; };
 		6B7D7F4F5C7AF55B5D8BD8F6 /* LoopSharingManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoopSharingManager.swift; sourceTree = "<group>"; };
 		6C89256347633541234267B8 /* SaveGestureDetector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SaveGestureDetector.swift; sourceTree = "<group>"; };
 		6D0FA8069A98FCB16C44FB29 /* HandOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HandOverlayView.swift; sourceTree = "<group>"; };
@@ -290,15 +299,18 @@
 		WEAVEVIEW0000000000002 /* WeaveView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeaveView.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B0002 /* RemoteConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConfig.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B0004 /* InstrumentCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentCatalog.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E6010 /* InstrumentDocument.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentDocument.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B0006 /* RemoteUpdateGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteUpdateGate.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B0008 /* RemoteConfigTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = RemoteConfigTests.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B000A /* InstrumentCatalogTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InstrumentCatalogTests.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E6018 /* PostInstrumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostInstrumentTests.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9B000C /* RemoteConfigUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteConfigUITests.swift; sourceTree = "<group>"; };
 		9C5A2E7B1D3F4A6B8C0E0020 /* InstrumentLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentLayout.swift; sourceTree = "<group>"; };
 		9C5A2E7B1D3F4A6B8C0E0022 /* InstrumentSurfaceGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentSurfaceGeometry.swift; sourceTree = "<group>"; };
 		9C5A2E7B1D3F4A6B8C0E0024 /* InstrumentSurfacePlayer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentSurfacePlayer.swift; sourceTree = "<group>"; };
 		9C5A2E7B1D3F4A6B8C0E0026 /* InstrumentSurfaceView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InstrumentSurfaceView.swift; sourceTree = "<group>"; };
 		9C5A2E7B1D3F4A6B8C0E0028 /* InstrumentLayoutTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InstrumentLayoutTests.swift; sourceTree = "<group>"; };
+		5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostInstrumentUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -444,6 +456,7 @@
 				7E3C0F1A2B4D4E5F8A9B0004 /* InstrumentCatalog.swift */,
 				9C5A2E7B1D3F4A6B8C0E0022 /* InstrumentSurfaceGeometry.swift */,
 				9C5A2E7B1D3F4A6B8C0E0020 /* InstrumentLayout.swift */,
+				5A1D0C0E0F1A2B3C4D5E6010 /* InstrumentDocument.swift */,
 				7E3C0F1A2B4D4E5F8A9B0002 /* RemoteConfig.swift */,
 				CM4D9E5A8B7C40119EE3A006 /* ChordProgression.swift */,
 				5F0E9E5A8B7C40119EE3B004 /* SoundFontInstrument.swift */,
@@ -485,6 +498,7 @@
 				A7F100000000000000000006 /* PushNotificationUITests.swift */,
 				4D0DE7A10C5A11F100A1B006 /* ModerationUITests.swift */,
 				7E3C0F1A2B4D4E5F8A9B000C /* RemoteConfigUITests.swift */,
+				5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */,
 			);
 			path = HandStrudelUITests;
 			sourceTree = "<group>";
@@ -515,6 +529,7 @@
 				1A5B0C0D0E0F4A1B8C2D3E04 /* InstrumentSpecTests.swift */,
 				7E3C0F1A2B4D4E5F8A9B000A /* InstrumentCatalogTests.swift */,
 				9C5A2E7B1D3F4A6B8C0E0028 /* InstrumentLayoutTests.swift */,
+				5A1D0C0E0F1A2B3C4D5E6018 /* PostInstrumentTests.swift */,
 				7E3C0F1A2B4D4E5F8A9B0008 /* RemoteConfigTests.swift */,
 			);
 			path = HandStrudelTests;
@@ -533,6 +548,9 @@
 				A7F100000000000000000002 /* PushNotifications.swift */,
 				44999FA614FA1E7A78DF79F0 /* InviteRewards.swift */,
 				60394D480F9BC9261829DBBB /* SocialModels.swift */,
+				5A1D0C0E0F1A2B3C4D5E6016 /* InstrumentViews.swift */,
+				5A1D0C0E0F1A2B3C4D5E6014 /* MyInstruments.swift */,
+				5A1D0C0E0F1A2B3C4D5E6012 /* PostInstruments.swift */,
 				0F27BAFEE657ED1D0F721C12 /* VideoUploader.swift */,
 				2E5A25B5F3A32C16D8AA1825 /* FeedService.swift */,
 				5D0A11C0A1B2C3D4E5F60702 /* SoundPageView.swift */,
@@ -717,6 +735,7 @@
 				7E3C0F1A2B4D4E5F8A9B0003 /* InstrumentCatalog.swift in Sources */,
 				9C5A2E7B1D3F4A6B8C0E0023 /* InstrumentSurfaceGeometry.swift in Sources */,
 				9C5A2E7B1D3F4A6B8C0E0021 /* InstrumentLayout.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E6011 /* InstrumentDocument.swift in Sources */,
 				7E3C0F1A2B4D4E5F8A9B0001 /* RemoteConfig.swift in Sources */,
 				73E81C762C77D3DB08064674 /* LearnSongPicker.swift in Sources */,
 				31732217DB10380B3787DE51 /* LiveActivityManager.swift in Sources */,
@@ -756,6 +775,9 @@
 				A7F100000000000000000001 /* PushNotifications.swift in Sources */,
 				9B6081609E3BF5FDD39821DA /* SocialModels.swift in Sources */,
 				C5C1AE9D93EE68CCEB0D2D44 /* InviteRewards.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E6017 /* InstrumentViews.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E6015 /* MyInstruments.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E6013 /* PostInstruments.swift in Sources */,
 				9428BDE6E6BECDC9EAA5FC3B /* VideoUploader.swift in Sources */,
 				E1591791628BC7B6856F32FF /* FeedService.swift in Sources */,
 				5D0A11C0A1B2C3D4E5F60701 /* SoundPageView.swift in Sources */,
@@ -795,6 +817,7 @@
 				1A5B0C0D0E0F4A1B8C2D3E03 /* InstrumentSpecTests.swift in Sources */,
 				7E3C0F1A2B4D4E5F8A9B0009 /* InstrumentCatalogTests.swift in Sources */,
 				9C5A2E7B1D3F4A6B8C0E0029 /* InstrumentLayoutTests.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E6019 /* PostInstrumentTests.swift in Sources */,
 				7E3C0F1A2B4D4E5F8A9B0007 /* RemoteConfigTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -807,6 +830,7 @@
 				A7F100000000000000000005 /* PushNotificationUITests.swift in Sources */,
 				4D0DE7A10C5A11F100A1B005 /* ModerationUITests.swift in Sources */,
 				7E3C0F1A2B4D4E5F8A9B000B /* RemoteConfigUITests.swift in Sources */,
+				5A1D0C0E0F1A2B3C4D5E601B /* PostInstrumentUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
