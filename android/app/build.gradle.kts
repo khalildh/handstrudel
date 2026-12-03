@@ -27,6 +27,22 @@ fun configValue(property: String, fallback: String, env: String? = null): String
 fun buildConfigString(value: String): String =
     "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
+/** The Play upload key as configured (store: signing config and release guard). Never printed. */
+class UploadKey(val storeFile: String, val storePassword: String, val keyPassword: String) {
+    val hasStoreFile: Boolean get() = storeFile.isNotEmpty() && File(storeFile).isFile
+    val hasPasswords: Boolean get() = storePassword.isNotEmpty() && keyPassword.isNotEmpty()
+    /** Signing is only set up with the whole key; half of one would fail at the end of the build. */
+    val isComplete: Boolean get() = hasStoreFile && hasPasswords
+}
+
+val uploadKey = UploadKey(
+    // Resolved against the app module, like `file(...)`.
+    storeFile = configValue("handstrudel.uploadStoreFile", "", env = "HANDSTRUDEL_UPLOAD_STORE_FILE")
+        .let { if (it.isEmpty()) it else file(it).path },
+    storePassword = configValue("handstrudel.uploadStorePassword", "", env = "HANDSTRUDEL_UPLOAD_STORE_PASSWORD"),
+    keyPassword = configValue("handstrudel.uploadKeyPassword", "", env = "HANDSTRUDEL_UPLOAD_KEY_PASSWORD"),
+)
+
 android {
     namespace = "com.handstrudel"
     compileSdk = 36
@@ -37,8 +53,8 @@ android {
         // scoped MediaStore writes without storage permission.
         minSdk = 29
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "SUPABASE_URL",
@@ -88,17 +104,17 @@ android {
     }
 
     // Play upload key (docs/android-play-release.md). Nothing is committed: the owner sets
-    // these in ~/.gradle/gradle.properties or the environment. Without them the release
-    // APK/AAB is built unsigned, to be signed with apksigner/jarsigner.
-    val uploadStoreFile = configValue("handstrudel.uploadStoreFile", "", env = "HANDSTRUDEL_UPLOAD_STORE_FILE")
-    val uploadSigning = uploadStoreFile.isNotEmpty() && file(uploadStoreFile).isFile
+    // these in ~/.gradle/gradle.properties or the environment. A release task fails without
+    // them (the store's release guard, below); with -Phandstrudel.allowIncompleteRelease=true
+    // the release APK/AAB is built unsigned, to be signed with apksigner/jarsigner.
+    val uploadSigning = uploadKey.isComplete
     if (uploadSigning) {
         signingConfigs {
             create("upload") {
-                storeFile = file(uploadStoreFile)
-                storePassword = configValue("handstrudel.uploadStorePassword", "", env = "HANDSTRUDEL_UPLOAD_STORE_PASSWORD")
+                storeFile = file(uploadKey.storeFile)
+                storePassword = uploadKey.storePassword
                 keyAlias = configValue("handstrudel.uploadKeyAlias", "upload", env = "HANDSTRUDEL_UPLOAD_KEY_ALIAS")
-                keyPassword = configValue("handstrudel.uploadKeyPassword", "", env = "HANDSTRUDEL_UPLOAD_KEY_PASSWORD")
+                keyPassword = uploadKey.keyPassword
             }
         }
     }
@@ -142,8 +158,71 @@ android {
 // ---------------------------------------------------------------------------
 
 // --- store (release config) ---
-// Owner: store (docs/android-1.0.2-parity.md 2.1). The release guard goes here: release
-// tasks fail, naming what is missing, unless -Phandstrudel.allowIncompleteRelease=true.
+// Owner: store (docs/android-1.0.2-parity.md 2.1, docs/android-play-release.md 1).
+//
+// The release guard. A release built without its upload key, its RevenueCat key or its Google
+// client id looks like any other build and cannot be shipped: it is unsigned, its store sells
+// nothing, or it has no Google sign-in. So a task that produces a release APK or AAB fails
+// before anything is built and names what is missing and the property that supplies it.
+// `-Phandstrudel.allowIncompleteRelease=true` builds anyway, with one warning per missing item.
+//
+// Debug builds, unit tests (testReleaseUnitTest too), lint and :core never trip it: only the
+// tasks named below do. Names are printed, values never.
+val allowIncompleteRelease: Boolean =
+    (findProperty("handstrudel.allowIncompleteRelease") as String?)?.trim().equals("true", ignoreCase = true)
+
+/**
+ * assembleRelease, bundleRelease, installRelease, packageRelease, packageReleaseBundle (and the
+ * same with a flavor in the name). Not assembleReleaseUnitTest, bundleReleaseClassesToCompileJar,
+ * packageReleaseResources and the like, which unit tests and lint of the release variant run.
+ */
+val releaseArtifactTask = Regex("""(assemble|bundle|install)\w*Release|package\w*Release(Bundle)?""")
+
+/** What a shippable release still lacks, each with how to supply it. */
+fun missingReleaseConfig(): List<String> = buildList {
+    when {
+        !uploadKey.hasStoreFile -> add(
+            "the upload keystore: set handstrudel.uploadStoreFile (or env HANDSTRUDEL_UPLOAD_STORE_FILE) " +
+                "to the keystore file. Without it the release is unsigned.",
+        )
+        !uploadKey.hasPasswords -> add(
+            "the upload keystore's passwords: set handstrudel.uploadStorePassword and handstrudel.uploadKeyPassword " +
+                "(or env HANDSTRUDEL_UPLOAD_STORE_PASSWORD, HANDSTRUDEL_UPLOAD_KEY_PASSWORD). Without them the release is unsigned.",
+        )
+    }
+    if (configValue("handstrudel.revenuecatApiKey", "", env = "REVENUECAT_ANDROID_API_KEY").isEmpty()) {
+        add(
+            "the RevenueCat key: set handstrudel.revenuecatApiKey (or env REVENUECAT_ANDROID_API_KEY). " +
+                "Without it the store says \"Purchases unavailable\" and nothing can be bought.",
+        )
+    }
+    if (configValue("handstrudel.googleWebClientId", "").isEmpty()) {
+        add(
+            "the Google client id: set handstrudel.googleWebClientId. " +
+                "Without it the Google sign-in button is hidden.",
+        )
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val releaseTasks = allTasks.filter { it.project == project && releaseArtifactTask.matches(it.name) }
+    if (releaseTasks.isEmpty()) return@whenReady
+    val missing = missingReleaseConfig()
+    if (missing.isEmpty()) return@whenReady
+    if (allowIncompleteRelease) {
+        missing.forEach { logger.warn("WARNING: incomplete HandStrudel release, missing $it") }
+        return@whenReady
+    }
+    throw GradleException(
+        buildString {
+            // The task that was asked for comes after the packaging task it depends on.
+            appendLine("This HandStrudel release build (${releaseTasks.last().path}) is missing:")
+            missing.forEach { appendLine("  - $it") }
+            appendLine("Set them in ~/.gradle/gradle.properties, with -P, or in the environment (docs/android-play-release.md).")
+            append("To build an incomplete release anyway, add -Phandstrudel.allowIncompleteRelease=true")
+        },
+    )
+}
 // --- end store (release config) ---
 
 // --- engine (assets) ---

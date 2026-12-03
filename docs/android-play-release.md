@@ -1,7 +1,7 @@
 # Android: Google Play release checklist (owner)
 
 The code side of Play's technical requirements is done (target API 36, 16 KB pages,
-`versionName` 1.0.1 / `versionCode` 2, `:app:bundleRelease` builds an `.aab`). Everything
+`versionName` 1.0.2 / `versionCode` 3, `:app:bundleRelease` builds an `.aab`). Everything
 below needs the owner's accounts and keys, so no agent does it. Never commit a keystore,
 password or service-account JSON (`*.jks` and `*.keystore` are gitignored).
 
@@ -20,15 +20,41 @@ password or service-account JSON (`*.jks` and `*.keystore` are gitignored).
    handstrudel.uploadKeyAlias=upload
    handstrudel.uploadKeyPassword=...
    ```
-   Without these the release APK/AAB is built unsigned (`android/app/build.gradle.kts`).
+   The alias defaults to `upload`. The file and both passwords are needed: with any of them
+   missing no signing is set up.
 3. Build: `cd android && ./gradlew --no-daemon :app:bundleRelease` →
-   `android/app/build/outputs/bundle/release/app-release.aab`. Pass the RevenueCat key and
-   Google client id (sections 4 and 5) as properties for the real release build.
+   `android/app/build/outputs/bundle/release/app-release.aab`. The RevenueCat key and the
+   Google client id (sections 4 and 5) must be set as well, or the build stops (next part).
 4. Play Console → create the app `com.handstrudel.app` → upload the first `.aab`. Accept
    **Play App Signing** (Google holds the app-signing key; yours is only the upload key).
 5. Note both certificates' fingerprints (Play Console → Test and release → App integrity →
    App signing): the **app signing key** SHA-1/SHA-256 and the **upload key** SHA-1/SHA-256.
    The debug key's are `keytool -list -v -keystore ~/.android/debug.keystore -storepass android`.
+
+### The release guard
+
+A release built without its keys looks like any other build but cannot be shipped: it is
+unsigned, its store sells nothing, or it has no Google sign-in. So every task that produces a
+release APK or AAB (`:app:assembleRelease`, `:app:bundleRelease`, `:app:packageRelease`,
+`:app:installRelease`, and `build`/`assemble`, which include them) checks three things before
+anything is built (`android/app/build.gradle.kts`, the block `store (release config)`):
+
+| Needed | Supplied by | Without it |
+| --- | --- | --- |
+| Upload keystore and its two passwords | `handstrudel.uploadStoreFile`, `handstrudel.uploadStorePassword`, `handstrudel.uploadKeyPassword` (env `HANDSTRUDEL_UPLOAD_STORE_FILE`, `HANDSTRUDEL_UPLOAD_STORE_PASSWORD`, `HANDSTRUDEL_UPLOAD_KEY_PASSWORD`) | the release is unsigned |
+| RevenueCat key | `handstrudel.revenuecatApiKey` (env `REVENUECAT_ANDROID_API_KEY`) | the store says "Purchases unavailable" |
+| Google client id | `handstrudel.googleWebClientId` | the Google sign-in button is hidden |
+
+If one is missing the build fails at once with `This HandStrudel release build
+(:app:bundleRelease) is missing:` followed by one line per missing item naming the property.
+Values are never printed.
+
+To build a release without them on purpose (to measure its size, to check R8, to sign it by
+hand with `apksigner`), add `-Phandstrudel.allowIncompleteRelease=true`: the build prints one
+`WARNING: incomplete HandStrudel release, missing …` line per item and continues.
+
+Debug builds (`:app:assembleDebug`), unit tests (`:app:testDebugUnitTest`,
+`:app:testReleaseUnitTest`), lint and CI are not affected and need no key.
 
 ## 2. Play Console forms (App content)
 
@@ -62,17 +88,44 @@ keep them opted in for the whole 14 days. (Organization accounts skip this.)
 
 ## 4. RevenueCat (Android)
 
-1. Play Console → Monetize: create `com.handstrudel.pro` (one-time product) and the
-   subscription `com.handstrudel.plus` with base plans `monthly` and `yearly`, prices
-   matching iOS. Optional: `com.handstrudel.kit.808`, `com.handstrudel.kit.electronic`.
+From 1.0.2 the store sells two things, like iOS: **Pro** (one-time, all the music) and
+**HandStrudel+** (monthly or yearly: everything in Pro plus camera filters and hand themes).
+The 808 and Electronic kits are no longer sold and the app never asks Play for them.
+
+1. Play Console → Monetize: create `com.handstrudel.pro` (one-time product, non-consumable)
+   and the subscription `com.handstrudel.plus` with the base plans `monthly` and `yearly`,
+   prices matching iOS. The app asks for exactly these ids; a plan with another id does not
+   show. Do not create `com.handstrudel.kit.808` or `com.handstrudel.kit.electronic`. If they
+   were created for 1.0.1, set them inactive: people who bought one keep it (step 2).
+   * Free trial: if iOS offers one, add an offer with a free phase to the base plan (new
+     customers). The Subscribe button then reads `Try 1 week free · <price>/yr`; without an
+     offer it reads `Subscribe · <price>/yr`.
 2. RevenueCat → the **same project as iOS** → add an Android app `com.handstrudel.app`,
-   upload a Play service-account JSON with financial access, import the products and attach
-   them to the entitlements `pro`, `plus_features`, `kit_808`, `kit_electronic`; add the
-   packages to the current offering.
+   upload a Play service-account JSON with financial access, import the three products
+   (`com.handstrudel.pro`, `com.handstrudel.plus:monthly`, `com.handstrudel.plus:yearly`) and
+   attach them to the same entitlements as on iOS: Pro → `pro`; both HandStrudel+ plans →
+   `plus_features` and `pro`. Leave the old entitlements (`kit_808`, `kit_electronic`,
+   `studio_pack`, `party_pack`) and their products in place: each still unlocks its own pack.
+   The app loads the products by id, so the offering does not matter to it.
+   * The app works out access the same way as iOS even if the mapping is incomplete: an
+     active HandStrudel+ subscription (bought on either store) gives everything, and
+     `plus_features` alone includes Pro.
+   * Invite rewards grant promotional `pro` and `plus_features` to the account's RevenueCat
+     id (the Supabase user id in capitals); nothing to set up here.
 3. Pass the public SDK key (`goog_…`) to the release build:
-   `-Phandstrudel.revenuecatApiKey=goog_…` or env `REVENUECAT_ANDROID_API_KEY`. Without it
-   the store shows iOS's "no products" state and nothing crashes.
+   `-Phandstrudel.revenuecatApiKey=goog_…` or env `REVENUECAT_ANDROID_API_KEY`. A release
+   task fails without it (section 1, the release guard). A build without it (debug, CI)
+   shows the store with "Purchases unavailable" and nothing crashes.
 4. Billing only works for builds installed from a Play track; add license testers.
+5. `Manage subscription` in the store opens
+   `https://play.google.com/store/account/subscriptions?sku=com.handstrudel.plus&package=com.handstrudel.app`.
+   Someone who subscribed on the App Store and signs in on Android is sent to the App Store's
+   subscriptions page instead (the link RevenueCat gives for their subscription).
+6. On a device with a licence tester, check: both cards load prices, `Unlock Pro` buys and
+   the Pro card turns to `You own Pro`; a Pro owner can still subscribe; monthly and yearly
+   buy and the card turns to `You're a member`; backing out of Google Play's sheet shows
+   nothing; `Restore Purchases` finds them after a reinstall; a locked sound in the feed
+   opens the store and starts playing once Pro is bought.
 
 ## 5. Google sign-in (OAuth client IDs)
 
@@ -82,7 +135,8 @@ keep them opted in for the whole 14 days. (Organization accounts skip this.)
    section 1: the Play **app signing** key (what users install), the **upload** key, and the
    debug key (for local builds).
 3. Build with `-Phandstrudel.googleWebClientId=<web client id>.apps.googleusercontent.com`.
-   Without it the Google button is hidden and email codes still work.
+   A release task fails without it (section 1, the release guard); in a build without it
+   (debug, CI) the Google button is hidden and email codes still work.
 
 ## 6. App Links (`assetlinks.json`)
 

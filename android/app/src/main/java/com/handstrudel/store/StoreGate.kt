@@ -37,7 +37,9 @@ interface StoreGate {
     suspend fun restore(packId: String? = null): RestoreOutcome?
 
     /**
-     * Reloads products, the current offering and customer info (iOS `loadProducts`).
+     * Reloads the products on sale and the customer info, the latter from RevenueCat's server and
+     * not its cache, so an entitlement granted a moment ago (an invite reward) is there on return
+     * (iOS `loadProducts`, and `InviteRewardStore.refreshRewards` for the cache).
      * The store screen calls it on appear. Default no-op so test fakes needn't implement it.
      */
     suspend fun refresh() {}
