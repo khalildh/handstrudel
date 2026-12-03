@@ -19,7 +19,7 @@ object ChallengeLink {
         return "I challenge you to answer this$sound with your own take on HandStrudel"
     }
 
-    /** The private-drafts button has no post at hand, so no sound name (iOS `DraftChallengeShareSheet`). */
+    /** The private-drafts button has no post at hand, so no sound name (iOS `RecordingDraftsView`). */
     const val DRAFT_MESSAGE = "I challenge you to answer this with your own take on HandStrudel"
 
     /**

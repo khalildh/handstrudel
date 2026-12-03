@@ -35,9 +35,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -186,13 +186,11 @@ private fun PersonRow(person: IntroPerson, onOpen: () -> Unit) {
     val p = LocalStudioPalette.current
     val canOpen = person.username != null
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 40.dp).clickable(enabled = canOpen, onClick = onOpen)
+        // The tag goes first: semantics set after `clearAndSetSemantics` on the same node are dropped.
+        Modifier.fillMaxWidth().heightIn(min = 40.dp).testTag("intro-person")
+            .then(if (canOpen) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)
             // One element, like iOS `.accessibilityElement(children: .combine)`.
-            .clearAndSetSemantics {
-                contentDescription = "${person.handle}, ${person.status}"
-                if (canOpen) onClick { onOpen(); true }
-            }
-            .testTag("intro-person"),
+            .clearAndSetSemantics { contentDescription = "${person.handle}, ${person.status}" },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
