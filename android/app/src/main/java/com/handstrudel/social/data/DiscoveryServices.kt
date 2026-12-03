@@ -33,8 +33,11 @@ class DiscoveryServices private constructor(private val social: SocialServices, 
         onStreakExtended = { Funnel.streakExtended() },
     )
 
-    /** Which hand theme the streak loan lends, remembered in discovery's own preferences file. */
-    val loanMemory = StreakThemeLoanMemory(SharedPrefsStore(context, "discovery"))
+    /**
+     * Which hand theme the streak loan lends and until when, under discovery's own keys
+     * (`dailyStreakLentTheme…`) in the app's preferences file.
+     */
+    val loanMemory = StreakThemeLoanMemory(SharedPrefsStore(context))
 
     /**
      * True once the saved session was restored (or found missing). Until then a null user id
