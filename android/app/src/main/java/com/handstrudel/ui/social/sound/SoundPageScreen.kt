@@ -59,6 +59,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -146,7 +147,8 @@ fun SoundPageScreen(
         trailing = {
             IconButton(
                 onClick = { shareSound(context, reference, title) },
-                modifier = Modifier.testTag("sound-page-share"),
+                // iOS `.accessibilityValue(watchURL)`: what the button shares.
+                modifier = Modifier.testTag("sound-page-share").semantics { stateDescription = reference.watchUrl },
             ) { Icon(StudioIcons.SquareAndArrowUp, "Share sound", tint = p.accent) }
         },
     ) {
