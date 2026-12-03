@@ -1,14 +1,19 @@
 package com.handstrudel.social.daily
 
 import com.handstrudel.app.PrefsStore
+import com.handstrudel.capture.PostEvents
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.data.RestJson
 import com.handstrudel.social.data.SupabaseRest
 import com.handstrudel.store.StreakThemeLoan
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -72,7 +77,11 @@ class DailySoundStore(
     private var serverNowAtFetch: Instant? = null
     private var loadingViewer: UUID? = null
 
-    /** A refresh for another account that arrived during a load; it runs when that load ends. */
+    /**
+     * A refresh that arrived during a load and runs when that load ends: one for another account,
+     * or one for the same account that a load already on its way cannot answer
+     * ([refreshAfterPost]).
+     */
     private var waiting: Waiting? = null
     private class Waiting(val viewer: UUID?)
 
@@ -99,12 +108,27 @@ class DailySoundStore(
      * refresh for a different [viewer] is not dropped but runs next, and the load it interrupts
      * is not shown (it was made for the wrong account).
      */
-    suspend fun refresh(viewer: UUID? = null, maxAgeSeconds: Double = 0.0) {
+    suspend fun refresh(viewer: UUID? = null, maxAgeSeconds: Double = 0.0) =
+        doRefresh(viewer, maxAgeSeconds, afterPost = false)
+
+    /**
+     * [viewer] just published a post, which may be today's take, so the server's answer changed
+     * a moment ago. Always reloads; and when a load is already on its way, loads once more after
+     * it, because that one may have been answered before the take was counted. (iOS has no such
+     * call: there the card reloads when the player comes back to it.)
+     */
+    suspend fun refreshAfterPost(viewer: UUID?) = doRefresh(viewer, maxAgeSeconds = 0.0, afterPost = true)
+
+    private suspend fun doRefresh(viewer: UUID?, maxAgeSeconds: Double, afterPost: Boolean) {
         if (maxAgeSeconds > 0 && _payload.value != null && !isStale && loadedViewer == viewer &&
             (elapsedMs() - fetchedAtElapsedMs) / 1000.0 < maxAgeSeconds
         ) return
         if (_isLoading.value) {
-            waiting = if (viewer != loadingViewer) Waiting(viewer) else null
+            waiting = when {
+                viewer != loadingViewer || afterPost -> Waiting(viewer)
+                // Back on the account the load is for: only its own follow-up stays queued.
+                else -> waiting?.takeIf { it.viewer == viewer }
+            }
             return
         }
         _isLoading.value = true
@@ -123,14 +147,17 @@ class DailySoundStore(
         }
     }
 
+    /** True when a refresh for another account is waiting: this load was made for the wrong one. */
+    private fun isSuperseded(viewer: UUID?): Boolean = waiting.let { it != null && it.viewer != viewer }
+
     private suspend fun loadOnce(viewer: UUID?) {
         val next = try {
             load()
         } catch (_: Exception) {
-            if (waiting == null) _loadFailed.value = true
+            if (!isSuperseded(viewer)) _loadFailed.value = true
             return
         }
-        if (waiting != null) return
+        if (isSuperseded(viewer)) return
         val previous = _payload.value?.streak?.takeIf { viewer != null && loadedViewer == viewer }
         serverNowAtFetch = next.serverNow
         fetchedAtElapsedMs = elapsedMs()
@@ -161,6 +188,17 @@ class DailySoundStore(
         return setup.isSameDailySound(today)
     }
 }
+
+/**
+ * Reads the streak again after each published post, on this scope: the post may be today's take,
+ * and the server has counted it by then. [viewer] is the signed-in account at that moment.
+ *
+ * Each post gets its own call, so one published while a load is on its way queues the follow-up
+ * load ([DailySoundStore.refreshAfterPost]) instead of waiting behind it. The comparison of the
+ * two loads is what reports `daily_take_posted` and `streak_extended`.
+ */
+fun CoroutineScope.refreshDailyAfterPosts(posts: Flow<PostEvents.Published>, daily: DailySoundStore, viewer: () -> UUID?): Job =
+    launch { posts.collect { launch { daily.refreshAfterPost(viewer()) } } }
 
 /**
  * Remembers, across launches, which hand theme the streak loan is lending, so the app notices

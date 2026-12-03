@@ -22,7 +22,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
-import com.handstrudel.capture.PostEvents
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.handTheme
 import com.handstrudel.social.daily.DailySoundText
@@ -60,9 +59,10 @@ fun DailyTakeHint(setup: SoundSetup?, sharesPreset: Boolean, modifier: Modifier 
 }
 
 /**
- * The daily sound's app-wide effects, composed at the root for the whole life of the UI
+ * The daily sound's effects that belong to the UI, composed at the root for its whole life
  * (iOS `ContentView`'s `.task(id: auth.userId)` and `.onReceive($themeLoan)`): the refresh on
- * account change and after a post, and the streak's hand theme loan.
+ * account change, and the streak's hand theme loan. The refresh after a published post does not
+ * need the UI; it runs for the life of the process (`DiscoveryServices.start`).
  */
 @Composable
 fun DailyRootEffects() {
@@ -77,11 +77,6 @@ fun DailyRootEffects() {
         if (!authReady) return@LaunchedEffect
         if (userId == null) daily.clear()
         daily.refresh(viewer = userId, maxAgeSeconds = 30.0)
-    }
-
-    // A published post may be today's take; the server counted it, so read the streak again.
-    LaunchedEffect(daily) {
-        PostEvents.published.collect { daily.refresh(viewer = services.auth.userId.value) }
     }
 
     LaunchedEffect(discovery, services) {
