@@ -40,3 +40,13 @@
 -dontwarn org.slf4j.**
 -dontwarn io.ktor.util.debug.**
 -dontwarn java.lang.management.**
+
+# ---- Crash diagnostics (1.0.2 #118) ---------------------------------------------------
+# Uncaught-exception rows carry the stack as class.method(File:line). Keep line numbers so a
+# release stack can be read back with that build's mapping.txt (docs/android-push-diagnostics.md),
+# and hide the real file names behind "SourceFile".
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
+# Class names are still shortened, but stay in their packages, so a report can tell app frames
+# (com.handstrudel.*) from library and framework frames without the mapping.
+-keeppackagenames com.handstrudel.**
