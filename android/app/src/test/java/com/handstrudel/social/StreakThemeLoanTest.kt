@@ -86,4 +86,45 @@ class StreakThemeLoanTest {
         assertEquals("A new grant lends another theme", "ocean", relaunched.update("matrix"))
         assertEquals("matrix", StreakThemeLoanMemory(prefs).lentThemeId)
     }
+
+    @Test fun theEndOfTheLoanIsRememberedWithItsTheme() {
+        val prefs = InMemoryPrefsStore()
+        val memory = StreakThemeLoanMemory(prefs)
+        assertNull(memory.lentUntilMs)
+        memory.update("fire_ice", untilMs = 1_000_000)
+        assertEquals(1_000_000L, StreakThemeLoanMemory(prefs).lentUntilMs)
+
+        // Every load works the end out again; a request's worth of difference is not saved.
+        assertNull(memory.update("fire_ice", untilMs = 1_000_000 + 59_999))
+        assertEquals(1_000_000L, memory.lentUntilMs)
+        memory.update("fire_ice", untilMs = 1_000_000 - 60_000)
+        assertEquals(1_000_000L, memory.lentUntilMs)
+        // A real change is: the server extended the loan, or the date and time were changed.
+        memory.update("fire_ice", untilMs = 1_000_000 + 60_001)
+        assertEquals(1_060_001L, memory.lentUntilMs)
+        memory.update("fire_ice")
+        assertEquals("An unknown end does not erase a known one", 1_060_001L, memory.lentUntilMs)
+
+        assertEquals("fire_ice", memory.update("ocean", untilMs = 5_000_000))
+        assertEquals("Another loan has its own end, however close", 5_000_000L, memory.lentUntilMs)
+        assertEquals("ocean", memory.update("matrix"))
+        assertNull("The end of the loan before is not this loan's", memory.lentUntilMs)
+
+        memory.update("matrix", untilMs = 7_000_000)
+        assertEquals(7_000_000L, memory.lentUntilMs)
+        assertEquals("matrix", memory.update(null, untilMs = 9_000_000))
+        assertNull(memory.lentThemeId)
+        assertNull("No loan, no end", memory.lentUntilMs)
+        assertNull(StreakThemeLoanMemory(prefs).lentUntilMs)
+    }
+
+    @Test fun theMemoryUsesItsOwnTwoKeysAndLeavesNothingBehind() {
+        // It shares the app's preferences file (docs/android-1.0.2-parity.md 3.1), so its keys
+        // must be its own and must go away with the loan.
+        val saved = mutableMapOf<String, String>()
+        StreakThemeLoanMemory(InMemoryPrefsStore(saved)).update("fire_ice", untilMs = 42)
+        assertEquals(mapOf("dailyStreakLentTheme" to "fire_ice", "dailyStreakLentThemeUntil" to "42"), saved)
+        StreakThemeLoanMemory(InMemoryPrefsStore(saved)).update(null)
+        assertTrue(saved.isEmpty())
+    }
 }

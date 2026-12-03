@@ -21,6 +21,7 @@ import kotlinx.serialization.json.put
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
+import kotlin.math.abs
 
 /** iOS `DailySoundService` (`Social/DailySound.swift`). Read only: the server counts takes itself. */
 class DailySoundService(private val rest: SupabaseRest) {
@@ -201,28 +202,49 @@ fun CoroutineScope.refreshDailyAfterPosts(posts: Flow<PostEvents.Published>, dai
     launch { posts.collect { launch { daily.refreshAfterPost(viewer()) } } }
 
 /**
- * Remembers, across launches, which hand theme the streak loan is lending, so the app notices
- * a loan that ended while it was closed. (iOS does not need this: it forgets the selected theme
- * whenever it is not unlocked. Android keeps the selection and learns what is owned after
+ * Remembers, across launches, which hand theme the streak loan is lending and until when, so
+ * the app notices a loan that ended while it was closed. (iOS does not need this: it starts
+ * every launch on the first theme. Android keeps the selection and learns what is owned after
  * launch, so it has to know that the theme was on loan.)
+ *
+ * Nothing is ever unlocked on this memory's word: the loan itself is the server's, timed on the
+ * uptime clock. The memory can only end a loan.
  */
 class StreakThemeLoanMemory(private val prefs: PrefsStore) {
     /** The theme of the last loan the server reported, or null. */
     val lentThemeId: String? get() = prefs.getString(KEY)
 
     /**
-     * The server's word on the loan: [loanThemeId] is the theme it lends now, or null for no
-     * loan. Returns the theme whose loan just ended (to check against the selection), or null
-     * when nothing ended.
+     * When that loan runs out on the device's own date and time (epoch milliseconds). Null when
+     * there is no loan, or when its end was not saved with it.
      */
-    fun update(loanThemeId: String?): String? {
+    val lentUntilMs: Long? get() = prefs.getString(UNTIL_KEY)?.toLongOrNull()
+
+    /**
+     * The server's word on the loan: [loanThemeId] is the theme it lends now, or null for no
+     * loan, and [untilMs] is when that loan runs out on the device's own date and time. Returns
+     * the theme whose loan just ended (to check against the selection), or null when nothing
+     * ended.
+     */
+    fun update(loanThemeId: String?, untilMs: Long? = null): String? {
         val previous = lentThemeId
-        if (previous == loanThemeId) return null
-        prefs.putString(KEY, loanThemeId)
-        return previous
+        if (previous != loanThemeId) {
+            prefs.putString(KEY, loanThemeId)
+            prefs.putString(UNTIL_KEY, untilMs?.takeIf { loanThemeId != null }?.toString())
+            return previous
+        }
+        // The same loan as before. Its end is worked out again at every load and moves by the
+        // length of a request, so it is only saved again when it really changed.
+        val saved = lentUntilMs
+        if (loanThemeId != null && untilMs != null && (saved == null || abs(untilMs - saved) > UNTIL_TOLERANCE_MS)) {
+            prefs.putString(UNTIL_KEY, untilMs.toString())
+        }
+        return null
     }
 
     private companion object {
         const val KEY = "dailyStreakLentTheme"
+        const val UNTIL_KEY = "dailyStreakLentThemeUntil"
+        const val UNTIL_TOLERANCE_MS = 60_000L
     }
 }

@@ -23,14 +23,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.models.SoundSetup
-import com.handstrudel.models.handTheme
 import com.handstrudel.social.daily.DailySoundText
-import com.handstrudel.social.daily.StreakThemeLoanRules
+import com.handstrudel.social.daily.StreakThemeLoanCoordinator
 import com.handstrudel.ui.social.sound.rememberDiscovery
 import com.handstrudel.ui.theme.LocalStudioPalette
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.combine
 
 /**
  * iOS `DailyTakeHint`: shown while posting when the take will count toward today's streak.
@@ -80,31 +76,14 @@ fun DailyRootEffects() {
     }
 
     LaunchedEffect(discovery, services) {
-        /** The loan on [endedThemeId] is over: leave that theme unless the player owns it. */
-        fun fallBack(endedThemeId: String?) {
-            // TODO(store): expose "the customer's entitlements were loaded at least once" on
-            // StoreGate/StoreState. When a loan ended while the app was closed, this check can run
-            // at launch before the store knows what is owned, and a player who owns the lent theme
-            // would be moved off it once.
-            val selected = handTheme(services.engine.selectedHandTheme.value)
-            StreakThemeLoanRules.fallback(selected, endedThemeId) { theme ->
-                services.store.isThemeUnlocked(theme.id, theme.isPremium, theme.packId)
-            }?.let(services.engine::setHandTheme)
-        }
-        combine(daily.themeLoan, daily.themeLoanResolved, ::Pair).collectLatest { (loan, resolved) ->
-            services.store.setStreakThemeLoan(loan)
-            // Before the first load a null loan only means nobody asked the server yet.
-            if (!resolved) return@collectLatest
-            fallBack(discovery.loanMemory.update(loan?.themeId))
-            if (loan != null) {
-                // The week runs out with the app open (the loan is timed on the uptime clock).
-                while (true) {
-                    val left = loan.expiresAtElapsedMs - SystemClock.elapsedRealtime()
-                    if (left <= 0) break
-                    delay(minOf(left, 60_000L))
-                }
-                fallBack(discovery.loanMemory.update(null))
-            }
-        }
+        StreakThemeLoanCoordinator(
+            daily = daily,
+            memory = discovery.loanMemory,
+            store = services.store,
+            selectedTheme = { services.engine.selectedHandTheme.value },
+            setTheme = services.engine::setHandTheme,
+            elapsedMs = SystemClock::elapsedRealtime,
+            wallClockMs = System::currentTimeMillis,
+        ).run()
     }
 }
