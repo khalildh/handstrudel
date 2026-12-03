@@ -35,10 +35,16 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.ui.theme.LocalStudioPalette
 
-/** iOS `UsageAnalyticsSettings` footer copy. */
+/**
+ * iOS `UsageAnalyticsSettings` footer copy (1.0.2), with "the app and Android version, the device
+ * model" where iOS says "the app and iOS version, the iPhone model".
+ */
 const val USAGE_ANALYTICS_FOOTER =
-    "Help improve HandStrudel by sharing counts of app use, first notes, and recordings. We don't send audio, " +
-        "camera or gesture data, custom scale names, or account or device IDs. You can turn this off at any time."
+    "Help improve HandStrudel by sharing counts of app use, first notes, recordings and posts, store visits and " +
+        "purchases, invites, replies, daily sounds and opened notifications, plus crash and hang reports. Crash " +
+        "reports include the app and Android version, the device model and where in the app the problem happened. " +
+        "We don't send audio, camera or gesture data, custom scale names, or account or device IDs. You can turn " +
+        "this off at any time."
 
 /**
  * Account settings → Usage Analytics (iOS `UsageAnalyticsSettings`). Owner: shell; social

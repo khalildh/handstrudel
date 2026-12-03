@@ -1,9 +1,9 @@
 package com.handstrudel.app
 
 /**
- * Where [Funnel] sends its events (1.0.2 seam S1). Owner: platform, which implements it on top
- * of `DefaultAppAnalytics` (detail values, once-per-install flags, device-only markers) and
- * installs it from `PlatformLaunch.start`. The default records nothing.
+ * Where [Funnel] sends its events (1.0.2 seam S1). Owner: platform. `DefaultAppAnalytics`
+ * implements it (detail values, once-per-install flags, device-only markers) and
+ * `PlatformLaunch.start` installs it. The default records nothing.
  */
 interface FunnelRecorder {
     /** One event, with an optional allow-listed [detail] (iOS `AppAnalytics.record(_:detail:)`). */
@@ -96,22 +96,12 @@ object Funnel {
      * iOS `AppAnalytics.PurchaseProduct`: the `p_detail` for a product id, or null for anything
      * else (then nothing is sent). Accepts the Play ids (`product:basePlan`) and the App Store ids.
      */
-    fun purchaseDetail(productId: String): String? = when (productId) {
-        "com.handstrudel.pro" -> "pro"
-        "com.handstrudel.plus:monthly", "com.handstrudel.plus.monthly" -> "plus_monthly"
-        "com.handstrudel.plus:yearly", "com.handstrudel.plus.yearly" -> "plus_yearly"
-        else -> null
-    }
+    fun purchaseDetail(productId: String): String? = AppAnalytics.PurchaseProduct.fromProductId(productId)?.raw
 
     /** iOS `AppAnalytics.NotificationKind`: the push type when it is on the allow-list, else `other`. */
-    fun notificationDetail(pushType: String?): String =
-        if (pushType != null && pushType in NOTIFICATION_KINDS) pushType else "other"
+    fun notificationDetail(pushType: String?): String = AppAnalytics.NotificationKind.fromPushType(pushType).raw
 
     private const val INVITED_MARKER = "invite_code_redeemed"
-
-    private val NOTIFICATION_KINDS = setOf(
-        "remix", "take_reply", "like", "comment", "following_post", "challenge", "daily_sound", "streak_at_risk",
-    )
 
     private fun purchase(event: AppAnalyticsEvent, productId: String) {
         val detail = purchaseDetail(productId) ?: return
