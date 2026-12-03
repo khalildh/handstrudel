@@ -1,8 +1,12 @@
 package com.handstrudel.ui.social.sound
 
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
@@ -90,22 +94,33 @@ fun FeedSoundRow(video: Video, modifier: Modifier = Modifier, onClick: () -> Uni
         takes = counts?.get(video.id),
     )
     val capsule = RoundedCornerShape(50)
-    // Same capsule as the 1.0.1 sound button (iOS kept its geometry too); only the text and the target changed.
-    Row(
-        modifier.heightIn(min = 34.dp).clip(capsule).background(Color.Black.copy(alpha = 0.66f))
-            .border(1.dp, Color.White.copy(alpha = 0.18f), capsule)
-            // iOS hint: "Opens the sound page".
-            .clickable(onClickLabel = "open the sound page", role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp)
+    val interaction = remember { MutableInteractionSource() }
+    // iOS `.frame(minHeight: 44).contentShape(Rectangle())`: the row is 44 high and all of it
+    // opens the sound page; the capsule inside keeps the geometry of the 1.0.1 sound button.
+    Box(
+        modifier.heightIn(min = 44.dp)
+            // iOS hint: "Opens the sound page". The press shows on the capsule, not on the frame.
+            .clickable(
+                interactionSource = interaction, indication = null,
+                onClickLabel = "open the sound page", role = Role.Button, onClick = onClick,
+            )
             .semantics(mergeDescendants = true) { contentDescription = "Sound: $text" }
             .testTag("feed-sound-options"),
-        verticalAlignment = Alignment.CenterVertically,
+        contentAlignment = Alignment.CenterStart,
     ) {
-        Icon(StudioIcons.Waveform, null, tint = p.mediaAccent, modifier = Modifier.size(14.dp))
-        Spacer(Modifier.width(6.dp))
-        Text(text, color = p.mediaAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Spacer(Modifier.width(6.dp))
-        Icon(Icons.Filled.KeyboardArrowUp, null, tint = p.mediaAccent, modifier = Modifier.size(12.dp))
+        Row(
+            Modifier.heightIn(min = 34.dp).clip(capsule).background(Color.Black.copy(alpha = 0.66f))
+                .border(1.dp, Color.White.copy(alpha = 0.18f), capsule)
+                .indication(interaction, LocalIndication.current)
+                .padding(horizontal = 11.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(StudioIcons.Waveform, null, tint = p.mediaAccent, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(text, color = p.mediaAccent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+            Spacer(Modifier.width(6.dp))
+            Icon(Icons.Filled.KeyboardArrowUp, null, tint = p.mediaAccent, modifier = Modifier.size(12.dp))
+        }
     }
 }
