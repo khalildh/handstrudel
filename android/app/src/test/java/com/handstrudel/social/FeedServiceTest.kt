@@ -227,6 +227,7 @@ class FeedServiceTest {
         for ((body, message) in listOf(
             """{"code":"P0001","message":"COMMENT_FILTERED"}""" to "This comment was filtered. Remove links or harmful language and try again.",
             """{"code":"P0001","message":"COMMENT_RATE_LIMITED"}""" to "You're commenting quickly. Wait a minute and try again.",
+            """{"code":"P0001","message":"ACCOUNT_BANNED"}""" to "Your account can't comment because it broke the community guidelines. Contact support if you think this is a mistake.",
             """{"code":"42501","message":"new row violates row-level security policy"}""" to "You can't comment on this video right now.",
         )) {
             try { fakeFeed { 400 to body }.addComment(user, null, "hi"); fail() } catch (e: SocialException) { assertEquals(message, e.message) }
