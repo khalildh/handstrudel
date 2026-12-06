@@ -42,6 +42,40 @@ struct RecordingDraft: Codable, Identifiable, Equatable {
         let title = String(singleLine.prefix(titleLimit)).trimmingCharacters(in: .whitespaces)
         return title.isEmpty ? nil : title
     }
+
+    /// The name "Save audio" offers in Files: the private name if there is one, otherwise the
+    /// instrument and the recording time, e.g. `Piano take 2026-12-06 14.05.m4a`.
+    var audioFileName: String { Self.audioFileName(title: title, instrument: instrument, createdAt: createdAt) }
+
+    static func audioFileName(title: String?, instrument: String?, createdAt: Date,
+                              timeZone: TimeZone = .current) -> String {
+        if let name = safeFileStem(title) { return "\(name).m4a" }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: createdAt)
+        func padded(_ value: Int?, _ width: Int = 2) -> String {
+            let digits = String(value ?? 0)
+            return String(repeating: "0", count: max(0, width - digits.count)) + digits
+        }
+        let stamp = "\(padded(parts.year, 4))-\(padded(parts.month))-\(padded(parts.day)) \(padded(parts.hour)).\(padded(parts.minute))"
+        let lead = safeFileStem(instrument) ?? "HandStrudel"
+        return "\(lead) take \(stamp).m4a"
+    }
+
+    /// Drops what Files can't hold in a name (path separators, colons, control characters),
+    /// leading dots and runs of spaces. nil when nothing usable is left.
+    static func safeFileStem(_ input: String?) -> String? {
+        guard let input else { return nil }
+        let replaced = String(String.UnicodeScalarView(input.unicodeScalars.map { scalar -> Unicode.Scalar in
+            let unsafe = scalar == "/" || scalar == ":" || scalar == "\\"
+                || scalar.properties.generalCategory == .control || scalar.properties.isWhitespace
+            return unsafe ? " " : scalar
+        }))
+        var stem = replaced.split(separator: " ").joined(separator: " ")
+        while stem.hasPrefix(".") { stem.removeFirst() }
+        stem = String(stem.prefix(titleLimit)).trimmingCharacters(in: .whitespaces)
+        return stem.isEmpty ? nil : stem
+    }
 }
 
 struct DraftTrimSelection: Equatable {
@@ -216,7 +250,9 @@ final class RecordingDrafts: ObservableObject {
         try JSONEncoder().encode(draft).write(to: metadataURL(for: draft.id), options: .atomic)
     }
 
-    func makeExport(for draft: RecordingDraft, audioOnly: Bool = false) async throws -> RecordingDraftExport {
+    /// `fileName` names the copy (for the Files exporter); without it the copy gets a unique name.
+    func makeExport(for draft: RecordingDraft, audioOnly: Bool = false,
+                    fileName: String? = nil) async throws -> RecordingDraftExport {
         let source = videoURL(for: draft.id)
         let asset = AVURLAsset(url: source)
         let duration = try await asset.load(.duration).seconds
@@ -225,7 +261,7 @@ final class RecordingDrafts: ObservableObject {
         if audioOnly, try await asset.loadTracks(withMediaType: .audio).isEmpty {
             throw DraftError.noAudio
         }
-        return try await RecordingDraftExport.prepare(audioOnly: audioOnly) { output in
+        return try await RecordingDraftExport.prepare(audioOnly: audioOnly, fileName: fileName) { output in
             if !audioOnly, draft.outputScale == 1, trim.isFullLength {
                 try files.copyItem(at: source, to: output)
                 return
@@ -274,23 +310,36 @@ final class RecordingDrafts: ObservableObject {
 // Owns only a temporary copy, never the draft's source file.
 final class RecordingDraftExport: Identifiable {
     let url: URL
+    /// A named copy lives alone in its own folder, which goes with it.
+    private let folder: URL?
     var id: URL { url }
 
-    private init(url: URL) { self.url = url }
+    private init(url: URL, folder: URL? = nil) {
+        self.url = url
+        self.folder = folder
+    }
 
     @MainActor
     static func prepare(in directory: URL = FileManager.default.temporaryDirectory, audioOnly: Bool,
+                        fileName: String? = nil,
                         write: @MainActor (URL) async throws -> Void) async throws -> RecordingDraftExport {
         try Task.checkCancellation()
         let suffix = audioOnly ? "m4a" : "mp4"
-        let export = RecordingDraftExport(url: directory.appending(path: "HandStrudel-\(UUID()).\(suffix)"))
+        let export: RecordingDraftExport
+        if let fileName, !fileName.isEmpty, !fileName.contains("/") {
+            let folder = directory.appending(path: "HandStrudel-\(UUID())", directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            export = RecordingDraftExport(url: folder.appending(path: fileName), folder: folder)
+        } else {
+            export = RecordingDraftExport(url: directory.appending(path: "HandStrudel-\(UUID()).\(suffix)"))
+        }
         try await write(export.url)
         // A writer may finish even after the editor goes away.
         try Task.checkCancellation()
         return export
     }
 
-    func remove() { try? FileManager.default.removeItem(at: url) }
+    func remove() { try? FileManager.default.removeItem(at: folder ?? url) }
 
     deinit { remove() }
 }
@@ -394,6 +443,9 @@ private struct RecordingDraftEditor: View {
     @State private var showNameEditor = false
     @State private var confirmDelete = false
     @State private var sharing: RecordingDraftExport?
+    @State private var savingAudio: RecordingDraftExport?
+    @State private var exportingAudio = false
+    @State private var saveAudioError: String?
     @State private var posting: RecordingDraftExport?
     @State private var challenging: URL?
     @State private var pendingPost: RecordingDraftExport?
@@ -442,25 +494,42 @@ private struct RecordingDraftEditor: View {
                     Text(message).font(.footnote).foregroundStyle(.secondary)
                         .accessibilityIdentifier("draft-message")
                 }
-                if busy { ProgressView("Preparing video") }
+                if busy {
+                    ProgressView(exportingAudio ? "Preparing audio" : "Preparing video")
+                        .accessibilityIdentifier("draft-export-progress")
+                }
                 if SocialConfig.isConfigured {
                     postAction
                         .buttonStyle(StudioActionStyle())
                 }
                 AISongDraftButton(draft: draft, savedTrim: canExport ? savedTrim : nil, busy: busy,
                                   onWillPresent: { player?.pause() })
-                HStack(spacing: 12) {
-                    Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
-                        .buttonStyle(.bordered)
-                        .disabled(!canExport)
-                    Menu("Share", systemImage: "square.and.arrow.up") {
-                        Button("Share video", systemImage: "film") { export { sharing = $0 } }
-                        Button("Share audio (M4A)", systemImage: "waveform") { export(audioOnly: true) { sharing = $0 } }
+                // One row when it fits; stacked at large Dynamic Type sizes or narrow widths.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        saveToPhotosButton
+                        saveAudioButton
+                        shareMenu
+                        Spacer(minLength: 0)
+                        retakeButton
                     }
-                    .buttonStyle(.bordered)
-                    .disabled(!canExport)
-                    Spacer()
-                    if let onRetake { Button("Retake", action: onRetake) }
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 12) {
+                            saveToPhotosButton
+                            saveAudioButton
+                        }
+                        HStack(spacing: 12) {
+                            shareMenu
+                            Spacer(minLength: 0)
+                            retakeButton
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 12) {
+                        saveToPhotosButton
+                        saveAudioButton
+                        shareMenu
+                        retakeButton
+                    }
                 }
                 if let trim = pendingTrim ?? savedTrim ?? DraftTrimSelection(duration: duration) { trimControls(trim) }
                 Button("Delete draft", role: .destructive) { confirmDelete = true }
@@ -512,6 +581,20 @@ private struct RecordingDraftEditor: View {
         .sheet(item: $sharing) { copy in
             ShareSheet(activityItems: [copy.url])
                 .onDisappear(perform: copy.remove)
+        }
+        // The system "Export to Files" picker; a sheet (form sheet on iPad), so no popover anchor.
+        .sheet(item: $savingAudio) { copy in
+            AISongExporter(url: copy.url) { saved in finishSavingAudio(copy, saved: saved) }
+                .ignoresSafeArea()
+                .onDisappear(perform: copy.remove)
+        }
+        .alert("Couldn't save audio", isPresented: Binding(
+            get: { saveAudioError != nil },
+            set: { if !$0 { saveAudioError = nil } }
+        )) {
+            Button("OK", role: .cancel) { saveAudioError = nil }
+        } message: {
+            Text(saveAudioError ?? "")
         }
         .sheet(item: $challenging) { link in
             ShareSheet(activityItems: ["I challenge you to answer this with your own take on HandStrudel", link])
@@ -710,23 +793,72 @@ private struct RecordingDraftEditor: View {
         player?.seek(to: playbackTime(time), toleranceBefore: .zero, toleranceAfter: .zero)
     }
 
-    private func export(audioOnly: Bool = false, _ use: @escaping @MainActor (RecordingDraftExport) async throws -> Void) {
+    private var saveToPhotosButton: some View {
+        Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
+            .buttonStyle(.bordered)
+            .disabled(!canExport)
+    }
+
+    /// Photos can't hold an audio-only file, so the M4A goes to Files (iCloud Drive, On My iPhone…).
+    private var saveAudioButton: some View {
+        Button("Save audio", systemImage: "waveform.badge.plus") {
+            export(audioOnly: true, fileName: draft.audioFileName,
+                   onFailure: { saveAudioError = $0.localizedDescription }) { savingAudio = $0 }
+        }
+        .buttonStyle(.bordered)
+        .disabled(!canExport)
+        .accessibilityLabel("Save audio")
+        .accessibilityHint("Saves the trimmed take's sound as an M4A file in Files.")
+        .accessibilityIdentifier("draft.saveAudio")
+    }
+
+    private var shareMenu: some View {
+        Menu("Share", systemImage: "square.and.arrow.up") {
+            Button("Share video", systemImage: "film") { export { sharing = $0 } }
+            Button("Share audio (M4A)", systemImage: "waveform") { export(audioOnly: true) { sharing = $0 } }
+        }
+        .buttonStyle(.bordered)
+        .disabled(!canExport)
+    }
+
+    @ViewBuilder private var retakeButton: some View {
+        if let onRetake { Button("Retake", action: onRetake) }
+    }
+
+    /// Every export (Photos, Share, Save audio) goes through `RecordingDrafts.makeExport`, so trim
+    /// and half-speed handling are the same whichever way the take leaves the app.
+    private func export(audioOnly: Bool = false, fileName: String? = nil,
+                        onFailure: (@MainActor (Error) -> Void)? = nil,
+                        _ use: @escaping @MainActor (RecordingDraftExport) async throws -> Void) {
         guard !busy, savedTrim != nil, pendingTrim == nil else { return }
         previewVersion += 1
         player?.currentItem?.cancelPendingSeeks()
         player?.pause()
         message = nil
+        exportingAudio = audioOnly
         exportTask = Task {
-            defer { exportTask = nil }
+            defer {
+                exportTask = nil
+                exportingAudio = false
+            }
             do {
                 try Task.checkCancellation()
-                let copy = try await store.makeExport(for: draft, audioOnly: audioOnly)
+                let copy = try await store.makeExport(for: draft, audioOnly: audioOnly, fileName: fileName)
                 try Task.checkCancellation()
                 try await use(copy)
             } catch {
-                if !Task.isCancelled { message = error.localizedDescription }
+                guard !Task.isCancelled else { return }
+                if let onFailure { onFailure(error) } else { message = error.localizedDescription }
             }
         }
+    }
+
+    private func finishSavingAudio(_ copy: RecordingDraftExport, saved: Bool) {
+        savingAudio = nil
+        copy.remove()
+        guard saved else { return }
+        message = "Saved audio to Files."
+        onSuccessfulTake(draft.id)
     }
 
     private func saveToPhotos(_ copy: RecordingDraftExport) async throws {

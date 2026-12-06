@@ -2309,6 +2309,88 @@ final class SocialTests: XCTestCase {
         XCTAssertEqual(try files.contentsOfDirectory(atPath: dir.path), [])
     }
 
+    func testDraftAudioFileNameUsesThePrivateNameOrTheRecordingTime() {
+        let utc = TimeZone(identifier: "UTC")!
+        // 2026-12-06 14:05:09 UTC
+        let date = Date(timeIntervalSince1970: 1_796_565_909)
+        XCTAssertEqual(RecordingDraft.audioFileName(title: "Evening take", instrument: "Piano", createdAt: date, timeZone: utc),
+                       "Evening take.m4a")
+        XCTAssertEqual(RecordingDraft.audioFileName(title: nil, instrument: "Piano", createdAt: date, timeZone: utc),
+                       "Piano take 2026-12-06 14.05.m4a")
+        XCTAssertEqual(RecordingDraft.audioFileName(title: nil, instrument: nil, createdAt: date, timeZone: utc),
+                       "HandStrudel take 2026-12-06 14.05.m4a")
+        XCTAssertEqual(RecordingDraft.audioFileName(title: nil, instrument: nil, createdAt: date,
+                                                    timeZone: TimeZone(secondsFromGMT: 9 * 3600)!),
+                       "HandStrudel take 2026-12-06 23.05.m4a")
+        // Nothing Files can't hold: separators, colons, control characters, a leading dot.
+        XCTAssertEqual(RecordingDraft.audioFileName(title: "../AC/DC: live\u{0}\t set", instrument: nil,
+                                                    createdAt: date, timeZone: utc),
+                       "AC DC live set.m4a")
+        XCTAssertEqual(RecordingDraft.audioFileName(title: " / : ", instrument: "Bass/Synth", createdAt: date, timeZone: utc),
+                       "Bass Synth take 2026-12-06 14.05.m4a")
+        let long = String(repeating: "a", count: 200)
+        XCTAssertEqual(RecordingDraft.audioFileName(title: long, instrument: nil, createdAt: date, timeZone: utc),
+                       String(repeating: "a", count: RecordingDraft.titleLimit) + ".m4a")
+        XCTAssertNil(RecordingDraft.safeFileStem("..."))
+        XCTAssertNil(RecordingDraft.safeFileStem(nil))
+    }
+
+    @MainActor
+    func testNamedDraftExportKeepsItsNameAndRemovesItsFolder() async throws {
+        let files = FileManager.default
+        let dir = files.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: dir) }
+
+        var copy: RecordingDraftExport? = try await RecordingDraftExport.prepare(
+            in: dir, audioOnly: true, fileName: "Evening take.m4a") { output in
+                try Data([1, 2, 3]).write(to: output)
+            }
+        let url = try XCTUnwrap(copy?.url)
+        XCTAssertEqual(url.lastPathComponent, "Evening take.m4a")
+        XCTAssertEqual(url.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL.path,
+                       dir.standardizedFileURL.path)
+        XCTAssertTrue(files.fileExists(atPath: url.path))
+        copy = nil
+        XCTAssertEqual(try files.contentsOfDirectory(atPath: dir.path), [])
+
+        struct WriteFailed: Error {}
+        do {
+            _ = try await RecordingDraftExport.prepare(in: dir, audioOnly: true, fileName: "Take.m4a") { output in
+                try Data([1]).write(to: output)
+                throw WriteFailed()
+            }
+            XCTFail("Expected the export to fail")
+        } catch is WriteFailed {
+            XCTAssertEqual(try files.contentsOfDirectory(atPath: dir.path), [])
+        }
+    }
+
+    /// "Save audio" runs the same export as "Share audio (M4A)": an M4A of the trimmed take,
+    /// under the draft's file name.
+    @MainActor
+    func testSaveAudioExportsTheTrimmedTakeAsANamedM4A() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let drafts = RecordingDrafts(directory: directory)
+        var draft = try drafts.begin(instrument: "Piano", mode: "Scale")
+        let sample = try AISongUITestScenario.makeSampleTake(seconds: 4)
+        try FileManager.default.moveItem(at: sample, to: drafts.videoURL(for: draft.id))
+        try drafts.complete(draft)
+        draft.trimStart = 1
+        draft.trimEnd = 3
+        try drafts.saveTrim(draft)
+        draft.title = "Evening take"
+
+        let saved = try await drafts.makeExport(for: draft, audioOnly: true, fileName: draft.audioFileName)
+        defer { saved.remove() }
+        XCTAssertEqual(saved.url.lastPathComponent, "Evening take.m4a")
+        let asset = AVURLAsset(url: saved.url)
+        XCTAssertEqual(try await asset.load(.duration).seconds, 2, accuracy: 0.1)
+        XCTAssertFalse(try await asset.loadTracks(withMediaType: .audio).isEmpty)
+        XCTAssertTrue(try await asset.loadTracks(withMediaType: .video).isEmpty)
+    }
+
     @MainActor
     func testPrivateDraftRenamePersistsWithoutChangingTrimOrVideo() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
