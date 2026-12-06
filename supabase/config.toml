@@ -449,3 +449,9 @@ verify_jwt = false
 
 [functions.moderation-media]
 verify_jwt = false
+
+[functions.ai-songs]
+verify_jwt = false
+
+[functions.ai-songs-worker]
+verify_jwt = false

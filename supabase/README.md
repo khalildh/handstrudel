@@ -29,6 +29,9 @@ Legacy clips and profile photos keep using `media.handstrudel.com`.
 - `functions/sign-upload` and `functions/publish-upload`: reserve a private R2 upload and publish only after Sightengine clears the video and thumbnail. Set up the private bucket, secrets, and cutover using the [video upload release checklist](../docs/video-upload-release.md).
 - `functions/delete-video`: deletes one of the caller's own videos and its R2 files.
 - `functions/delete-account`: deletes the caller's R2 files and auth user, and the user's rows cascade. Required by App Store Guideline 5.1.1(v).
+- `migrations/20261206000000_ai_songs.sql`: AI songs (Suno), switched off. Settings row, consent events, jobs, results, reports, the per-account month and the global day cap, the worker functions, the two push kinds and the `advance-ai-song-jobs` cron job. See [AI songs](#ai-songs).
+- `functions/ai-songs` and `functions/ai-songs-worker`: the apps' AI song actions, and the scheduler's worker. Shared code in `functions/_shared/ai-songs/`.
+- `tests/database/ai_songs.test.sql` and `tests/concurrency/ai_song_reserve.sh`: pgTAP tests for the AI songs schema, and simultaneous requests against a real database.
 - `functions/profile-avatar`: authenticates photo changes, validates and re-encodes square JPEGs, and replaces or removes the user's public R2 avatar. Deploy the migration and this function before shipping the upload UI. Previously shared avatar URLs may remain in CDN caches until they expire.
 
 ## Local development
@@ -161,3 +164,27 @@ Monitor stuck grants with:
 ```sql
 select status, count(*), max(last_error) from public.invite_reward_grants group by status;
 ```
+
+## AI songs
+A player can turn one of their takes into an AI-generated song made by Suno. The design, the client contract, the operating notes and the owner's checklist are in [`docs/ai-songs.md`](../docs/ai-songs.md). The feature ships **off**: the migration creates `public.ai_song_settings` with `enabled = false` and `provider = 'none'`, so `ai_song_status` answers `available: false`, nothing can be created, and the cron job makes no HTTP call. The Suno adapter (`functions/_shared/ai-songs/provider-suno.ts`) is deliberately unfinished and reports itself not ready until it is written from Suno's own API documentation.
+
+**Migration order.** `20261206000000_ai_songs.sql` is newer than migrations on other branches (`android/1.0.2` has `20261201…`, `release/1.0.3` has `20261122…` and `20261123…`) that may not be applied yet where this one is. Run `supabase migration list` first; if earlier-stamped migrations are pending, apply them with `supabase db push --include-all`.
+
+**Deploy while it is off**, only from the tree where the iOS and Android branches are merged, so both apps' pushes know the new kinds:
+
+```bash
+supabase db push --dry-run && supabase db push        # or --include-all, see above
+supabase secrets set AI_SONG_WORKER_SECRET=$(openssl rand -hex 32)
+supabase functions deploy ai-songs ai-songs-worker send-push
+```
+
+Then store the worker's address and the same secret in Vault (SQL Editor). Until both exist the `advance-ai-song-jobs` cron job does nothing, and jobs only move while an app polls `get`:
+
+```sql
+select vault.create_secret('https://<project>.supabase.co/functions/v1/ai-songs-worker', 'ai_song_worker_url');
+select vault.create_secret('<the same secret>', 'ai_song_worker_secret');
+```
+
+Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`. `SUNO_API_KEY` is set only once the adapter is finished ("Finishing the Suno adapter" in `docs/ai-songs.md`).
+
+**Tests.** `supabase test db` runs `tests/database/ai_songs.test.sql`; `bash supabase/tests/concurrency/ai_song_reserve.sh` (against `supabase db start`) runs the simultaneous-request scenarios; the function logic runs without Deno, from the repository root: `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`. The "Database Tests" and "Function Tests" workflows run both on pushes to `release/**`.
