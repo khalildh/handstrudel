@@ -915,6 +915,17 @@ final class EngineController: ObservableObject {
         learnViewportAspect = size.width / size.height
     }
 
+    /// The geometry of the stage for the current window (docs/ipad-native.md, section 2.1). Owner: stage.
+    /// The root keeps it up to date. For now it is stored and gives Learn mode the canvas's shape (on an
+    /// iPhone the canvas is the window, as before): the stage workstream makes the camera, the play surfaces
+    /// and the lane managers read it.
+    private(set) var stageLayout: StageLayout = .phone
+
+    func updateStageLayout(_ layout: StageLayout) {
+        stageLayout = layout
+        updateLearnViewport(layout.canvas.size)
+    }
+
     func tapLearnLane(_ lane: Int) {
         guard learnModeEnabled, !learnSongComplete, !isPaused, learnSceneActive else { return }
         let notes = scaleNotes(key: selectedKey, scale: selectedScale,

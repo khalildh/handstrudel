@@ -439,20 +439,35 @@ struct InstrumentEditorView: View {
 /// Which instrument file the wheel is playing, with its credit, shown on the stage.
 struct StageInstrumentChip: View {
     @ObservedObject var engine: EngineController
+    /// Only the icon, in a 44 pt circle: for the condensed top bar and the stage rails (docs/ipad-native.md,
+    /// section 2.5). The default is the chip with the instrument's name.
+    var iconOnly = false
 
     var body: some View {
         if let instrument = engine.customInstrument {
-            Label(instrument.name, systemImage: "circle.circle")
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .foregroundStyle(.white)
-                .background(.black.opacity(0.5), in: Capsule())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Instrument: \(instrument.name)")
-                .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
-                .accessibilityIdentifier("stage-instrument")
+            if iconOnly {
+                Image(systemName: "circle.circle")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.5), in: Circle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Instrument: \(instrument.name)")
+                    .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
+                    .accessibilityIdentifier("stage-instrument")
+            } else {
+                Label(instrument.name, systemImage: "circle.circle")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Instrument: \(instrument.name)")
+                    .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
+                    .accessibilityIdentifier("stage-instrument")
+            }
         }
     }
 }
