@@ -43,6 +43,20 @@ val uploadKey = UploadKey(
     keyPassword = configValue("handstrudel.uploadKeyPassword", "", env = "HANDSTRUDEL_UPLOAD_KEY_PASSWORD"),
 )
 
+/**
+ * One of the four Firebase values push needs (docs/android-1.0.2-parity.md 2.5): the BuildConfig
+ * field the app reads, and the Gradle property or environment variable that supplies it.
+ */
+class FirebaseValue(val field: String, val property: String, val env: String)
+
+/** The one list of them: the BuildConfig fields and the release guard are both made from it. */
+val firebaseValues = listOf(
+    FirebaseValue("FIREBASE_PROJECT_ID", "handstrudel.firebaseProjectId", "FIREBASE_ANDROID_PROJECT_ID"),
+    FirebaseValue("FIREBASE_APP_ID", "handstrudel.firebaseAppId", "FIREBASE_ANDROID_APP_ID"),
+    FirebaseValue("FIREBASE_API_KEY", "handstrudel.firebaseApiKey", "FIREBASE_ANDROID_API_KEY"),
+    FirebaseValue("FIREBASE_SENDER_ID", "handstrudel.firebaseSenderId", "FIREBASE_ANDROID_SENDER_ID"),
+)
+
 android {
     namespace = "com.handstrudel"
     compileSdk = 36
@@ -72,16 +86,12 @@ android {
 
         // --- platform (firebase config) ---
         // Push (docs/android-1.0.2-parity.md 2.5, 3.4). No google-services plugin and no
-        // google-services.json: the four values come from Gradle properties or the environment
-        // and default to empty. With any of them empty the app never initialises Firebase.
-        buildConfigField("String", "FIREBASE_PROJECT_ID",
-            buildConfigString(configValue("handstrudel.firebaseProjectId", "", env = "FIREBASE_ANDROID_PROJECT_ID")))
-        buildConfigField("String", "FIREBASE_APP_ID",
-            buildConfigString(configValue("handstrudel.firebaseAppId", "", env = "FIREBASE_ANDROID_APP_ID")))
-        buildConfigField("String", "FIREBASE_API_KEY",
-            buildConfigString(configValue("handstrudel.firebaseApiKey", "", env = "FIREBASE_ANDROID_API_KEY")))
-        buildConfigField("String", "FIREBASE_SENDER_ID",
-            buildConfigString(configValue("handstrudel.firebaseSenderId", "", env = "FIREBASE_ANDROID_SENDER_ID")))
+        // google-services.json: the four values (`firebaseValues`, above) come from Gradle
+        // properties or the environment and default to empty. With any of them empty the app
+        // never initialises Firebase, and a release task stops at the release guard below.
+        firebaseValues.forEach {
+            buildConfigField("String", it.field, buildConfigString(configValue(it.property, "", env = it.env)))
+        }
         // --- end platform (firebase config) ---
 
         // Build the TinySoundFont JNI wrapper (`libhandstrudel_tsf.so`) for
@@ -160,10 +170,11 @@ android {
 // --- store (release config) ---
 // Owner: store (docs/android-1.0.2-parity.md 2.1, docs/android-play-release.md 1).
 //
-// The release guard. A release built without its upload key, its RevenueCat key or its Google
-// client id looks like any other build and cannot be shipped: it is unsigned, its store sells
-// nothing, or it has no Google sign-in. So a task that produces a release APK or AAB fails
-// before anything is built and names what is missing and the property that supplies it.
+// The release guard. A release built without its upload key, its RevenueCat key, its Google
+// client id or its Firebase values looks like any other build and cannot be shipped: it is
+// unsigned, its store sells nothing, it has no Google sign-in, or it never gets a push. So a
+// task that produces a release APK or AAB fails before anything is built and names what is
+// missing and the property that supplies it.
 // `-Phandstrudel.allowIncompleteRelease=true` builds anyway, with one warning per missing item.
 //
 // Debug builds, unit tests (testReleaseUnitTest too), lint and :core never trip it: only the
@@ -200,6 +211,15 @@ fun missingReleaseConfig(): List<String> = buildList {
         add(
             "the Google client id: set handstrudel.googleWebClientId. " +
                 "Without it the Google sign-in button is hidden.",
+        )
+    }
+    // Push needs all four (PushConfig.isConfigured): one missing value switches it off entirely.
+    val missingFirebase = firebaseValues.filter { configValue(it.property, "", env = it.env).isEmpty() }
+    if (missingFirebase.isNotEmpty()) {
+        add(
+            "the Firebase values for push: set " +
+                missingFirebase.joinToString(", ") { "${it.property} (or env ${it.env})" } +
+                ". Without all four the app never registers for push notifications and the Account menu has no Notifications row.",
         )
     }
 }
