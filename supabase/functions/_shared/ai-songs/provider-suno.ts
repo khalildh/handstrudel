@@ -17,7 +17,7 @@
 // Settings: `SUNO_API_KEY` (sent as `Authorization: Bearer` to the MCP server only) and
 // `SUNO_MCP_URL` (the server's endpoint; https, and its host must be one of the binding table's
 // `serverHosts`, so a wrong setting can never send the key elsewhere). Neither is ever logged.
-import { McpClient, type McpToolResult, mcpEndpoint } from "./mcp-client.ts";
+import { MCP_DEFAULT_TIMEOUT_MS, McpClient, type McpToolResult, mcpEndpoint } from "./mcp-client.ts";
 import {
   type AISongProvider, type AISongRequest, type AISongSource, type DownloadLimits, type PollOutcome,
   ProviderCallError, type ProviderDeps, type ProviderState, type SubmitOutcome,
@@ -136,7 +136,26 @@ export type SunoSettings = {
   mcpUrl?: string;
   /** Tests only; production always uses SUNO_MCP_BINDINGS. */
   bindings?: SunoMcpBindings;
+  /** Tests only (scaled-down clocks): the per-call limit outside submit (default 15 s) and the
+   *  window of one poll, recover or result lookup (default STEP_WINDOW_MS). */
+  callTimeoutMs?: number;
+  stepWindowMs?: number;
 };
+
+/** The submit window when the binding table names none; the same default advance.ts uses. */
+export const DEFAULT_SUBMIT_WINDOW_MS = 20_000;
+/** One poll, recover or result lookup (session open, the tool call and the close) must end inside
+ *  the worker's 20 s race (advance.ts PROVIDER_TIMEOUT_MS), so nothing is left running behind it. */
+export const STEP_WINDOW_MS = 18_000;
+/** Closing a session is a courtesy; it never holds up a step for long. */
+export const CLOSE_TIMEOUT_MS = 2_000;
+
+/** An AbortSignal that fires after `ms`, with a way to clear its timer. */
+function windowSignal(ms: number): { signal: AbortSignal; done(): void } {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("Suno MCP step time limit")), ms);
+  return { signal: controller.signal, done: () => clearTimeout(timer) };
+}
 
 const MAX_ID_LENGTH = 256;
 
@@ -149,15 +168,41 @@ function checkedId(value: unknown, what: string): string {
 
 export function sunoProvider(apiKey: string | undefined, deps: ProviderDeps, settings: SunoSettings = {}): AISongProvider {
   const bindings = settings.bindings ?? SUNO_MCP_BINDINGS;
-  let client: McpClient | null = null;
+  const callTimeoutMs = settings.callTimeoutMs ?? MCP_DEFAULT_TIMEOUT_MS;
+  const stepWindowMs = settings.stepWindowMs ?? STEP_WINDOW_MS;
+  // Submit calls are bounded by the submit window (request.signal, sized by submitTimeoutMs in
+  // advance.ts), not by the 15 s per-call default: a slow documented generate or upload must get
+  // the whole window, or it would be cut off and wrongly treated as "unknown".
+  const declaredSubmit = bindings.submitTimeoutMs;
+  const submitCallMs = Math.max(callTimeoutMs,
+    typeof declaredSubmit === "number" && Number.isFinite(declaredSubmit) ? declaredSubmit : DEFAULT_SUBMIT_WINDOW_MS);
 
-  /** One MCP session per adapter object, that is per worker step (providers.ts builds one per call). */
-  const session = (): McpClient => {
-    if (client) return client;
+  const open = (): McpClient => {
     const endpoint = sunoEndpoint(settings.mcpUrl, bindings);
     if (!apiKey || !endpoint) throw new Error("Suno MCP is not configured");
-    client = new McpClient({ fetch: deps.fetch, url: endpoint.toString(), token: apiKey });
-    return client;
+    return new McpClient({ fetch: deps.fetch, url: endpoint.toString(), token: apiKey, timeoutMs: callTimeoutMs });
+  };
+
+  /** One MCP session per provider call, closed (DELETE, best effort) when the call is done, so
+   *  frequent polls do not leave sessions behind on the server. The close shares `signal`, so it
+   *  never runs past the caller's window. */
+  const withSession = async <T>(signal: AbortSignal, work: (mcp: McpClient) => Promise<T>): Promise<T> => {
+    const mcp = open();
+    try {
+      return await work(mcp);
+    } finally {
+      await mcp.close(signal, CLOSE_TIMEOUT_MS);
+    }
+  };
+
+  /** withSession inside a fresh step window (poll, recover and the result lookup get no caller signal). */
+  const step = async <T>(work: (mcp: McpClient, signal: AbortSignal) => Promise<T>): Promise<T> => {
+    const deadline = windowSignal(stepWindowMs);
+    try {
+      return await withSession(deadline.signal, (mcp) => work(mcp, deadline.signal));
+    } finally {
+      deadline.done();
+    }
   };
 
   const tool = (name: string | null | undefined, what: string): string => {
@@ -188,70 +233,82 @@ export function sunoProvider(apiKey: string | undefined, deps: ProviderDeps, set
       const prepare = bindings.prepare;
       const prepared = prepare && state && typeof state.prepared === "object" && state.prepared !== null
         ? state.prepared as ProviderState : null;
-      const mcp = session();
-      try {
-        // Opening the session starts nothing at Suno: any failure here means "not accepted".
-        await mcp.connect(request.signal);
-      } catch (error) {
-        return notStarted(error) ?? { kind: "not_accepted" };
-      }
-      if (prepare && !prepared) {
-        const prepareTool = tool(prepare.tool, "prepare.tool");
+      const signal = request.signal;
+      return await withSession(signal, async (mcp): Promise<SubmitOutcome> => {
         try {
-          const result = await mcp.callTool(prepareTool, await prepare.arguments(input(request, null)), request.signal);
-          return { kind: "continue", state: { prepared: prepare.state(result) }, delaySeconds: prepare.delaySeconds };
+          // Opening the session starts nothing at Suno: any failure here means "not accepted".
+          await mcp.connect(signal, submitCallMs);
         } catch (error) {
-          // The prepare step costs nothing by definition (6.8 step 2), so a failure only delays.
           return notStarted(error) ?? { kind: "not_accepted" };
         }
-      }
-      let args: ToolArguments;
-      try {
-        args = await bindings.generate.arguments(input(request, prepared));
-      } catch {
-        return { kind: "not_accepted" }; // nothing was sent
-      }
-      let result: McpToolResult;
-      try {
-        result = await mcp.callTool(generateTool, args, request.signal);
-      } catch (error) {
-        const outcome = notStarted(error);
-        if (outcome) return outcome;
-        throw error; // unknown: the generation may have started (6.5)
-      }
-      const outcome = bindings.generate.outcome(result);
-      if (outcome.kind === "accepted") return { kind: "accepted", providerJobId: checkedId(outcome.providerJobId, "job id") };
-      return outcome;
+        if (prepare && !prepared) {
+          const prepareTool = tool(prepare.tool, "prepare.tool");
+          try {
+            const result = await mcp.callTool(prepareTool, await prepare.arguments(input(request, null)), signal, submitCallMs);
+            return { kind: "continue", state: { prepared: prepare.state(result) }, delaySeconds: prepare.delaySeconds };
+          } catch (error) {
+            // The prepare step costs nothing by definition (6.8 step 2), so a failure only delays.
+            return notStarted(error) ?? { kind: "not_accepted" };
+          }
+        }
+        let args: ToolArguments;
+        try {
+          args = await bindings.generate.arguments(input(request, prepared));
+        } catch {
+          return { kind: "not_accepted" }; // nothing was sent
+        }
+        let result: McpToolResult;
+        try {
+          result = await mcp.callTool(generateTool, args, signal, submitCallMs);
+        } catch (error) {
+          const outcome = notStarted(error);
+          if (outcome) return outcome;
+          throw error; // unknown: the generation may have started (6.5)
+        }
+        const outcome = bindings.generate.outcome(result);
+        if (outcome.kind === "accepted") return { kind: "accepted", providerJobId: checkedId(outcome.providerJobId, "job id") };
+        return outcome;
+      });
     },
 
     async poll(providerJobId): Promise<PollOutcome> {
       const statusTool = tool(bindings.status.tool, "status.tool");
-      const result = await session().callTool(statusTool, bindings.status.arguments(providerJobId));
-      const outcome = bindings.status.outcome(result);
-      if (outcome.kind === "succeeded") {
-        return {
-          kind: "succeeded",
-          results: outcome.results.map((r) => ({ id: checkedId(r.id, "result id"), seconds: r.seconds ?? null })),
-        };
-      }
-      return outcome;
+      return await step(async (mcp, signal): Promise<PollOutcome> => {
+        const result = await mcp.callTool(statusTool, bindings.status.arguments(providerJobId), signal);
+        const outcome = bindings.status.outcome(result);
+        if (outcome.kind === "succeeded") {
+          return {
+            kind: "succeeded",
+            results: outcome.results.map((r) => ({ id: checkedId(r.id, "result id"), seconds: r.seconds ?? null })),
+          };
+        }
+        return outcome;
+      });
     },
 
     async fetchResult(providerJobId, resultId, limits: DownloadLimits): Promise<Uint8Array> {
       const statusTool = tool(bindings.status.tool, "status.tool");
-      const result = await session().callTool(statusTool, bindings.status.arguments(providerJobId));
-      const link = bindings.status.resultLink(result, resultId);
+      const started = deps.now();
+      // The session is closed before the download: the link is all the download needs.
+      const link = await step(async (mcp, signal) => {
+        const result = await mcp.callTool(statusTool, bindings.status.arguments(providerJobId), signal);
+        return bindings.status.resultLink(result, resultId);
+      });
       if (typeof link !== "string" || link === "") throw new Error("Suno result has no link");
+      // The worker's race covers the whole call (advance.ts), so the download only gets what is left.
+      const remaining = Math.max(1_000, limits.timeoutMs - Math.max(0, deps.now() - started));
       // deps.download is safeDownload bound to resultHosts; the link is never returned, logged or stored.
-      return await deps.download(link, limits);
+      return await deps.download(link, { ...limits, timeoutMs: Math.min(limits.timeoutMs, remaining) });
     },
 
     async recover(jobId) {
       const lookup = bindings.lookup;
       if (!lookup || !named(lookup.tool)) return null; // no documented lookup: an unknown submit fails the job
-      const result = await session().callTool(lookup.tool, lookup.arguments(jobId));
-      const found = lookup.outcome(result);
-      return found ? { providerJobId: checkedId(found.providerJobId, "job id") } : null;
+      const lookupTool = lookup.tool;
+      return await step(async (mcp, signal) => {
+        const found = lookup.outcome(await mcp.callTool(lookupTool, lookup.arguments(jobId), signal));
+        return found ? { providerJobId: checkedId(found.providerJobId, "job id") } : null;
+      });
     },
   };
 }

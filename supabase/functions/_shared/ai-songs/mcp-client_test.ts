@@ -134,6 +134,16 @@ Deno.test("mcp: an expired session (404) is re-initialized once and the request 
   assert.deepEqual(calls, ["session-1", "session-1", "session-2"]);
 });
 
+Deno.test("mcp: when re-opening an expired session fails, the request is known not to have run", async () => {
+  const server = fakeMcpServer({ tools: [echo] });
+  const mcp = client(server);
+  await mcp.connect();
+  server.expireSessions();
+  server.state.failNextInitialize = () => new Response("", { status: 503 });
+  await rejectsWith(mcp.callTool("echo", { text: "x" }), { code: "http_unavailable", http: 503, transient: true, notExecuted: true });
+  assert.deepEqual(server.requests.filter((r) => r.method === "tools/call").length, 1);
+});
+
 Deno.test("mcp: HTTP statuses map to transient or permanent errors", async () => {
   const cases: [number, Record<string, string>, Partial<ProviderCallError>][] = [
     [401, {}, { code: "unauthorized", transient: false, notExecuted: true, http: 401 }],
@@ -191,6 +201,21 @@ Deno.test("mcp: a call that outlives its time limit is cut off as a transient ti
   const started = Date.now();
   await rejectsWith(mcp.callTool("slow", {}), { code: "timeout", transient: true, notExecuted: false });
   assert.ok(Date.now() - started < 2000);
+});
+
+Deno.test("mcp: a per-call time limit replaces the client's for that call only", async () => {
+  const server = fakeMcpServer({
+    tools: [{
+      name: "slowish",
+      handler: (_args, signal) => Promise.race([
+        new Promise<{ structuredContent: Record<string, unknown> }>((resolve) => setTimeout(() => resolve({ structuredContent: { ok: true } }), 120)),
+        hangUntilAborted(signal),
+      ]),
+    }],
+  });
+  const mcp = client(server, { timeoutMs: 50 });
+  assert.deepEqual((await mcp.callTool("slowish", {}, undefined, 1_000)).structuredContent, { ok: true });
+  await rejectsWith(mcp.callTool("slowish", {}), { code: "timeout" });
 });
 
 Deno.test("mcp: the caller's abort signal ends a call", async () => {

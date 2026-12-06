@@ -8,7 +8,8 @@
 // What it does: `initialize` with protocol version negotiation, `notifications/initialized`,
 // `Mcp-Session-Id` and `MCP-Protocol-Version` headers, one transparent re-initialize when the server
 // answers 404 for an expired session, `tools/list` with cursor pagination, `tools/call`, a time
-// limit on every call (combined with the caller's AbortSignal), a byte limit on every answer, and
+// limit on every call (15 s unless the caller names another, combined with the caller's
+// AbortSignal), a byte limit on every answer, and
 // an optional `Authorization: Bearer` token. What it deliberately does not do: the GET stream for
 // server-initiated messages, resuming a broken stream (`Last-Event-ID`), sampling, roots,
 // elicitation, or answering the server's own requests (it declares no client capabilities).
@@ -113,10 +114,11 @@ export class McpClient {
     this.maxBytes = options.maxResponseBytes ?? MCP_MAX_RESPONSE_BYTES;
   }
 
-  /** Opens the session once; later calls share it. A failed open is forgotten, so the next call retries. */
-  connect(signal?: AbortSignal): Promise<McpServerInfo> {
+  /** Opens the session once; later calls share it. A failed open is forgotten, so the next call retries.
+   *  `timeoutMs` replaces the client's per-call limit for this open (each of its two messages). */
+  connect(signal?: AbortSignal, timeoutMs?: number): Promise<McpServerInfo> {
     if (!this.opening) {
-      this.opening = this.initialize(signal).catch((error) => {
+      this.opening = this.initialize(signal, timeoutMs ?? this.timeoutMs).catch((error) => {
         this.opening = null;
         throw error;
       });
@@ -145,10 +147,14 @@ export class McpClient {
     throw fail("too_many_pages", { transient: false });
   }
 
-  /** Calls a tool. A tool's own failure comes back with `isError: true`; a protocol failure throws. */
-  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<McpToolResult> {
-    await this.connect(signal);
-    const result = await this.request("tools/call", { name, arguments: args }, signal);
+  /** Calls a tool. A tool's own failure comes back with `isError: true`; a protocol failure throws.
+   *  `timeoutMs` replaces the client's per-call limit for this call (the signal still applies), for
+   *  a caller whose own window is longer, such as the Suno adapter's submit. */
+  async callTool(name: string, args: Record<string, unknown>, signal?: AbortSignal, timeoutMs?: number):
+    Promise<McpToolResult> {
+    const limit = timeoutMs ?? this.timeoutMs;
+    await this.connect(signal, limit);
+    const result = await this.request("tools/call", { name, arguments: args }, signal, limit);
     if (!isObject(result)) throw fail("bad_result", { transient: false });
     const content = Array.isArray(result.content)
       ? result.content.filter((block): block is McpContent => isObject(block) && typeof block.type === "string")
@@ -160,12 +166,13 @@ export class McpClient {
     };
   }
 
-  /** Ends the session (DELETE with its id), best effort. The server may answer 405; that is fine. */
-  async close(signal?: AbortSignal): Promise<void> {
+  /** Ends the session (DELETE with its id), best effort. The server may answer 405; that is fine.
+   *  Never throws. */
+  async close(signal?: AbortSignal, timeoutMs?: number): Promise<void> {
     const sessionId = this.sessionId;
     this.reset();
     if (!sessionId) return;
-    const deadline = withDeadline(signal, this.timeoutMs);
+    const deadline = withDeadline(signal, timeoutMs ?? this.timeoutMs);
     try {
       const response = await safeRequest(this.fetchImpl, this.endpoint.toString(), [this.host], {
         method: "DELETE", headers: this.headers(sessionId), signal: deadline.signal,
@@ -185,14 +192,14 @@ export class McpClient {
     this.info = null;
   }
 
-  private async initialize(signal?: AbortSignal): Promise<McpServerInfo> {
+  private async initialize(signal: AbortSignal | undefined, timeoutMs: number): Promise<McpServerInfo> {
     this.sessionId = null;
     this.protocolVersion = null;
     const { result, response } = await this.exchange("initialize", {
       protocolVersion: MCP_PROTOCOL_VERSIONS[0],
       capabilities: {},
       clientInfo: { ...MCP_CLIENT_INFO },
-    }, signal);
+    }, signal, timeoutMs);
     if (!isObject(result) || typeof result.protocolVersion !== "string") {
       throw fail("bad_initialize", { transient: false, notExecuted: true });
     }
@@ -205,7 +212,7 @@ export class McpClient {
     }
     this.sessionId = sessionId;
     this.protocolVersion = result.protocolVersion;
-    await this.notify("notifications/initialized", signal);
+    await this.notify("notifications/initialized", signal, timeoutMs);
     this.info = {
       protocolVersion: result.protocolVersion,
       serverInfo: isObject(result.serverInfo) ? result.serverInfo : null,
@@ -226,23 +233,36 @@ export class McpClient {
     return headers;
   }
 
-  private async request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  private async request(method: string, params: Record<string, unknown>, signal?: AbortSignal,
+                        timeoutMs = this.timeoutMs): Promise<unknown> {
     try {
-      return (await this.exchange(method, params, signal)).result;
+      return (await this.exchange(method, params, signal, timeoutMs)).result;
     } catch (error) {
       // 404 with a session id: the server ended the session and did not act on the request
       // (MCP "Session Management"). Open a new one and send the request once more.
       if (error instanceof ProviderCallError && error.code === "session_expired") {
         this.reset();
-        await this.connect(signal);
-        return (await this.exchange(method, params, signal)).result;
+        try {
+          await this.connect(signal, timeoutMs);
+        } catch (reopen) {
+          // Neither the expired request nor initialize runs a tool: whatever went wrong while
+          // reopening, the request itself was certainly not executed.
+          if (reopen instanceof ProviderCallError && !reopen.notExecuted) {
+            throw fail(reopen.code, {
+              transient: reopen.transient, notExecuted: true, http: reopen.http, rpcCode: reopen.rpcCode,
+              retryAfterSeconds: reopen.retryAfterSeconds,
+            });
+          }
+          throw reopen;
+        }
+        return (await this.exchange(method, params, signal, timeoutMs)).result;
       }
       throw error;
     }
   }
 
-  private async notify(method: string, signal?: AbortSignal): Promise<void> {
-    const deadline = withDeadline(signal, this.timeoutMs);
+  private async notify(method: string, signal: AbortSignal | undefined, timeoutMs: number): Promise<void> {
+    const deadline = withDeadline(signal, timeoutMs);
     try {
       const response = await this.post({ jsonrpc: "2.0", method }, deadline.signal);
       await response.body?.cancel().catch(() => {});
@@ -254,10 +274,10 @@ export class McpClient {
     }
   }
 
-  private async exchange(method: string, params: Record<string, unknown>, signal?: AbortSignal):
-    Promise<{ result: unknown; response: Response }> {
+  private async exchange(method: string, params: Record<string, unknown>, signal?: AbortSignal,
+                         timeoutMs = this.timeoutMs): Promise<{ result: unknown; response: Response }> {
     const id = this.nextId++;
-    const deadline = withDeadline(signal, this.timeoutMs);
+    const deadline = withDeadline(signal, timeoutMs);
     try {
       const response = await this.post({ jsonrpc: "2.0", id, method, params }, deadline.signal);
       if (response.status !== 200) {

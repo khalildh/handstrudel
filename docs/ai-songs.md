@@ -2481,15 +2481,23 @@ protocol version and accepting any version it knows (`2025-11-25`, `2025-06-18`,
 with the request's id is taken; notifications and the server's own requests are skipped); one
 transparent re-`initialize` when the server answers 404 for an expired session; `tools/list`
 following `nextCursor`; `tools/call` returning `content`, `structuredContent` and `isError` (a
-tool's own failure is a result, not a throw); a time limit per call (15 s, and the caller's
-`request.signal` for `submit`) and a 1 MiB answer limit. One session per adapter object, that is
-per worker step; nothing is shared across invocations.
+tool's own failure is a result, not a throw); a time limit per call and a 1 MiB answer limit.
+The time limits: every `submit` call (opening the session, `prepare`, `generate`) is bounded by
+the submit window, that is `request.signal`, which advance.ts sizes from `submitTimeoutMs`
+(1–50 s, default 20 s), never by a shorter per-call limit, so a slow documented step gets the
+whole window it was sized for. `poll`, `recover` and the status lookup in `fetchResult` run with
+15 s per call inside an 18 s step window, which ends before the worker's 20 s race, so no MCP
+call is left running behind it. `fetchResult` then gives the download only what is left of its
+45 s (at least 1 s). One MCP session per provider call; it is closed (`DELETE` with its
+`Mcp-Session-Id`, best effort, at most 2 s and never past the caller's window) when the call is
+done, so frequent polls leave no sessions behind on the server. Nothing is shared across
+invocations.
 
 **Errors.** The client throws `ProviderCallError` (types.ts): a short `code`, `http`, `rpcCode`,
 `transient` (network, time-out, 408, 429, 5xx, a stream that ended early) or permanent, and
 `notExecuted` when the server certainly did not act on the call (never sent, 400/401/403/405/406/
-415/429, an expired session, JSON-RPC -32700/-32600/-32601/-32602; MCP answers an unknown tool
-with -32602). `submit` answers `not_accepted` when opening the session fails or the generate
+415/429, an expired session, including when re-opening it after the 404 fails, JSON-RPC
+-32700/-32600/-32601/-32602; MCP answers an unknown tool with -32602). `submit` answers `not_accepted` when opening the session fails or the generate
 call was `notExecuted` (with `Retry-After` as `retryAfterSeconds`), and **throws (unknown) for
 everything else** that happened after the generate call was sent: time-outs, 5xx, a broken
 stream, an answer the binding does not know. No error carries a body, a link or the key, and
@@ -3070,11 +3078,11 @@ are injected fakes):
 | `source-audio_test.ts` | WAV: canonical 44-byte header, a filler chunk before `data`, odd chunk sizes, `data` length 0 and 0xFFFFFFFF, 8-bit and float refused, 3 channels refused; M4A: `moov` first and last, `mdhd` version 0 and 1, a video-only file, a two-track file, a fragmented file and a file whose `mdhd` disagrees with `stts` all refused; truncated files. Fixtures are built in the test from bytes, not committed binaries |
 | `media-sniff_test.ts` | MP3 with and without ID3, WAV, M4A, HTML and JSON refused |
 | `safe-fetch_test.ts` | every rule of 8.6: http, IP literal, port, user info, host not listed, subdomain listed, redirect to a listed and to an unlisted host, a third redirect, a body over the cap, a time-out; `safeRequest`: exact host only, redirects refused |
-| `mcp-client_test.ts` | against a fake in-process MCP server (`fakeMcpServer`): JSON and SSE answers, session id and protocol header, session reuse and re-initialize after a 404, version negotiation, pagination, `isError`, JSON-RPC errors, HTTP statuses (transient / permanent / not executed), malformed answers, byte limit, time-out and abort, unsafe endpoints and redirects, the key never logged |
+| `mcp-client_test.ts` | against a fake in-process MCP server (`fakeMcpServer`): JSON and SSE answers, session id and protocol header, session reuse and re-initialize after a 404 (a failed re-open still means not executed), a per-call time limit, version negotiation, pagination, `isError`, JSON-RPC errors, HTTP statuses (transient / permanent / not executed), malformed answers, byte limit, time-out and abort, unsafe endpoints and redirects, the key never logged |
 | `suno-mcp-inspect_test.ts` | the inspect tool lists every tool and calls none; the key is never printed, even when echoed; unsafe URLs send nothing |
 | `plus_test.ts` | cached (no fetch), limited, active, lifetime (null expiry), expired, absent, promotional-only refused and accepted with `plus_counts_promotional`, 404, 500, time-out, key missing; the upper-cased id is used |
 | `provider-fake_test.ts` | every scenario of 6.6 against an injected clock; two jobs submitted in the same millisecond get different ids; the WAV is valid by `source-audio.ts`'s own reader |
-| `provider-suno_test.ts` | with a key and MCP URL, `ready()` is false and neither `fetch` nor `download` is called; the shipped binding table is unbound and the module's source names no URL or Suno host; the ready rule; with invented test bindings and a fake MCP server, `submit` / `poll` / `fetchResult` / `recover` round-trip, and `not_accepted` vs unknown is decided as 6.7 says |
+| `provider-suno_test.ts` | with a key and MCP URL, `ready()` is false and neither `fetch` nor `download` is called; the shipped binding table is unbound and the module's source names no URL or Suno host; the ready rule; with invented test bindings and a fake MCP server, `submit` / `poll` / `fetchResult` / `recover` round-trip with one session per call, each closed with `DELETE`, and `not_accepted` vs unknown is decided as 6.7 says (including an expired session whose re-open fails); a generate slower than 15 s still gets the submit window, poll and recover end inside their step window, and the download gets only the time the status call left |
 | `api_test.ts` | each action against an in-memory store: the order of the `create` steps (a cheap refusal is answered before the provider, the bucket or RevenueCat is asked; nothing is reserved when the provider is not ready), replay returns a fresh upload URL only while `awaiting_upload`, error code and HTTP status for every row of 4.9, `submit` outcomes (missing, wrong stored size or type not read, invalid, expired, unavailable, consent, day full, queued; the source is deleted for every failed outcome), `get` issues links only for a ready job of the caller and never for a reported version, a malformed cursor → `BAD_REQUEST`, `delete` and `report`; **no signed link contains the account id** |
 | `advance_test.ts` | every row of 6.5, including: nothing is sent unless the gate says `go`; an unknown submit is never submitted again; `not_accepted` three times fails with nothing started; `no_credit` pauses (suno only); `continue` carries state; results copied one per step by result id, in any order on later polls; a copy failure retried then partial `ready`; provider failure after one stored version → `ready`; a write refused after deletion removes the object; a failed job's prefix is deleted; no step logs a link, the state or the style text |
 | `apns_test.ts` (extended) | the two messages: title, body, link, thread id; equal to the `push_ready` and `push_failed` fixtures |
@@ -3673,6 +3681,10 @@ switched off and nothing a client sends or receives changed:
   (shipped state not ready; invented test bindings round-trip through a fake MCP server),
   `suno-mcp-inspect_test.ts`, and an `advance_test.ts` case that runs a job from submit to
   `ready` through the MCP adapter with the test bindings.
+- Review fixes: `submit`'s MCP calls are bounded by the submit window (`submitTimeoutMs`) rather
+  than the client's 15 s default; each provider call closes its MCP session (`DELETE`); poll,
+  recover and the status lookup run in an 18 s step window and the download gets only what is
+  left of its limit; a failed re-open after an expired session counts as not executed (6.7).
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 

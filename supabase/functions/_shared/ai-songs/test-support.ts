@@ -418,7 +418,15 @@ export function fakeMcpServer(options: FakeMcpOptions = {}) {
   const requests: FakeMcpRequest[] = [];
   const sessions = new Set<string>();
   let sessionCounter = 0;
-  const state = { initializeCount: 0, failNext: null as null | (() => Response) };
+  const state = {
+    initializeCount: 0,
+    /** Answers the next request of any kind. */
+    failNext: null as null | (() => Response),
+    /** Answers the next `tools/call` only (after its session checks). */
+    failNextCall: null as null | (() => Response),
+    /** Answers the next `initialize` only. */
+    failNextInitialize: null as null | (() => Response),
+  };
   const tools = options.tools ?? [];
 
   const json = (body: unknown, extra: Record<string, string> = {}) =>
@@ -469,6 +477,11 @@ export function fakeMcpServer(options: FakeMcpOptions = {}) {
 
     if (method === "initialize") {
       state.initializeCount++;
+      if (state.failNextInitialize) {
+        const make = state.failNextInitialize;
+        state.failNextInitialize = null;
+        return make();
+      }
       const extra: Record<string, string> = {};
       if (options.sessionId !== null) {
         const sid = `${options.sessionId ?? "session"}-${++sessionCounter}`;
@@ -507,6 +520,11 @@ export function fakeMcpServer(options: FakeMcpOptions = {}) {
       return answer(next ? { tools: page, nextCursor: next } : { tools: page });
     }
     if (method === "tools/call") {
+      if (state.failNextCall) {
+        const make = state.failNextCall;
+        state.failNextCall = null;
+        return make();
+      }
       const params = message.params as { name: string; arguments: Record<string, unknown> };
       const tool = tools.find((t) => t.name === params.name);
       if (!tool || !tool.handler) return rpcError(-32602, `Unknown tool: ${params.name}`);
@@ -610,7 +628,20 @@ export function testSunoBindings(overrides: Partial<SunoMcpBindings> = {}): Suno
 export function testGenerationServer(options: { pollsUntilDone?: number; respond?: "json" | "sse"; links?: Record<string, string> } = {}) {
   const jobs = new Map<string, { reference: string; args: Record<string, unknown>; polls: number }>();
   const uploads: string[] = [];
-  const behaviour = { generate: "accept" as "accept" | "content" | "busy" | "credits" | "hang" };
+  const behaviour = {
+    generate: "accept" as "accept" | "content" | "busy" | "credits" | "hang",
+    /** How long test_generate and test_status take to answer (they still end on abort). */
+    delayMs: 0,
+  };
+  const delay = async (signal: AbortSignal | undefined) => {
+    if (behaviour.delayMs <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([new Promise((resolve) => (timer = setTimeout(resolve, behaviour.delayMs))), hangUntilAborted(signal)]);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
   const server = fakeMcpServer({
     url: `https://${TEST_MCP_HOST}/mcp`,
     respond: options.respond,
@@ -624,8 +655,9 @@ export function testGenerationServer(options: { pollsUntilDone?: number; respond
       },
       {
         name: "test_generate",
-        handler: (args, signal) => {
+        handler: async (args, signal) => {
           if (behaviour.generate === "hang") return hangUntilAborted(signal);
+          await delay(signal);
           if (behaviour.generate !== "accept") return { isError: true, structuredContent: { reason: behaviour.generate } };
           const job = `gen-${jobs.size + 1}`;
           jobs.set(job, { reference: String(args.reference), args, polls: 0 });
@@ -634,7 +666,8 @@ export function testGenerationServer(options: { pollsUntilDone?: number; respond
       },
       {
         name: "test_status",
-        handler: (args) => {
+        handler: async (args, signal) => {
+          await delay(signal);
           const job = jobs.get(String(args.job));
           if (!job) return { isError: true, content: [{ type: "text", text: "no such job" }] };
           job.polls++;

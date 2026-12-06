@@ -8,7 +8,7 @@ import { safeDownload, UnsafeLinkError } from "./safe-fetch.ts";
 import {
   FAKE_MCP_KEY, TEST_MCP_HOST, TEST_MP3, TEST_RESULT_HOST, testGenerationServer, testSunoBindings,
 } from "./test-support.ts";
-import type { AISongRequest, ProviderDeps } from "./types.ts";
+import type { AISongRequest, DownloadLimits, ProviderDeps } from "./types.ts";
 
 const JOB = "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11";
 const MCP_URL = `https://${TEST_MCP_HOST}/mcp`;
@@ -128,17 +128,24 @@ Deno.test("suno: test bindings alone do not make the shipped adapter ready (IMPL
 
 // ------------------------------------------------------------------ round trip with a test binding table
 
-function wired(options: Parameters<typeof testGenerationServer>[0] = {}, bindings = testSunoBindings(), key = FAKE_MCP_KEY) {
+function wired(options: Parameters<typeof testGenerationServer>[0] = {}, bindings = testSunoBindings(), key = FAKE_MCP_KEY,
+               extra: { callTimeoutMs?: number; stepWindowMs?: number; now?: () => number } = {}) {
   const gen = testGenerationServer(options);
   let hosts: readonly string[] = [];
+  const downloadLimits: DownloadLimits[] = [];
   const deps: ProviderDeps = {
     fetch: gen.server.fetch,
-    now: () => 0,
-    download: (url, limits) => safeDownload(gen.cdnFetch, url, hosts, limits),
+    now: extra.now ?? (() => 0),
+    download: (url, limits) => {
+      downloadLimits.push(limits);
+      return safeDownload(gen.cdnFetch, url, hosts, limits);
+    },
   };
-  const provider = sunoProvider(key, deps, { mcpUrl: MCP_URL, bindings });
+  const provider = sunoProvider(key, deps, {
+    mcpUrl: MCP_URL, bindings, callTimeoutMs: extra.callTimeoutMs, stepWindowMs: extra.stepWindowMs,
+  });
   hosts = provider.resultHosts;
-  return { ...gen, provider };
+  return { ...gen, provider, downloadLimits };
 }
 
 for (const respond of ["json", "sse"] as const) {
@@ -160,8 +167,12 @@ for (const respond of ["json", "sse"] as const) {
     const bytes = await provider.fetchResult("gen-1", "b", { maxBytes: 1000, timeoutMs: 1000 });
     assert.deepEqual(bytes, TEST_MP3);
 
-    assert.equal(server.state.initializeCount, 1, "one MCP session per adapter object");
-    assert.deepEqual(server.methods(), ["initialize", "notifications/initialized", "tools/call", "tools/call", "tools/call", "tools/call"]);
+    // One MCP session per provider call, each closed (DELETE with its id) once the call is done.
+    const session = ["initialize", "notifications/initialized", "tools/call", "DELETE"];
+    assert.equal(server.state.initializeCount, 4);
+    assert.deepEqual(server.methods(), [...session, ...session, ...session, ...session]);
+    const deletes = server.requests.filter((r) => r.httpMethod === "DELETE").map((r) => r.headers["mcp-session-id"]);
+    assert.deepEqual(deletes, ["session-1", "session-2", "session-3", "session-4"]);
     assert.ok(server.requests.every((r) => r.headers["authorization"] === `Bearer ${FAKE_MCP_KEY}`));
     assert.deepEqual(downloads.map((d) => d.url), [`https://${TEST_RESULT_HOST}/clips/gen-1-b.mp3`]);
     assert.equal(downloads[0].headers["authorization"], undefined, "the key never goes to a result host");
@@ -206,9 +217,21 @@ Deno.test("suno: failures where nothing can have started are not_accepted; anyth
   assert.deepEqual(await wired({}, renamed).provider.submit(request(), null), { kind: "not_accepted" });
   // 429 on the generate call itself.
   const limited = wired();
-  await limited.provider.submit(request(), null);
-  limited.server.state.failNext = () => new Response("", { status: 429, headers: { "Retry-After": "90" } });
+  limited.server.state.failNextCall = () => new Response("", { status: 429, headers: { "Retry-After": "90" } });
   assert.deepEqual(await limited.provider.submit(request(), null), { kind: "not_accepted", retryAfterSeconds: 90 });
+  assert.equal(limited.jobs.size, 0);
+  // The session expired (404) on the generate call, and opening a new one failed (503): no
+  // generate call ever ran, so this is not_accepted, not unknown.
+  const expired = wired();
+  expired.server.state.failNextCall = () => new Response("", { status: 404 });
+  expired.server.state.failNextInitialize = () => new Response("", { status: 503 });
+  assert.deepEqual(await expired.provider.submit(request(), null), { kind: "not_accepted" });
+  assert.equal(expired.jobs.size, 0);
+  // The same expiry with a working re-open just generates.
+  const reopened = wired();
+  reopened.server.state.failNextCall = () => new Response("", { status: 404 });
+  assert.deepEqual(await reopened.provider.submit(request(), null), { kind: "accepted", providerJobId: "gen-1" });
+  assert.equal(reopened.server.state.initializeCount, 2);
   // The step's time limit passes while generate is in flight: unknown.
   const slow = wired();
   slow.behaviour.generate = "hang";
@@ -217,8 +240,7 @@ Deno.test("suno: failures where nothing can have started are not_accepted; anyth
   await assert.rejects(slow.provider.submit(request(controller.signal), null), /timeout/);
   // A 500 on the generate call: unknown.
   const broken = wired();
-  await broken.provider.submit(request(), null);
-  broken.server.state.failNext = () => new Response("", { status: 500 });
+  broken.server.state.failNextCall = () => new Response("", { status: 500 });
   await assert.rejects(broken.provider.submit(request(), null), /HTTP 500/);
   // An answer the binding does not know: unknown.
   const odd = testSunoBindings();
@@ -246,7 +268,54 @@ Deno.test("suno: a result link outside resultHosts is refused by the guarded dow
 });
 
 Deno.test("suno: poll failures and unknown answers", async () => {
-  const { provider } = wired();
+  const { provider, server } = wired();
   // The status tool answers isError for an unknown job: the test binding does not know that answer.
   await assert.rejects(provider.poll("gen-404"), /unknown answer/);
+  // The session is closed even when the call fails.
+  assert.deepEqual(server.methods(), ["initialize", "notifications/initialized", "tools/call", "DELETE"]);
+});
+
+// ------------------------------------------------------------------ time limits (scaled down: 1 ms here stands for 100 ms)
+
+Deno.test("suno: a generate slower than the per-call limit still gets the whole submit window", async () => {
+  // submitTimeoutMs 300 (standing for 30 s), per-call limit 150 (15 s), generate answers after 200 (20 s).
+  const { provider, behaviour, jobs, server } = wired({}, testSunoBindings({ submitTimeoutMs: 300 }), FAKE_MCP_KEY,
+                                                     { callTimeoutMs: 150 });
+  behaviour.delayMs = 200;
+  const controller = new AbortController();
+  const limit = setTimeout(() => controller.abort(new Error("submit time limit")), 300);
+  try {
+    assert.deepEqual(await provider.submit(request(controller.signal), null), { kind: "accepted", providerJobId: "gen-1" });
+  } finally {
+    clearTimeout(limit);
+  }
+  assert.equal(jobs.size, 1);
+  assert.equal(server.methods().at(-1), "DELETE", "the session is closed after submit");
+  // Outside submit the per-call limit holds: the same 200 ms status call is cut off.
+  await assert.rejects(provider.poll("gen-1"), /timeout/);
+});
+
+Deno.test("suno: poll and recover run inside their own step window", async () => {
+  const { provider, behaviour } = wired({}, testSunoBindings(), FAKE_MCP_KEY, { stepWindowMs: 100 });
+  await provider.submit(request(), null);
+  behaviour.delayMs = 1_000;
+  const started = Date.now();
+  await assert.rejects(provider.poll("gen-1"), /timeout/);
+  assert.ok(Date.now() - started < 900, "cut off by the step window, not the per-call limit");
+});
+
+Deno.test("suno: fetchResult gives the download only the time the status call left", async () => {
+  let clock = 0;
+  const { provider, downloadLimits } = wired({ pollsUntilDone: 0 }, testSunoBindings(), FAKE_MCP_KEY, {
+    now: () => (clock += 4_000) - 4_000, // the status call "takes" 4 s
+  });
+  await provider.submit(request(), null);
+  assert.deepEqual(await provider.fetchResult("gen-1", "a", { maxBytes: 1000, timeoutMs: 45_000 }), TEST_MP3);
+  assert.deepEqual(downloadLimits, [{ maxBytes: 1000, timeoutMs: 41_000 }]);
+  // Never below a second, never above the caller's limit.
+  clock = 0;
+  const late = wired({ pollsUntilDone: 0 }, testSunoBindings(), FAKE_MCP_KEY, { now: () => (clock += 60_000) - 60_000 });
+  await late.provider.submit(request(), null);
+  await late.provider.fetchResult("gen-1", "a", { maxBytes: 1000, timeoutMs: 45_000 });
+  assert.deepEqual(late.downloadLimits, [{ maxBytes: 1000, timeoutMs: 1_000 }]);
 });
