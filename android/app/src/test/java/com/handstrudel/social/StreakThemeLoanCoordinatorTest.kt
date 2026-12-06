@@ -200,17 +200,40 @@ class StreakThemeLoanCoordinatorTest {
         runCurrent()
         assertEquals("fire_ice", app.selected)
 
-        // What the root effect does when the account goes away: forget, then load for nobody.
-        app.answer = { signedOut }
-        app.daily.clear()
+        // What the root effect runs when the account goes away: forget, then load for nobody.
+        // The server is not waited for: the loan went with the account.
+        app.answer = { throw IOException("offline") }
+        app.daily.accountChanged(viewer = null, sessionRestored = true)
         runCurrent()
         assertNull(app.store.loans.last())
         assertEquals("default", app.selected)
         assertNull(app.memory.lentThemeId)
-        app.daily.refresh(viewer = null)
+
+        app.answer = { signedOut }
+        app.daily.accountChanged(viewer = null, sessionRestored = true)
         runCurrent()
         assertEquals("default", app.selected)
         assertNull(app.store.loans.last())
+    }
+
+    @Test fun anAccountNotRestoredYetDoesNotEndARememberedLoan() = runTest {
+        val prefs = InMemoryPrefsStore()
+        StreakThemeLoanMemory(prefs).update("fire_ice", WALL_AT_BOOT + HOUR)
+        val app = Launch(this, prefs, selected = "fire_ice").apply { answer = { signedOut } }
+        start(app)
+        // Right after launch nobody is signed in yet, because the saved session is still being
+        // restored. Asking the server now would be asking for nobody, and its "no loan" would
+        // end the loan of a player who is signed in.
+        app.daily.accountChanged(viewer = null, sessionRestored = false)
+        pass(10 * MINUTE)
+        assertEquals("fire_ice", app.selected)
+        assertEquals("fire_ice", app.memory.lentThemeId)
+
+        app.answer = { lending("fire_ice") }
+        app.daily.accountChanged(VIEWER, sessionRestored = true)
+        runCurrent()
+        assertEquals("fire_ice", app.selected)
+        assertEquals("fire_ice", app.store.loans.last()?.themeId)
     }
 
     @Test fun aLoanThatRanOutIsNotRememberedAgainWhileItIsStillPublished() = runTest {

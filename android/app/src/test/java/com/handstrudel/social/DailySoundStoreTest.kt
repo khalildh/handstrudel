@@ -306,6 +306,81 @@ class DailySoundStoreTest {
         assertTrue("After a load, signing out ends the loan", store.themeLoanResolved.value)
     }
 
+    // ---- The account (what the root effect runs: iOS `.task(id: auth.userId)`) ---------------
+
+    @Test fun untilTheSavedSessionIsRestoredNothingIsLoadedOrForgotten() = runTest {
+        // Right after launch the account is null because nobody has looked yet, not because the
+        // player signed out. A load for nobody would say "no streak, no loan" about them.
+        var loads = 0
+        val store = DailySoundStore(load = { loads++; today }, elapsedMs = { 0 })
+        store.accountChanged(viewer = null, sessionRestored = false)
+        assertEquals(0, loads)
+        assertFalse(store.isLoading.value)
+        assertFalse("Nobody asked the server about the loan", store.themeLoanResolved.value)
+
+        val viewer = UUID.randomUUID()
+        store.accountChanged(viewer, sessionRestored = true)
+        assertEquals(1, loads)
+        assertEquals("purple_gold", store.themeLoan.value?.themeId)
+
+        // The rule is the flag, whatever was loaded before: a null that can't be trusted yet
+        // forgets nothing.
+        store.accountChanged(viewer = null, sessionRestored = false)
+        assertEquals(1, loads)
+        assertEquals(7, store.payload.value?.streak?.current)
+        assertEquals("purple_gold", store.themeLoan.value?.themeId)
+    }
+
+    @Test fun signingOutForgetsTheStreakAtOnceThenLoadsForNobody() = runTest {
+        val anonymous = DailySoundDecodingTest.payload(""", "take_count": 1""")
+        val gate = CompletableDeferred<DailySoundPayload>()
+        var loads = 0
+        val store = DailySoundStore(load = { if (loads++ == 0) today else gate.await() }, elapsedMs = { 0 })
+        store.accountChanged(UUID.randomUUID(), sessionRestored = true)
+        assertEquals(7, store.payload.value?.streak?.current)
+        assertNotNull(store.themeLoan.value)
+
+        val leaving = launch { store.accountChanged(viewer = null, sessionRestored = true) }
+        runCurrent()
+        assertNull("Forgotten before the server has answered", store.payload.value)
+        assertNull("The loan went with the account", store.themeLoan.value)
+        assertTrue(store.isLoading.value)
+        gate.complete(anonymous)
+        leaving.join()
+        assertEquals(2, loads)
+        assertEquals(1, store.payload.value?.takeCount)
+        assertNull(store.payload.value?.streak)
+        assertNull(store.themeLoan.value)
+    }
+
+    @Test fun signingOutOfflineStillForgetsTheStreak() = runTest {
+        var offline = false
+        val store = DailySoundStore(load = { if (offline) throw IOException("offline") else today }, elapsedMs = { 0 })
+        store.accountChanged(UUID.randomUUID(), sessionRestored = true)
+        offline = true
+        store.accountChanged(viewer = null, sessionRestored = true)
+        assertNull(store.payload.value)
+        assertNull(store.themeLoan.value)
+        assertTrue(store.loadFailed.value)
+    }
+
+    @Test fun anAccountIsLoadedOnceInThirtySeconds() = runTest {
+        var loads = 0
+        var elapsed = 0L
+        val store = DailySoundStore(load = { loads++; today }, elapsedMs = { elapsed })
+        val viewer = UUID.randomUUID()
+        store.accountChanged(viewer, sessionRestored = true)
+        // The root effect runs again whenever the UI is rebuilt.
+        elapsed += 29_999
+        store.accountChanged(viewer, sessionRestored = true)
+        assertEquals(1, loads)
+        elapsed += 1
+        store.accountChanged(viewer, sessionRestored = true)
+        assertEquals(2, loads)
+        store.accountChanged(UUID.randomUUID(), sessionRestored = true)
+        assertEquals("Another account never reuses the load before", 3, loads)
+    }
+
     @Test fun aStreakWithoutAGrantLendsNothing() = runTest {
         val store = DailySoundStore(load = { streak("""{"current": 3, "alive": true}""") }, elapsedMs = { 0 })
         store.refresh(UUID.randomUUID())

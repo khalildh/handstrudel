@@ -113,6 +113,21 @@ class DailySoundStore(
         doRefresh(viewer, maxAgeSeconds, afterPost = false)
 
     /**
+     * The signed-in account is now [viewer], or nobody (iOS `ContentView`'s
+     * `.task(id: auth.userId)`): forget the streak of a player who signed out, then load for
+     * [viewer] unless that was done in the last [ACCOUNT_MAX_AGE_SECONDS].
+     *
+     * Android restores the saved session after launch. Until it has ([sessionRestored]), a null
+     * [viewer] is not "signed out" yet: nothing is forgotten, and nothing is loaded for nobody
+     * (a load for nobody would say "no streak, no loan" about a player who is signed in).
+     */
+    suspend fun accountChanged(viewer: UUID?, sessionRestored: Boolean) {
+        if (!sessionRestored) return
+        if (viewer == null) clear()
+        refresh(viewer = viewer, maxAgeSeconds = ACCOUNT_MAX_AGE_SECONDS)
+    }
+
+    /**
      * [viewer] just published a post, which may be today's take, so the server's answer changed
      * a moment ago. Always reloads; and when a load is already on its way, loads once more after
      * it, because that one may have been answered before the take was counted. (iOS has no such
@@ -187,6 +202,11 @@ class DailySoundStore(
         val today = _payload.value?.sound?.setup ?: return false
         if (isStale) return false
         return setup.isSameDailySound(today)
+    }
+
+    companion object {
+        /** iOS `refresh(viewer: auth.userId, maxAge: 30)`. */
+        const val ACCOUNT_MAX_AGE_SECONDS = 30.0
     }
 }
 

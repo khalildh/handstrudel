@@ -47,7 +47,8 @@ object DiscoverySlots {
 
     /**
      * Root of `HandStrudelApp`, composed for the whole life of the UI: the daily refresh on
-     * account change and after a post, and the streak theme loan.
+     * account change, and the streak theme loan. (The refresh after a published post does not
+     * wait for the UI: `DiscoveryLaunch.start` runs it for the life of the process.)
      */
     @Composable
     fun RootEffects() {

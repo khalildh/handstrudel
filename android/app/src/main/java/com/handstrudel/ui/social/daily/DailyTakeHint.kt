@@ -69,11 +69,7 @@ fun DailyRootEffects() {
     val authReady by discovery.authInitialized.collectAsState()
 
     // Until the saved session is restored, a null user is not "signed out" yet.
-    LaunchedEffect(userId, authReady) {
-        if (!authReady) return@LaunchedEffect
-        if (userId == null) daily.clear()
-        daily.refresh(viewer = userId, maxAgeSeconds = 30.0)
-    }
+    LaunchedEffect(userId, authReady) { daily.accountChanged(viewer = userId, sessionRestored = authReady) }
 
     LaunchedEffect(discovery, services) {
         StreakThemeLoanCoordinator(
