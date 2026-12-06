@@ -116,15 +116,19 @@ $$;
 create function pg_temp.job(id uuid) returns public.ai_song_jobs language sql as $$
   select j from public.ai_song_jobs j where j.id = $1
 $$;
--- HTTP calls queued by pg_net in this transaction; -1 if the queue cannot be read here.
-create function pg_temp.http_calls() returns bigint language plpgsql as $$
+-- HTTP calls pg_net has queued since this test began. Null if its queue cannot be read here.
+create function pg_temp.http_queue() returns bigint language plpgsql as $$
 declare n bigint;
 begin
   execute 'select count(*) from net.http_request_queue' into n;
   return n;
 exception when others then
-  return -1;
+  return null;
 end
+$$;
+create temporary table http_baseline on commit drop as select pg_temp.http_queue() as n;
+create function pg_temp.http_calls() returns bigint language sql as $$
+  select pg_temp.http_queue() - (select n from http_baseline)
 $$;
 create function pg_temp.store_worker_secrets() returns boolean language plpgsql as $$
 begin
