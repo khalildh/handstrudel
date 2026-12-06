@@ -32,17 +32,15 @@ import java.util.UUID
 /** The panel's behaviour (iOS `MakeInstrumentPanel` actions) with a fake function, store and engine. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class MakeInstrumentModelTest {
-    private class FakeEngine : MakeInstrumentModel.Engine {
+    private open class FakeEngine : MakeInstrumentModel.Engine {
         val played = mutableListOf<Pair<InstrumentDocument, UUID?>>()
         val playedSpecs = mutableListOf<InstrumentSpec>()
         var appliedKey: MusicKey? = null
         var appliedScale: ScaleSelection? = null
-        var bpm: Double? = null
         override fun playInstrument(document: InstrumentDocument, sourceVideoId: UUID?) { played += document to sourceVideoId }
         override fun playInstrument(spec: InstrumentSpec) { playedSpecs += spec }
         override fun setKey(key: MusicKey) { appliedKey = key }
         override fun setScale(scale: ScaleSelection) { appliedScale = scale }
-        override fun setManualBPM(bpm: Double) { this.bpm = bpm }
     }
 
     /** Answers each request in turn; records what was asked. */
@@ -453,14 +451,16 @@ class MakeInstrumentModelTest {
     // ---- Suggestion ----
 
     @Test
-    fun testSuggestionAppliesKeyScaleAndTempoAndHides() = runTest {
+    fun testSuggestionAppliesKeyAndScaleAndHides() = runTest {
         val h = Harness(this, generator = FakeGenerator(success(suggestion = """{"key":"D","scale":"Minor","bpm":70}""")))
         h.model.makeExample("a"); advanceUntilIdle()
         assertNotNull(h.state.pendingSuggestion)
         h.model.applySuggestion()
         assertEquals(MusicKey.D, h.engine.appliedKey)
         assertEquals(ScaleSelection.BuiltIn(Scale.MINOR), h.engine.appliedScale)
-        assertEquals(70.0, h.engine.bpm!!, 0.0)
+        // The tempo is not applied: on iOS `engine.bpm` is a display value the UI timer
+        // overwrites at once (MakeInstrumentModel.applySuggestion). The fake engine has no
+        // tempo setter, so nothing here can change it.
         assertNull("the button hides", h.state.pendingSuggestion)
         assertEquals("Applied D Minor · 70 BPM.", h.state.message)
         assertEquals("the instrument stays the same", 1, h.engine.played.size)
@@ -474,7 +474,6 @@ class MakeInstrumentModelTest {
         free.model.applySuggestion()
         assertEquals(MusicKey.E, free.engine.appliedKey)
         assertNull("a Pro scale is skipped without Pro", free.engine.appliedScale)
-        assertNull(free.engine.bpm)
         assertEquals("Applied E Phrygian.", free.state.message)
 
         val pro = Harness(this, generator = FakeGenerator(success(suggestion = suggestion)), pro = true)
@@ -492,6 +491,19 @@ class MakeInstrumentModelTest {
         assertNull(h.state.pendingSuggestion)
         h.model.regenerate(); advanceUntilIdle()
         assertNotNull(h.state.pendingSuggestion)
+    }
+
+    @Test
+    fun testAnEngineThatThrowsWhilePlayingStopsTheSpinner() = runTest {
+        val engine = object : FakeEngine() {
+            override fun playInstrument(document: InstrumentDocument, sourceVideoId: UUID?) = throw IllegalStateException("boom")
+        }
+        val model = MakeInstrumentModel(FakeGenerator(), FakeMyInstruments(), engine, { false },
+            AIInstrumentSettings(InMemoryPrefsStore()).also { it.setConsented(true) }, this)
+        model.makeExample("x")
+        advanceUntilIdle()
+        assertFalse(model.state.value.generating)
+        assertEquals(AIInstrumentError.Unreachable.text, model.state.value.message)
     }
 
     // ---- Where it shows ----

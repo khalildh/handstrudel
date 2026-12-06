@@ -15,6 +15,7 @@ import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.instruments.InstrumentSpec
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.ScaleSelection
+import com.handstrudel.remote.RemoteValues
 import com.handstrudel.social.instruments.MyInstrument
 import com.handstrudel.social.instruments.MyInstrumentsApi
 import kotlinx.coroutines.CancellationException
@@ -89,7 +90,6 @@ class MakeInstrumentModel(
         fun playInstrument(spec: InstrumentSpec)
         fun setKey(key: MusicKey)
         fun setScale(scale: ScaleSelection)
-        fun setManualBPM(bpm: Double)
 
         companion object {
             fun of(engine: StudioEngine): Engine = object : Engine {
@@ -98,7 +98,6 @@ class MakeInstrumentModel(
                 override fun playInstrument(spec: InstrumentSpec) = engine.playInstrument(spec)
                 override fun setKey(key: MusicKey) = engine.setKey(key)
                 override fun setScale(scale: ScaleSelection) = engine.setScale(scale)
-                override fun setManualBPM(bpm: Double) = engine.setManualBPM(bpm)
             }
         }
     }
@@ -179,7 +178,17 @@ class MakeInstrumentModel(
                 Result.failure(e)
             }
             outcome.fold(
-                onSuccess = { generated -> show(generated, original) },
+                onSuccess = { generated ->
+                    try {
+                        show(generated, original)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // iOS's catch-all: nothing on this path is expected to throw, but if the
+                        // store or the engine does, the panel stops spinning and says so.
+                        _state.update { it.copy(generating = false, message = AIInstrumentError.Unreachable.text) }
+                    }
+                },
                 onFailure = { error ->
                     val message = when (error) {
                         AIInstrumentError.SignInRequired -> SIGN_IN_MESSAGE
@@ -240,11 +249,20 @@ class MakeInstrumentModel(
             } catch (_: Exception) {
                 // The store reports its own failures through `syncError`.
             }
-            myInstruments.syncError.value?.let { error -> _state.update { it.copy(message = error) } }
+            runCatching { myInstruments.syncError.value }.getOrNull()
+                ?.let { error -> _state.update { it.copy(message = error) } }
         }
     }
 
-    /** The suggestion changes the player's own settings, never the instrument. */
+    /**
+     * The suggestion changes the player's own settings, never the instrument.
+     *
+     * The tempo is not applied, as on iOS 1.0.3: `MakeInstrumentPanel.apply` sets `engine.bpm`,
+     * a display value that the engine's UI timer overwrites with the smoothed tempo within
+     * 125 ms (`EngineController.swift` 1224), so the player's tempo never changes and nothing is
+     * saved. Android mirrors that (ported as it is, reported). If iOS is fixed to set
+     * `manualBPM`, apply `suggestion.bpm` here through `StudioEngine.setManualBPM`.
+     */
     fun applySuggestion() {
         val suggestion = _state.value.pendingSuggestion ?: return
         suggestion.musicKey?.let(engine::setKey)
@@ -252,7 +270,6 @@ class MakeInstrumentModel(
             val choice = ScaleSelection.BuiltIn(scale)
             if (!choice.isPremium || hasProAccess()) engine.setScale(choice)
         }
-        suggestion.bpm?.let { engine.setManualBPM(it.toDouble()) }
         _state.update { it.copy(appliedSuggestion = true, message = "Applied ${suggestion.summary}.") }
     }
 
@@ -275,6 +292,21 @@ class MakeInstrumentModel(
 
 /** iOS `ContentView.canMakeInstrument`, on plain values. */
 object MakeInstrumentAvailability {
+    /**
+     * Everything `AiSlots.canMakeInstrument` reads, on plain values: the remote key (or, in
+     * debug builds, the forced toggle), the mode and the capture state.
+     */
+    fun canMakeInstrument(
+        remote: RemoteValues,
+        force: Boolean,
+        debug: Boolean,
+        mode: StudioMode,
+        capture: CaptureState,
+    ): Boolean = canMakeInstrument(AIInstrumentSettings.enabled(remote, force, debug), mode, capture)
+
+    /** The wheel instrument on stage, which the "My instruments" row highlights. */
+    fun highlightedId(engine: StudioEngine): String = engine.wheelInstrument.id
+
     /**
      * "Make an instrument" shows on the Scale and Split wheels when the remote flag (or the debug
      * override) turns it on, outside recording: not while a take runs, while the recorder is

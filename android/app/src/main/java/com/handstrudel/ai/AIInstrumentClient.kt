@@ -1,7 +1,10 @@
 package com.handstrudel.ai
 
+import com.handstrudel.BuildConfig
 import com.handstrudel.instruments.InstrumentSpec
 import com.handstrudel.social.SocialServices
+import com.handstrudel.social.data.HttpTransport
+import com.handstrudel.social.data.OkHttpTransport
 import com.handstrudel.social.data.SupabaseRest
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
@@ -71,11 +74,32 @@ class AIInstrumentClient(
          * social not configured (no [SocialServices]) or signed out there is no token, so every
          * call ends in [AIInstrumentError.SignInRequired] before anything is sent (the REST
          * helper would otherwise fall back to the anon key).
+         *
+         * Debug builds with a loopback endpoint stored ([AIInstrumentSettings.debugEndpoint])
+         * call that instead, with its fixed token and the anon key `ai-instrument-fixture`
+         * (iOS `SupabaseEndpoint.live` under `#if DEBUG`).
          */
-        fun live(): AIInstrumentClient = AIInstrumentClient(
-            token = { SocialServices.current?.auth?.accessToken()?.takeIf { it.isNotEmpty() } },
-            backend = SupabaseAIInstrumentBackend(),
-        )
+        fun live(
+            settings: AIInstrumentSettings = AIInstruments.settings,
+            debug: Boolean = BuildConfig.DEBUG,
+            transport: () -> HttpTransport = { OkHttpTransport() },
+        ): AIInstrumentClient {
+            settings.debugEndpoint(debug)?.let { endpoint ->
+                return AIInstrumentClient(
+                    token = { endpoint.token },
+                    backend = SupabaseAIInstrumentBackend(
+                        rest = { SupabaseRest(endpoint.baseUrl, DEBUG_ANON_KEY, transport()) { endpoint.token } },
+                    ),
+                )
+            }
+            return AIInstrumentClient(
+                token = { SocialServices.current?.auth?.accessToken()?.takeIf { it.isNotEmpty() } },
+                backend = SupabaseAIInstrumentBackend(),
+            )
+        }
+
+        /** iOS's anon key for the loopback mock. */
+        const val DEBUG_ANON_KEY = "ai-instrument-fixture"
 
         /**
          * iOS `decode(_:status:)`: turn a response into an instrument, through the same loader as

@@ -3,7 +3,9 @@ package com.handstrudel.ui.studio.ai
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -76,6 +79,12 @@ private val PanelShape = RoundedCornerShape(22.dp)
 private val FieldShape = RoundedCornerShape(12.dp)
 private val Capsule = RoundedCornerShape(50)
 
+/** When the panel's exit animation is over and the stage can remove it. */
+internal object PanelExit {
+    fun finished(targetVisible: Boolean, currentVisible: Boolean, idle: Boolean): Boolean =
+        !targetVisible && !currentVisible && idle
+}
+
 /** iOS `MakeInstrumentPanel.body`. [highlightedId] is the id of the wheel instrument on stage. */
 @Composable
 fun MakeInstrumentPanel(
@@ -87,8 +96,15 @@ fun MakeInstrumentPanel(
 ) {
     val state by model.state.collectAsState()
     // iOS `.transition(.move(edge: .bottom).combined(with: .opacity))`.
+    // The panel's own Close and "Not now" slide it out before [onClose] removes it, so it leaves
+    // the way it came. (Closing from the stage's sparkles button removes it at once: the stage
+    // owns that toggle.)
     val appear = remember { MutableTransitionState(false).apply { targetState = true } }
-    AnimatedVisibility(appear, enter = slideInVertically { it } + fadeIn()) {
+    val close: () -> Unit = { appear.targetState = false }
+    if (PanelExit.finished(appear.targetState, appear.currentState, appear.isIdle)) {
+        LaunchedEffect(Unit) { onClose() }
+    }
+    AnimatedVisibility(appear, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
         Column(
             modifier.fillMaxWidth().imePadding()
                 .clip(PanelShape)
@@ -98,9 +114,9 @@ fun MakeInstrumentPanel(
                 .testTag("make-instrument-panel"),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Header(onClose)
+            Header(close)
             when (state.phase) {
-                MakeInstrumentPhase.CONSENT -> Consent(onDecline = onClose, onAccept = model::acceptConsent)
+                MakeInstrumentPhase.CONSENT -> Consent(onDecline = close, onAccept = model::acceptConsent)
                 MakeInstrumentPhase.GENERATING -> Generating()
                 MakeInstrumentPhase.RESULT -> state.result?.let { ResultView(model, state, it) }
                 MakeInstrumentPhase.PROMPT -> PromptView(model, state, myInstruments, highlightedId)

@@ -52,8 +52,7 @@ object AiSlots {
         val remote by RemoteKeys.values.collectAsState()
         // Collected so that flipping the debug toggle recomposes the stage.
         val force by settings.forceAIInstruments.collectAsState()
-        val enabled = (BuildConfig.DEBUG && force) || settings.enabled(remote, BuildConfig.DEBUG)
-        return MakeInstrumentAvailability.canMakeInstrument(enabled, mode, capture)
+        return MakeInstrumentAvailability.canMakeInstrument(remote, force, BuildConfig.DEBUG, mode, capture)
     }
 
     /**
@@ -99,7 +98,7 @@ object AiSlots {
         // `wheelInstrument` follows the custom instrument and the mode.
         val custom by engine.customInstrument.collectAsState()
         val mode by engine.mode.collectAsState()
-        val highlighted = remember(custom, mode) { engine.wheelInstrument.id }
+        val highlighted = remember(custom, mode) { MakeInstrumentAvailability.highlightedId(engine) }
         Panel(model = model, myInstruments = items, highlightedId = highlighted, onClose = onClose, modifier = modifier)
     }
 
