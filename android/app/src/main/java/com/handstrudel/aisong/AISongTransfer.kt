@@ -51,12 +51,7 @@ class OkHttpAISongTransfer(
             if (!it.isSuccessful) throw IOException("Download failed (${it.code}).")
             val body = it.body ?: throw IOException("Empty download.")
             withContext(Dispatchers.IO) {
-                val temp = File(to.parentFile, to.name + ".part")
-                temp.outputStream().use { out -> body.byteStream().use { input -> input.copyTo(out) } }
-                if (!temp.renameTo(to)) {
-                    temp.delete()
-                    throw IOException("Couldn't keep the download.")
-                }
+                writeAtomically(to) { out -> body.byteStream().use { input -> input.copyTo(out) } }
             }
         }
     }
@@ -86,6 +81,22 @@ class OkHttpAISongTransfer(
 
     private companion object {
         const val SEGMENT = 64L * 1024
+    }
+}
+
+/**
+ * Writes [to] through `<name>.part` and renames it into place, so a reader never sees half a
+ * file. On any failure (a dropped connection, a timeout, the coroutine cancelled because the
+ * sheet closed) the temporary file is deleted and the error is rethrown.
+ */
+internal fun writeAtomically(to: File, write: (java.io.OutputStream) -> Unit) {
+    val temp = File(to.parentFile, to.name + ".part")
+    try {
+        temp.outputStream().use(write)
+        if (!temp.renameTo(to)) throw IOException("Couldn't keep the download.")
+    } catch (e: Throwable) {
+        temp.delete()
+        throw e
     }
 }
 

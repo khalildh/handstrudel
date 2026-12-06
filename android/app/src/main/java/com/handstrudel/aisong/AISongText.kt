@@ -64,6 +64,8 @@ object AISongText {
     const val SHARE = "Share"
     const val SAVED = "Saved."
     const val DOWNLOAD_FAILED = "Couldn't load this version. Try again."
+    /** The bytes could not be written where the player chose (2.11 names no copy for it). */
+    const val SAVE_FAILED = "Couldn't save this version. Try again."
     const val REPORT = "Report a problem"
     const val DELETE = "Delete AI song"
     const val DELETE_TITLE = "Delete this AI song?"

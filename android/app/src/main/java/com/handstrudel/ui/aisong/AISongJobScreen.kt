@@ -156,7 +156,7 @@ private fun WaitingContent(job: AISongJob, cantCheck: Boolean, onClose: () -> Un
     val pushes = com.handstrudel.push.PushConfig.isConfigured &&
         androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
     AISongPage(tag = "ai-song-waiting") {
-        Text(AISongText.WAITING_TITLE, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
+        AISongPageTitle(AISongText.WAITING_TITLE)
         LinearProgressIndicator(
             Modifier.fillMaxWidth().semantics { contentDescription = AISongText.WAITING_TITLE },
             color = palette.accent,
@@ -178,8 +178,7 @@ private fun FailedContent(job: AISongJob, onClose: () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
     AISongPage(tag = "ai-song-failed") {
-        Text(AISongText.FAILED_TITLE, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.semantics { heading() })
+        AISongPageTitle(AISongText.FAILED_TITLE)
         AnnouncedText(AISongText.failureText(job.failure, job.isFake))
         val current = status
         if (current != null && current.available) current.allowance?.let { SecondaryText(AISongText.allowanceLine(it)) }
@@ -251,14 +250,33 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
     var position by remember { mutableStateOf(0.0) }
     var length by remember { mutableStateOf<Double?>(null) }
     val loading = remember { mutableStateMapOf<Int, Boolean>() }
+    // `playing` follows what the player will do, not only what it is doing: a transient focus
+    // loss (a call) suspends playback but keeps playWhenReady, and the player resumes by itself,
+    // so the button keeps offering Pause; anything that stops it for good clears it.
     DisposableEffect(player) {
         val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying && player.playbackState == Player.STATE_ENDED) playing = null
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                if (!playWhenReady) playing = null // paused, or focus lost for good, or headphones out
+            }
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) playing = null
+            }
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                playing = null
+                message = AISongText.DOWNLOAD_FAILED
             }
         }
         player.addListener(listener)
         onDispose { player.removeListener(listener) }
+    }
+    // Nothing plays with the app in the background: there is no notification or control for it.
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, player) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) player.pause()
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
     }
     LaunchedEffect(playing) {
         while (playing != null) {
@@ -268,19 +286,29 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
         }
     }
 
-    var pendingSave by remember { mutableStateOf<File?>(null) }
+    // The downloaded file's path survives the activity being recreated while the picker is up.
+    var pendingSave by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val saveLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val source = pendingSave
+        val source = pendingSave?.let(::File)?.takeIf { it.isFile }
         pendingSave = null
         val uri = result.data?.data
-        if (result.resultCode != Activity.RESULT_OK || uri == null || source == null) return@rememberLauncherForActivityResult
+        if (result.resultCode != Activity.RESULT_OK || uri == null) return@rememberLauncherForActivityResult
+        val resolver = context.applicationContext.contentResolver
+        // The picker has already made the document: never leave it empty in the player's folder.
+        if (source == null) {
+            runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+            showToast(context, AISongText.SAVE_FAILED)
+            return@rememberLauncherForActivityResult
+        }
         scope.launch {
             val ok = withContext(Dispatchers.IO) {
-                runCatching {
-                    context.contentResolver.openOutputStream(uri)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
+                val copied = runCatching {
+                    resolver.openOutputStream(uri)!!.use { out -> source.inputStream().use { it.copyTo(out) } }
                 }.isSuccess
+                if (!copied) runCatching { android.provider.DocumentsContract.deleteDocument(resolver, uri) }
+                copied
             }
-            showToast(context, if (ok) AISongText.SAVED else AISongText.DOWNLOAD_FAILED)
+            showToast(context, if (ok) AISongText.SAVED else AISongText.SAVE_FAILED)
         }
     }
 
@@ -315,8 +343,7 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
 
     AISongPage(tag = "ai-song-result") {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(AISongText.RESULT_TITLE, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.weight(1f).semantics { heading() })
+            AISongPageTitle(AISongText.RESULT_TITLE, Modifier.weight(1f))
             Box {
                 IconButton(onClick = { menu = true }, modifier = Modifier.size(48.dp).testTag("ai-song-menu")) {
                     Icon(Icons.Filled.MoreVert, AISongText.MORE, tint = palette.accent)
@@ -384,7 +411,7 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
                         if (status?.save == true) IosBorderedButton(
                             onClick = {
                                 act(version) { file ->
-                                    pendingSave = file
+                                    pendingSave = file.absolutePath
                                     val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
                                         .setType(version.contentType).putExtra(Intent.EXTRA_TITLE, file.name)
                                     runCatching { saveLauncher.launch(intent) }
