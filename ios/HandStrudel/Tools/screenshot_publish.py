@@ -10,9 +10,10 @@ collect (macOS only: uses xcresulttool and sips)
     taken from <direct>/<screen>.png, which the suite also writes.
 
 index (anywhere)
-    Writes <out>/index.md: the source commit and one row per screen. With --baseline (a folder holding the
-    files of the branch ci-screens/iphone-baseline) and Pillow installed, every iPhone image is compared with
-    the baseline image of the same name.
+    With Pillow installed, first rewrites the images that carry an EXIF orientation (the landscape ones) so
+    that their pixels are upright. Then writes <out>/index.md: the source commit and one row per screen.
+    With --baseline (a folder holding the files of the branch ci-screens/iphone-baseline) and Pillow
+    installed, every iPhone image is compared with the baseline image of the same name.
 """
 import argparse
 import datetime
@@ -116,7 +117,33 @@ def compare(new, old):
     return "same" if changed <= PIXEL_SHARE else "CHANGED (%.1f%% of pixels)" % (changed * 100)
 
 
+def make_upright(folder):
+    """Rewrites every published image that carries an EXIF orientation so that its pixels are upright.
+
+    A simulator screenshot taken in landscape is stored turned, with a tag that says so, and sips keeps
+    both. Not every tool reads the tag. Needs Pillow; without it the images stay as they are.
+    """
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        print("index: Pillow is missing, so landscape images keep their EXIF orientation")
+        return
+    turned = 0
+    for name in sorted(os.listdir(folder)):
+        if not PUBLISHED.match(name):
+            continue
+        path = os.path.join(folder, name)
+        with Image.open(path) as image:
+            if image.getexif().get(0x0112, 1) in (None, 1):
+                continue
+            upright = ImageOps.exif_transpose(image).convert("RGB")
+        upright.save(path, "JPEG", quality=80)
+        turned += 1
+    print("index: turned %d images upright" % turned)
+
+
 def index(arguments):
+    make_upright(arguments.out)
     moving = set()
     listing = os.path.join(HERE, "screenshot_nongating.txt")
     if os.path.isfile(listing):

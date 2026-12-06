@@ -160,10 +160,13 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/baseline" "$SHOTS_OUT"
           if git fetch --depth 1 origin "refs/heads/ci-screens/iphone-baseline"; then
-            git archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/baseline"
+            # From the repository root: in a subfolder, git archive packs only that subfolder, which the
+            # baseline commit does not have.
+            git -C "$GITHUB_WORKSPACE" archive FETCH_HEAD | tar -x -C "$RUNNER_TEMP/baseline"
           else
             echo "No branch ci-screens/iphone-baseline yet."
           fi
+          echo "Baseline images: $(find "$RUNNER_TEMP/baseline" -name '*.jpg' | wc -l | tr -d ' ')"
           python_bin=python3
           if python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow; then
             python_bin="$RUNNER_TEMP/venv/bin/python3"
