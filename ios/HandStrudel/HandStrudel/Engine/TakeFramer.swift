@@ -1,0 +1,141 @@
+import CoreGraphics
+import Foundation
+
+// Owner: stage (the pure parts are written by the foundation; stage implements `reframe` and the reframe
+// task in `RecordingDrafts`). docs/ipad-native.md, section 2.7.
+
+/// Decides which part of the window is the take and how it becomes a portrait video.
+/// A take made on an iPhone is never touched: its plan is `.none`.
+enum TakeFramer {
+    enum Plan: Equatable {
+        /// Leave the file alone.
+        case none
+        /// Plain crop, then scale.
+        case crop(output: CGSize)
+        /// The region fitted at `inset` over a blurred fill.
+        case letterbox(output: CGSize, inset: CGRect)
+    }
+
+    /// What ReplayKit turned out to have recorded.
+    enum Capture: Equatable {
+        /// The app's window; `crop` is in video pixels.
+        case window(crop: CGRect)
+        /// The whole screen; `crop` is in video pixels.
+        case screen(crop: CGRect)
+        /// Neither shape matches.
+        case unknown
+    }
+
+    enum ReframeError: Error {
+        /// `reframe` is still the foundation's stub.
+        case notImplemented
+    }
+
+    /// 9:19.5, the shape of an iPhone take.
+    static let phoneOutput = CGSize(width: 720, height: 1560)
+    /// 9:16. A region no wider than this is only cropped.
+    static let widestPlainAspect: CGFloat = 0.5625
+    static let frameRate: Int32 = 30
+    /// The canvas width at which the watermark has its iPhone size.
+    static let watermarkReferenceWidth: CGFloat = 390
+    /// How far the recorded video's aspect may be from the window's or the screen's and still match it.
+    static let captureAspectTolerance: CGFloat = 0.02
+
+    /// The part of the canvas that is recorded, in window coordinates.
+    static func takeRegion(canvas: CGRect, surface: StageLayout.Surface) -> CGRect {
+        guard canvas.width > 0, canvas.height > 0 else { return canvas }
+        if canvas.width / canvas.height <= widestPlainAspect { return canvas }
+        if surface == .wheel, canvas.width > canvas.height {
+            // The wheel is a circle in the middle of the canvas: take the centred square around it.
+            return CGRect(x: canvas.minX + (canvas.width - canvas.height) / 2, y: canvas.minY,
+                          width: canvas.height, height: canvas.height)
+        }
+        return canvas
+    }
+
+    static func plan(region: CGRect, window: CGSize) -> Plan {
+        guard region.width > 0, region.height > 0 else { return .none }
+        let aspect = region.width / region.height
+        let wholeWindow = abs(region.minX) <= 0.5 && abs(region.minY) <= 0.5
+            && abs(region.maxX - window.width) <= 0.5 && abs(region.maxY - window.height) <= 0.5
+        if wholeWindow, aspect <= widestPlainAspect { return .none }
+        return scaledPlan(aspect: aspect)
+    }
+
+    /// 1 for `.none`; otherwise the factor that makes the mark the same share of the finished video as on an iPhone.
+    static func watermarkScale(plan: Plan, region: CGRect) -> CGFloat {
+        plan == .none ? 1 : region.width / watermarkReferenceWidth
+    }
+
+    static func capture(_ pending: PendingReframe, videoSize: CGSize) -> Capture {
+        guard videoSize.width > 0, videoSize.height > 0 else { return .unknown }
+        let videoAspect = videoSize.width / videoSize.height
+        func matches(_ size: CGSize) -> Bool {
+            guard size.width > 0, size.height > 0 else { return false }
+            let aspect = size.width / size.height
+            return abs(videoAspect - aspect) / aspect <= captureAspectTolerance
+        }
+        func scaled(_ rect: CGRect, by factor: CGFloat) -> CGRect {
+            CGRect(x: rect.minX * factor, y: rect.minY * factor, width: rect.width * factor, height: rect.height * factor)
+        }
+        let window = Capture.window(crop: scaled(pending.region, by: videoSize.width / max(pending.windowSize.width, 1)))
+        let inScreen = pending.region.offsetBy(dx: pending.windowFrameInScreen.minX, dy: pending.windowFrameInScreen.minY)
+        let screen = Capture.screen(crop: scaled(inScreen, by: videoSize.width / max(pending.screenSize.width, 1)))
+        switch (matches(pending.windowSize), matches(pending.screenSize)) {
+        case (true, false): return window
+        case (false, true): return screen
+        case (false, false): return .unknown
+        case (true, true):
+            // A full-screen window (the two crops are then equal) or a smaller window with the screen's
+            // shape: the pixel width tells them apart.
+            let windowError = abs(pending.windowSize.width * pending.displayScale - videoSize.width)
+            let screenError = abs(pending.screenSize.width * pending.displayScale - videoSize.width)
+            return windowError <= screenError ? window : screen
+        }
+    }
+
+    /// The whole frame, used when the capture is `.unknown`: letterboxed when it is wider than 9:16, left alone otherwise.
+    static func fallbackPlan(videoSize: CGSize) -> Plan {
+        guard videoSize.width > 0, videoSize.height > 0 else { return .none }
+        let aspect = videoSize.width / videoSize.height
+        return aspect <= widestPlainAspect ? .none : scaledPlan(aspect: aspect)
+    }
+
+    /// True when the stage changed size during a take by more than a point either way.
+    static func shouldEndTake(sizeAtStart: CGSize, sizeNow: CGSize) -> Bool {
+        abs(sizeAtStart.width - sizeNow.width) > 1 || abs(sizeAtStart.height - sizeNow.height) > 1
+    }
+
+    /// Writes the cropped (and, for `.letterbox`, fitted over blur) take to `output`.
+    /// The foundation's stub: the stage workstream replaces the body (section 2.7, item 6).
+    static func reframe(source: URL, crop: CGRect, plan: Plan, to output: URL,
+                        progress: @escaping (Double) -> Void) async throws {
+        throw ReframeError.notImplemented
+    }
+
+    /// 720 wide and `720 / aspect` high, rounded to the nearest even number; cropped when the region is
+    /// no wider than 9:16, fitted into the phone shape otherwise.
+    private static func scaledPlan(aspect: CGFloat) -> Plan {
+        let height = 2 * (phoneOutput.width / aspect / 2).rounded()
+        if aspect <= widestPlainAspect {
+            return .crop(output: CGSize(width: phoneOutput.width, height: height))
+        }
+        return .letterbox(
+            output: phoneOutput,
+            inset: CGRect(x: 0, y: (phoneOutput.height - height) / 2, width: phoneOutput.width, height: height))
+    }
+}
+
+/// Everything needed to reframe a take later. Stored in the draft before capture starts.
+struct PendingReframe: Codable, Equatable {
+    /// The take region, in window points.
+    var region: CGRect
+    /// In points.
+    var windowSize: CGSize
+    /// In points, in the screen's coordinate space.
+    var windowFrameInScreen: CGRect
+    /// In points.
+    var screenSize: CGSize
+    var displayScale: CGFloat
+    var attempts: Int = 0
+}
