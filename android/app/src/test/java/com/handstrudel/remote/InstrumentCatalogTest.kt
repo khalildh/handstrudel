@@ -6,6 +6,7 @@ import com.handstrudel.instruments.InstrumentLibrary
 import com.handstrudel.instruments.InstrumentSpec
 import com.handstrudel.remote.InstrumentCatalog.SkipReason
 import com.handstrudel.support.SharedFiles
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -23,6 +24,7 @@ import org.junit.Test
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
+import java.util.concurrent.Executors
 
 /**
  * iOS `InstrumentCatalogTests`: validation with the bundled loader, version skipping, merge
@@ -208,10 +210,17 @@ class InstrumentCatalogTest {
             }
             if (accepted != expected) failures += "${file.name}: expected accepted=$expected"
         }
-        if (pendingInLoader.isNotEmpty()) println("Loader does not meet these fixtures yet (format): $pendingInLoader")
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
-        // Every format-1 fixture is already decided by the real loader.
-        assertTrue(pendingInLoader.toString(), pendingInLoader.none { !it.startsWith("v2-") })
+        // The exemption is pinned to exactly the fixtures format's stub cannot decide yet, so any
+        // change in the loader fails here and no other fixture can hide behind it.
+        // TODO(integrator): after merging android/1.0.3-format this set must be empty; then delete
+        // `pendingInLoader` and the `continue` above so every fixture is checked against `expect`,
+        // as iOS `InstrumentCatalogTests` does.
+        assertEquals(
+            "fixtures the loader decides against their `expect` (format's stub)",
+            setOf("v2-orbs-drift-overlap.json", "v2-overlap.json", "v2-zone-invalid.json", "v2-zones-missing.json"),
+            pendingInLoader.toSet(),
+        )
     }
 
     // Fetching and caching
@@ -312,6 +321,34 @@ class InstrumentCatalogTest {
         clock.now += 15 * 60 * 1000L
         catalog.refreshIfNeeded()
         assertEquals(2, fetches)
+    }
+
+    @Test fun filesAreCheckedAndCachedOffTheCallersThreadAndPublishedOnIt() = runBlocking {
+        var workerThread: Thread? = null
+        val worker = Executors.newSingleThreadExecutor { Thread(it, "catalog-background").also { thread -> workerThread = thread } }
+        try {
+            val bundledThreads = mutableListOf<Thread>()
+            val publishThreads = mutableListOf<Thread>()
+            val catalog = InstrumentCatalog(
+                fetcher = { _, _ -> encode(listOf(row("community.a"))) },
+                files = files, appVersion = "1.0.3",
+                bundled = { synchronized(bundledThreads) { bundledThreads += Thread.currentThread() }; InstrumentLibrary.all },
+                isEnabled = { true },
+                publish = { publishThreads += Thread.currentThread() },
+                background = worker.asCoroutineDispatcher(),
+            )
+            val caller = Thread.currentThread()
+            synchronized(bundledThreads) { bundledThreads.clear() }
+            publishThreads.clear()
+            catalog.refresh()
+            assertEquals(listOf("community.a"), catalog.remote.value.map { it.id })
+            // `accept` reads the bundled ids; it ran on the background dispatcher.
+            assertEquals(listOf(workerThread), bundledThreads)
+            assertEquals(listOf(caller), publishThreads)
+            assertEquals(listOf("community.a"), InstrumentCatalog.readCache(files, "1.0.3")?.map { it.id })
+        } finally {
+            worker.shutdown()
+        }
     }
 
     @Test fun theDebugFixtureFileReplacesTheResponseOnlyInDebugBuilds() = runBlocking {

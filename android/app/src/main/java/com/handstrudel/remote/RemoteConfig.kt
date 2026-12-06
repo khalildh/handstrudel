@@ -2,8 +2,11 @@ package com.handstrudel.remote
 
 import com.handstrudel.app.PrefsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -27,6 +30,10 @@ import kotlinx.serialization.json.JsonElement
  *   (`RemoteKeys.publish` in the app).
  * @param debug debug builds read `remote-config-fixture.json` from [files] instead of the network
  *   when it exists.
+ * @param background where [refresh] reads the fixture, decodes and resolves the response and
+ *   writes the cache, so none of that runs on the main thread (iOS does it on the MainActor;
+ *   Android counts main-thread work against ANR and jank). The new values are published on the
+ *   caller's thread afterwards.
  */
 class RemoteConfig(
     private val fetcher: RemoteFetcher,
@@ -36,6 +43,7 @@ class RemoteConfig(
     private val clock: () -> Long = System::currentTimeMillis,
     private val debug: Boolean = false,
     private val publish: (RemoteValues) -> Unit = {},
+    private val background: CoroutineDispatcher = Dispatchers.IO,
 ) {
     val installId: String = RemoteInstall.id(prefs)
 
@@ -75,32 +83,42 @@ class RemoteConfig(
 
     /** Fetch now (or wait for the fetch that is running). Any failure keeps the current values and cache. */
     suspend fun refresh() = refresher.run {
-        val rows = try {
-            val body = files.fixture(RemoteContentFiles.CONFIG_FIXTURE, debug)
+        val prepared = try {
+            val body = withContext(background) { files.fixture(RemoteContentFiles.CONFIG_FIXTURE, debug) }
                 ?: fetcher.rpc(RemoteRpc.APP_CONFIG, RemoteRpc.configParams(appVersion))
-            json.decodeFromString(rowsSerializer, body)
+            withContext(background) { prepare(json.decodeFromString(rowsSerializer, body)) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
         }
-        if (rows != null) apply(rows)
+        if (prepared != null) commit(prepared)
     }
 
     /** Replace the whole snapshot (a missing row means "back to default") and cache it. */
-    fun apply(rows: List<RemoteRow>) {
+    fun apply(rows: List<RemoteRow>) = commit(prepare(rows))
+
+    private class Prepared(val resolved: Map<String, JsonElement>, val typed: RemoteValues, val fetchedAt: Long)
+
+    /** The work off the main thread: resolve the rows and write the cache. Publishes nothing. */
+    private fun prepare(rows: List<RemoteRow>): Prepared {
         val resolved = RemoteConfigKeys.resolve(rows, installId)
-        if (resolved != _resolved.value) {
-            _resolved.value = resolved
-            val typed = RemoteConfigKeys.toValues(resolved, appVersion)
-            if (typed != _values.value) {
-                _values.value = typed
-                publish(typed)
+        val typed = RemoteConfigKeys.toValues(resolved, appVersion)
+        val now = clock()
+        writeCache(files, Snapshot(appVersion, now, rows))
+        return Prepared(resolved, typed, now)
+    }
+
+    /** Publishes what [prepare] computed, on the caller's thread. */
+    private fun commit(prepared: Prepared) {
+        if (prepared.resolved != _resolved.value) {
+            _resolved.value = prepared.resolved
+            if (prepared.typed != _values.value) {
+                _values.value = prepared.typed
+                publish(prepared.typed)
             }
         }
-        val now = clock()
-        lastSuccess = now
-        writeCache(files, Snapshot(appVersion, now, rows))
+        lastSuccess = prepared.fetchedAt
     }
 
     // Typed accessors (iOS names)

@@ -5,8 +5,11 @@ import com.handstrudel.instruments.InstrumentIssue
 import com.handstrudel.instruments.InstrumentLibrary
 import com.handstrudel.instruments.InstrumentSpec
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -38,6 +41,9 @@ data class InstrumentCatalogRow(
  * @param publish receives the list the app shows: the accepted downloads while [isEnabled], else
  *   nothing (`InstalledInstruments.setCatalog` in the app). Called at construction, after every
  *   successful fetch and by [publishCurrent].
+ * @param background where [refresh] reads the fixture, decodes the response, checks every file
+ *   and writes the cache (up to 200 instrument files), so none of that runs on the main thread.
+ *   The accepted set is published on the caller's thread afterwards.
  */
 class InstrumentCatalog(
     private val fetcher: RemoteFetcher,
@@ -48,6 +54,7 @@ class InstrumentCatalog(
     private val clock: () -> Long = System::currentTimeMillis,
     private val debug: Boolean = false,
     private val publish: (List<InstrumentSpec>) -> Unit = {},
+    private val background: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val refresher = SharedRefresh(clock)
     private val _remote = MutableStateFlow<List<InstrumentSpec>>(emptyList())
@@ -85,25 +92,32 @@ class InstrumentCatalog(
 
     /** Fetch now. A failed fetch or a body that does not decode keeps the last good set. */
     suspend fun refresh() = refresher.run {
-        val rows = try {
-            val body = files.fixture(RemoteContentFiles.CATALOG_FIXTURE, debug)
+        val accepted = try {
+            val body = withContext(background) { files.fixture(RemoteContentFiles.CATALOG_FIXTURE, debug) }
                 ?: fetcher.rpc(RemoteRpc.INSTRUMENT_CATALOG, RemoteRpc.catalogParams(appVersion))
-            RemoteConfig.json.decodeFromString(rowsSerializer, body)
+            withContext(background) { prepare(RemoteConfig.json.decodeFromString(rowsSerializer, body)) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null
         }
-        if (rows != null) apply(rows)
+        if (accepted != null) commit(accepted)
     }
 
     /** Replace the downloaded set and cache the accepted files. */
-    fun apply(rows: List<InstrumentCatalogRow>): Acceptance {
+    fun apply(rows: List<InstrumentCatalogRow>): Acceptance = prepare(rows).also(::commit)
+
+    /** The work off the main thread: check every row and cache the accepted ones. Publishes nothing. */
+    private fun prepare(rows: List<InstrumentCatalogRow>): Acceptance {
         val result = accept(rows, bundledIds())
-        if (result.instruments != _remote.value) _remote.value = result.instruments
         writeCache(files, CachedCatalog(appVersion, clock(), result.acceptedRows))
-        publishCurrent()
         return result
+    }
+
+    /** Publishes what [prepare] accepted, on the caller's thread. */
+    private fun commit(result: Acceptance) {
+        if (result.instruments != _remote.value) _remote.value = result.instruments
+        publishCurrent()
     }
 
     private fun bundledIds(): Set<String> = bundled().map { it.id }.toSet()

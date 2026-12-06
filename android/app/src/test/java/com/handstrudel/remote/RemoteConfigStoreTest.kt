@@ -3,6 +3,9 @@ package com.handstrudel.remote
 import com.handstrudel.app.InMemoryPrefsStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.JsonArray
@@ -13,6 +16,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -21,6 +25,7 @@ import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.UUID
+import java.util.concurrent.Executors
 
 /**
  * iOS `RemoteConfigTests` (defaults, fetching, caching, throttling, the update prompt) against
@@ -223,6 +228,55 @@ class RemoteConfigStoreTest {
         second.await()
         assertEquals(1, fetches)
         assertFalse(config.feedEnabled)
+    }
+
+    @Test fun aCancelledFetchDoesNotThrottleTheNextOne() = runBlocking {
+        var fetches = 0
+        val started = CompletableDeferred<Unit>()
+        val never = CompletableDeferred<Unit>()
+        val config = makeConfig { _, _ ->
+            fetches++
+            if (fetches == 1) { started.complete(Unit); never.await() }
+            rows("feed.enabled" to JsonPrimitive(false))
+        }
+        val first = launch { config.refreshIfNeeded() }
+        started.await()
+        first.cancelAndJoin()
+        assertTrue("nothing was applied", config.feedEnabled)
+        assertNull("the cancelled attempt is not kept", config.lastFetchAttempt)
+
+        config.refreshIfNeeded()
+        assertEquals("the next refresh is not throttled", 2, fetches)
+        assertFalse(config.feedEnabled)
+        // A completed fetch still throttles.
+        config.refreshIfNeeded()
+        assertEquals(2, fetches)
+    }
+
+    @Test fun theResponseIsResolvedAndCachedOffTheCallersThreadAndPublishedOnIt() = runBlocking {
+        var workerThread: Thread? = null
+        val worker = Executors.newSingleThreadExecutor { Thread(it, "remote-background").also { thread -> workerThread = thread } }
+        try {
+            val clockThreads = mutableListOf<Thread>()
+            var publishThread: Thread? = null
+            val config = RemoteConfig(
+                fetcher = { _, _ -> rows("feed.enabled" to JsonPrimitive(false)) },
+                files = files, prefs = prefs, appVersion = "1.0.3",
+                clock = { synchronized(clockThreads) { clockThreads += Thread.currentThread() }; clock.now },
+                publish = { publishThread = Thread.currentThread() },
+                background = worker.asCoroutineDispatcher(),
+            )
+            val caller = Thread.currentThread()
+            synchronized(clockThreads) { clockThreads.clear() }
+            config.refresh()
+            assertFalse(config.feedEnabled)
+            // `prepare` reads the clock for the cache's time stamp.
+            assertTrue(clockThreads.toString(), workerThread != null && clockThreads.any { it === workerThread })
+            assertEquals(caller, publishThread)
+            assertNotNull("cached", RemoteConfig.readCache(files, "1.0.3"))
+        } finally {
+            worker.shutdown()
+        }
     }
 
     @Test fun testInstallIDIsRandomAndStable() {
