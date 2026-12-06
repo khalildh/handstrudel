@@ -170,6 +170,26 @@ extension ScreenshotSuite {
         shot("Daily-Sound-Card")
     }
 
+    /// AI songs (release/1.0.3) on the in-process fake: the library from Music home's shortcut or tile, then
+    /// a ready song. Added by the integrator so the feature has iPad pictures too.
+    func test98_AISongs() {
+        launch(["--uitest-ai-songs=library"] + Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
+        let shortcut = element("music-ai-songs")
+        guard expect(shortcut, "the AI songs shortcut", timeout: 15) else { return }
+        var tries = 0
+        while !shortcut.isHittable && tries < 6 {
+            app.swipeUp()
+            tries += 1
+        }
+        shortcut.tap()
+        let row = element("ai-song-library-row-0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11")
+        guard expect(row, "the ready AI song in the library", timeout: 10) else { return }
+        shot("AI-Songs-Library")
+        row.tap()
+        guard expect(element("ai-song-label"), "the AI song screen", timeout: 10) else { return }
+        shot("AI-Song")
+    }
+
     /// One mono 16-bit 44.1 kHz WAV of a quiet A4, for the loop shelf fixture.
     static func sineWAV(seconds: Double) -> Data {
         let rate = 44_100
