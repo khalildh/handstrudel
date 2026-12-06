@@ -136,4 +136,59 @@ class InstrumentLibraryTest {
             assertEquals(file.name, spec, InstrumentDocument.fromBytes(file.readBytes()).spec)
         }
     }
+
+    // ---- install(context) over an AssetManager-like source ---------------------------------
+
+    /** The assets folder as the APK holds it: the 15 library files, plus whatever a test adds. */
+    private fun assets(
+        extra: Map<String, ByteArray?> = emptyMap(),
+        opened: MutableList<String> = mutableListOf(),
+    ): InstrumentLibrary.AssetSource {
+        val byName: Map<String, ByteArray?> = files.associate { it.name to it.readBytes() } + extra
+        return InstrumentLibrary.AssetSource(
+            list = { dir -> if (dir == InstrumentLibrary.ASSET_DIRECTORY) byName.keys.reversed().toTypedArray() else null },
+            open = { path ->
+                opened += path
+                byName[path.removePrefix("${InstrumentLibrary.ASSET_DIRECTORY}/")] ?: throw java.io.IOException("unreadable $path")
+            },
+        )
+    }
+
+    @Test fun installReadsEveryJsonFileOfTheAssetsFolder() {
+        val opened = mutableListOf<String>()
+        InstrumentLibrary.install(assets(opened = opened))
+        assertEquals(files.map { "instruments/library/${it.name}" }.sorted(), opened)
+        assertEquals(15, InstrumentLibrary.all.size)
+        assertEquals(InstrumentTestSupport.library("scale-wheel"), InstrumentLibrary.scaleWheel)
+        assertEquals(InstrumentLibrary.all, InstalledInstruments.all.value)
+    }
+
+    @Test fun installSkipsOtherFilesUnreadableFilesAndRejectedFiles() {
+        val opened = mutableListOf<String>()
+        val logged = mutableListOf<String>()
+        InstrumentLibrary.install(
+            assets(
+                extra = mapOf(
+                    "README.md" to "not an instrument".toByteArray(),
+                    "broken.json" to null, // open() throws
+                    // Same id as the Scale wheel, but a future format: rejected, so it cannot replace it.
+                    "zz-future.json" to InstrumentTestSupport.fixtureInput("future-version").toString().toByteArray(),
+                ),
+                opened = opened,
+            ),
+            log = { logged += it },
+        )
+        assertFalse(opened.any { it.endsWith("README.md") })
+        assertTrue(opened.contains("instruments/library/broken.json"))
+        assertEquals("only the 15 library files load", 15, InstrumentLibrary.all.size)
+        assertTrue(logged.toString(), logged.any { it.startsWith("zz-future.json: ") })
+    }
+
+    @Test fun installWithNoReadableFileKeepsTheCodeFallbacks() {
+        InstrumentLibrary.install(InstrumentLibrary.AssetSource(list = { throw java.io.IOException("no assets") }, open = { error("never") }))
+        assertEquals(listOf(InstrumentLibrary.SCALE_WHEEL_ID, InstrumentLibrary.SPLIT_WHEEL_ID), InstrumentLibrary.all.map { it.id })
+        InstrumentLibrary.install(InstrumentLibrary.AssetSource(list = { null }, open = { error("never") }))
+        assertEquals(2, InstrumentLibrary.all.size)
+        assertEquals("Scale Wheel", InstrumentLibrary.scaleWheel.name)
+    }
 }
