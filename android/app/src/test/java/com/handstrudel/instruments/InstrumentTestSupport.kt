@@ -18,6 +18,9 @@ internal object InstrumentTestSupport {
     fun library(name: String): InstrumentSpec =
         checkNotNull(InstrumentSpec.load(libraryBytes(name)).spec) { "$name.json did not load" }
 
+    /** Every file of `shared/instruments/library` by its name without `.json`, sorted. */
+    fun starterNames(): List<String> = SharedFiles.instrumentLibrary().map { it.name.removeSuffix(".json") }
+
     /** A starter instrument as JSON, for building variations. */
     fun libraryJson(name: String): JsonObject =
         Json.parseToJsonElement(libraryBytes(name).toString(Charsets.UTF_8)).jsonObject
