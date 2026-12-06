@@ -1,8 +1,8 @@
 // The send-push loop, with the database and network injected so it can be tested
 // against a mocked APNs and a mocked FCM.
 import {
-  type ApnsEnvironment, type ApnsTokenCache, apnsRequest, type ClaimedPush, type DeliveryOutcome, deliveryOutcome,
-  type PushMessage, pushMessage,
+  type ApnsEnvironment, apnsEnvironment, type ApnsTokenCache, apnsRequest, type ClaimedPush, type DeliveryOutcome,
+  deliveryOutcome, type PushMessage, pushMessage,
 } from "./apns.ts";
 import { type FcmAccessTokenCache, type FcmError, fcmErrorCode, fcmOutcome, fcmRequest } from "./fcm.ts";
 
@@ -131,12 +131,17 @@ export async function dispatch(options: DispatchOptions): Promise<DispatchTotals
   }
 }
 
-/** The secrets of each transport, when all of them are set. */
+/** The secrets of each transport, when all of them are set and usable. */
 export type PushSecrets = {
-  apns?: { privateKey: string; keyId: string; teamId: string; bundleId: string; env: string };
+  apns?: { privateKey: string; keyId: string; teamId: string; bundleId: string; env: ApnsEnvironment };
   fcm?: { projectId: string; clientEmail: string; privateKey: string };
   /** Secrets that are missing, per transport that is not configured (for the error and the log). */
   missing: { apns: string[]; fcm: string[] };
+  /**
+   * Why a transport is off although all of its secrets are set: one of them has a value that
+   * cannot be used. Names the secret and what it must be, never the value.
+   */
+  problems: string[];
 };
 
 const APNS_SECRETS = ["APNS_PRIVATE_KEY", "APNS_KEY_ID", "APNS_TEAM_ID", "APNS_BUNDLE_ID", "APNS_ENV"];
@@ -145,16 +150,23 @@ const FCM_SECRETS = ["FCM_PROJECT_ID", "FCM_CLIENT_EMAIL", "FCM_PRIVATE_KEY"];
 /**
  * Reads which transports are configured. Each is all or nothing: APNs needs its five secrets,
  * FCM the three fields of a Firebase service-account key. An empty value counts as not set.
+ *
+ * The transports are independent here too: an `APNS_ENV` that is neither `sandbox` nor
+ * `production` turns APNs off and is reported in `problems`; it does not stop FCM.
  */
 export function pushSecrets(get: (name: string) => string | undefined): PushSecrets {
   const value = (name: string) => get(name) || undefined;
   const missing = { apns: APNS_SECRETS.filter((name) => !value(name)), fcm: FCM_SECRETS.filter((name) => !value(name)) };
-  const secrets: PushSecrets = { missing };
+  const secrets: PushSecrets = { missing, problems: [] };
   if (!missing.apns.length) {
-    secrets.apns = {
-      privateKey: value("APNS_PRIVATE_KEY")!, keyId: value("APNS_KEY_ID")!, teamId: value("APNS_TEAM_ID")!,
-      bundleId: value("APNS_BUNDLE_ID")!, env: value("APNS_ENV")!,
-    };
+    try {
+      secrets.apns = {
+        privateKey: value("APNS_PRIVATE_KEY")!, keyId: value("APNS_KEY_ID")!, teamId: value("APNS_TEAM_ID")!,
+        bundleId: value("APNS_BUNDLE_ID")!, env: apnsEnvironment(value("APNS_ENV")),
+      };
+    } catch (e) {
+      secrets.problems.push(e instanceof Error ? e.message : String(e));
+    }
   }
   if (!missing.fcm.length) {
     secrets.fcm = {
@@ -162,4 +174,13 @@ export function pushSecrets(get: (name: string) => string | undefined): PushSecr
     };
   }
   return secrets;
+}
+
+/**
+ * Why no push can be sent, for the 500 the function answers when neither transport is usable:
+ * the unusable values first, then the secrets that are not set. Never contains a value.
+ */
+export function noTransportReason(secrets: PushSecrets): string {
+  const unset = [...secrets.missing.apns, ...secrets.missing.fcm];
+  return [...secrets.problems, ...(unset.length ? [`${unset.join(", ")} not set`] : [])].join("; ");
 }

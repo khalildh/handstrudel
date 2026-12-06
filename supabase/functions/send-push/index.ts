@@ -6,9 +6,9 @@
 // three FCM_* secrets (the fields of a Firebase service-account key). With only one of them set
 // the function sends through that one and leaves the other platform's devices alone.
 import { admin, handler, HttpError } from "../_shared/r2.ts";
-import { ApnsTokenCache, apnsEnvironment, type ClaimedPush, importApnsKey, sameSecret } from "../_shared/apns.ts";
+import { ApnsTokenCache, type ClaimedPush, importApnsKey, sameSecret } from "../_shared/apns.ts";
 import { FcmAccessTokenCache, importFcmKey } from "../_shared/fcm.ts";
-import { type ApnsTransport, dispatch, type FcmTransport, pushSecrets } from "../_shared/push-dispatch.ts";
+import { type ApnsTransport, dispatch, type FcmTransport, noTransportReason, pushSecrets } from "../_shared/push-dispatch.ts";
 
 const env = (name: string) => {
   const value = Deno.env.get(name);
@@ -27,20 +27,27 @@ Deno.serve(handler(async (req) => {
   }
   const secrets = pushSecrets((name) => Deno.env.get(name));
   if (!secrets.apns && !secrets.fcm) {
-    throw new HttpError(500, `No push transport is configured: ${[...secrets.missing.apns, ...secrets.missing.fcm].join(", ")} not set`);
+    throw new HttpError(500, `No push transport is configured: ${noTransportReason(secrets)}`);
   }
-  // Some but not all secrets of a transport: say so once, without values.
+  // A transport that is off although someone tried to set it up (some of its secrets, or a
+  // value that cannot be used, such as a misspelt APNS_ENV): say so once, without values.
+  // The other transport keeps sending.
   if (!warnedAboutPartialSecrets) {
     warnedAboutPartialSecrets = true;
-    if (!secrets.apns && secrets.missing.apns.length < 5) console.warn("APNs is off:", secrets.missing.apns.join(", "), "not set");
-    if (!secrets.fcm && secrets.missing.fcm.length < 3) console.warn("FCM is off:", secrets.missing.fcm.join(", "), "not set");
+    for (const problem of secrets.problems) console.error("A push transport is off:", problem);
+    if (!secrets.apns && secrets.missing.apns.length && secrets.missing.apns.length < 5) {
+      console.warn("APNs is off:", secrets.missing.apns.join(", "), "not set");
+    }
+    if (!secrets.fcm && secrets.missing.fcm.length && secrets.missing.fcm.length < 3) {
+      console.warn("FCM is off:", secrets.missing.fcm.join(", "), "not set");
+    }
   }
 
   let apns: ApnsTransport | undefined;
   if (secrets.apns) {
-    const { privateKey, keyId, teamId, bundleId } = secrets.apns;
+    const { privateKey, keyId, teamId, bundleId, env: apnsEnv } = secrets.apns;
     apnsAuth ??= new ApnsTokenCache(() => importApnsKey(privateKey), keyId, teamId);
-    apns = { env: apnsEnvironment(secrets.apns.env), bundleId, auth: apnsAuth };
+    apns = { env: apnsEnv, bundleId, auth: apnsAuth };
   }
   let fcm: FcmTransport | undefined;
   if (secrets.fcm) {

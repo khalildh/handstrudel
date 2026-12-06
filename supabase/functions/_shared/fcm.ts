@@ -79,7 +79,8 @@ export class FcmAccessTokenCache {
  * One data message for one device. Data-only on purpose: the app builds the notification itself
  * (`HandStrudelMessagingService`), so it is shown the same way in the foreground and background
  * and a tap always carries the link and the kind. FCM requires every data value to be a string.
- * Title, body, link and collapse id are the ones `pushMessage` built for APNs.
+ * Title, body, link and collapse id are the ones `pushMessage` built for APNs; the collapse id
+ * travels in the data only.
  */
 export function fcmRequest(projectId: string, token: string, accessToken: string, message: PushMessage): Request {
   const alert = (message.payload.aps.alert ?? {}) as { title?: string; body?: string };
@@ -89,10 +90,13 @@ export function fcmRequest(projectId: string, token: string, accessToken: string
     kind: message.payload.kind,
   };
   if (message.payload.link) data.link = message.payload.link;
+  // The app replaces an earlier notification that has the same `collapse` value (it is the
+  // notification tag). No `android.collapse_key` on purpose: FCM keeps at most four different
+  // collapse keys for a device that is offline, so a key per liked post would drop like pushes
+  // once five posts were liked while the phone was off.
   if (message.collapseId) data.collapse = message.collapseId;
   // Give up after a day, like APNs; stale social pushes aren't useful.
   const android: Record<string, string> = { priority: "HIGH", ttl: "86400s" };
-  if (message.collapseId) android.collapse_key = message.collapseId;
   return new Request(`https://fcm.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/messages:send`, {
     method: "POST",
     headers: { authorization: `Bearer ${accessToken}`, "content-type": "application/json" },
@@ -124,13 +128,17 @@ function namesToken(error: FcmError | undefined): boolean {
 }
 
 /**
- * What to do with an FCM response. A token FCM no longer knows (404 / UNREGISTERED), one that is
+ * What to do with an FCM response. A token FCM no longer knows (UNREGISTERED), one that is
  * malformed, and one that belongs to another Firebase project can never be delivered: remove it.
+ *
+ * A token is removed only when FCM's own error code is about the token. A 404 without
+ * UNREGISTERED can be about the request (for example a wrong FCM_PROJECT_ID) and would
+ * otherwise delete every Android token the run touches; it is a failed send instead.
  */
 export function fcmOutcome(status: number, error?: FcmError): DeliveryOutcome {
   if (status === 200) return "sent";
   const code = fcmErrorCode(error);
-  if (status === 404 || code === "UNREGISTERED") return "remove-token";
+  if (code === "UNREGISTERED") return "remove-token";
   if (status === 400 && code === "INVALID_ARGUMENT" && namesToken(error)) return "remove-token";
   if (status === 403 && code === "SENDER_ID_MISMATCH") return "remove-token";
   if (status === 401) return "refresh-auth";

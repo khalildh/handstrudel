@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { ApnsTokenCache, type ClaimedPush, importApnsKey } from "./apns.ts";
 import { FcmAccessTokenCache, fcmTokenUrl, importFcmKey } from "./fcm.ts";
-import { dispatch, type DispatchDb, pushSecrets } from "./push-dispatch.ts";
+import { dispatch, type DispatchDb, noTransportReason, pushSecrets } from "./push-dispatch.ts";
 
 const fromBase64url = (value: string) =>
   Uint8Array.from(atob(value.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - value.length % 4) % 4)),
@@ -245,7 +245,7 @@ Deno.test("FCM only: sends Android devices a data message and leaves iOS tokens 
       token: PIXEL,
       data: { title: "HandStrudel", body: "@maya and 1 other liked your post.", kind: "like",
               link: `handstrudel://watch/${VIDEO}`, collapse: `like-${VIDEO}` },
-      android: { priority: "HIGH", ttl: "86400s", collapse_key: `like-${VIDEO}` },
+      android: { priority: "HIGH", ttl: "86400s" },
     },
   });
   const commentSend = google.sends.find((r) => (r.body.message as { data: { kind: string } }).data.kind === "comment")!;
@@ -414,6 +414,25 @@ Deno.test("removes an Android token FCM calls invalid", async () => {
   assert.deepEqual(totals, { sent: 1, failed: 0, removedTokens: 1 });
 });
 
+Deno.test("a 404 that is not about the token keeps every Android token", async () => {
+  // FCM_PROJECT_ID names a project FCM does not know: every send answers 404 NOT_FOUND
+  // without FCM's UNREGISTERED code. Nothing may be deleted on that.
+  const first: ClaimedPush = {
+    id: "like-1", kind: "like", actor_username: "maya", actor_count: 1, video_id: VIDEO,
+    comment_body: null, video_caption: null, challenge_title: null, tokens: [], android_tokens: [PIXEL, OLD_PHONE],
+  };
+  const second: ClaimedPush = { ...first, id: "remix-1", kind: "remix", android_tokens: [OTHER_PROJECT] };
+  const { db, finished, removed } = fakeDb([first, second]);
+  const notFound: FcmAnswer = [404, { status: "NOT_FOUND", message: "Requested entity was not found." }];
+  const google = mockGoogle({ [PIXEL]: [notFound], [OLD_PHONE]: [notFound], [OTHER_PROJECT]: [[404]] });
+  const totals = await dispatch({ db, fcm: await fcmTransport(google.fetch), fetch: google.fetch, deadline: Date.now() + 5_000 });
+  assert.equal(google.sends.length, 3);
+  assert.deepEqual(finished.get("like-1"), { delivered: false, error: "FCM 404 NOT_FOUND" });
+  assert.deepEqual(finished.get("remix-1"), { delivered: false, error: "FCM 404" });
+  assert.deepEqual(removed, [], "no token is removed");
+  assert.deepEqual(totals, { sent: 0, failed: 2, removedTokens: 0 });
+});
+
 Deno.test("a row from before the Android migration has no android_tokens and still sends to iOS", async () => {
   const { pem } = await keyPair();
   const legacy = {
@@ -464,4 +483,56 @@ Deno.test("reads which transports the secrets configure", () => {
   assert.equal(partial.apns, undefined);
   assert.equal(partial.fcm, undefined);
   assert.deepEqual(partial.missing, { apns: ["APNS_KEY_ID"], fcm: ["FCM_CLIENT_EMAIL"] });
+  assert.deepEqual(partial.problems, []);
+  assert.equal(noTransportReason(partial), "APNS_KEY_ID, FCM_CLIENT_EMAIL not set");
+  assert.deepEqual(both.problems, []);
+  assert.equal(both.apns?.env, "production");
+  assert.equal(read({ ...apnsSecrets, APNS_ENV: "sandbox" }).apns?.env, "sandbox");
+});
+
+Deno.test("an APNS_ENV that cannot be used turns APNs off without stopping FCM", () => {
+  const apnsSecrets = { APNS_PRIVATE_KEY: "p8", APNS_KEY_ID: "KEY", APNS_TEAM_ID: "TEAM", APNS_BUNDLE_ID: "com.handstrudel.app", APNS_ENV: "staging" };
+  const fcmSecrets = { FCM_PROJECT_ID: "handstrudel", FCM_CLIENT_EMAIL: "push@example.test", FCM_PRIVATE_KEY: "pem" };
+  const read = (values: Record<string, string>) => pushSecrets((name) => values[name]);
+
+  const both = read({ ...apnsSecrets, ...fcmSecrets });
+  assert.equal(both.apns, undefined, "APNs is not configured");
+  assert.deepEqual(both.fcm, { projectId: "handstrudel", clientEmail: "push@example.test", privateKey: "pem" }, "FCM still is");
+  assert.deepEqual(both.missing, { apns: [], fcm: [] }, "nothing is missing: the value is wrong");
+  assert.deepEqual(both.problems, ["APNS_ENV must be sandbox or production"]);
+  assert.ok(!noTransportReason(both).includes("staging"), "the value itself is not repeated");
+
+  // With nothing else to send through, the run still fails, and the reason names the secret.
+  const apnsOnly = read(apnsSecrets);
+  assert.equal(apnsOnly.apns, undefined);
+  assert.equal(apnsOnly.fcm, undefined);
+  assert.equal(noTransportReason(apnsOnly),
+    "APNS_ENV must be sandbox or production; FCM_PROJECT_ID, FCM_CLIENT_EMAIL, FCM_PRIVATE_KEY not set");
+  assert.equal(noTransportReason(read({ ...apnsSecrets, ...fcmSecrets, FCM_PRIVATE_KEY: "" })),
+    "APNS_ENV must be sandbox or production; FCM_PRIVATE_KEY not set");
+  for (const env of ["Production", "PRODUCTION", " production", "development", "0"]) {
+    assert.equal(read({ ...apnsSecrets, APNS_ENV: env, ...fcmSecrets }).apns, undefined, env);
+  }
+});
+
+Deno.test("with a bad APNS_ENV the run delivers to Android and leaves iOS tokens alone", async () => {
+  // What send-push does with those secrets: no APNs transport, the FCM one as usual.
+  const secrets = pushSecrets((name) => ({
+    APNS_PRIVATE_KEY: "p8", APNS_KEY_ID: "KEY", APNS_TEAM_ID: "TEAM", APNS_BUNDLE_ID: "com.handstrudel.app", APNS_ENV: "live",
+    FCM_PROJECT_ID: "handstrudel", FCM_CLIENT_EMAIL: "push@example.test", FCM_PRIVATE_KEY: "pem",
+  } as Record<string, string>)[name]);
+  assert.equal(secrets.apns, undefined);
+  assert.ok(secrets.fcm);
+  const push: ClaimedPush = {
+    id: "like-1", kind: "like", actor_username: "maya", actor_count: 1, video_id: VIDEO,
+    comment_body: null, video_caption: null, challenge_title: null, tokens: [GOOD], android_tokens: [PIXEL],
+  };
+  const { db, finished, removed, claims } = fakeDb([push]);
+  const google = mockGoogle({ [PIXEL]: [[200]] });
+  const totals = await dispatch({ db, fcm: await fcmTransport(google.fetch), fetch: google.fetch, deadline: Date.now() + 5_000 });
+  assert.deepEqual(claims[0], [100, "production"]);
+  assert.equal(google.sends.length, 1);
+  assert.deepEqual(finished.get("like-1"), { delivered: true });
+  assert.deepEqual(removed, []);
+  assert.deepEqual(totals, { sent: 1, failed: 0, removedTokens: 0 });
 });

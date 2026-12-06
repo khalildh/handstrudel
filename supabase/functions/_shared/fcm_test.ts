@@ -141,14 +141,16 @@ Deno.test("builds a data-only FCM v1 message from the same text as the APNs aler
       token: TOKEN,
       data: { title: "HandStrudel", body: "@maya and 2 others liked your post.", kind: "like",
               link: `handstrudel://watch/${VIDEO}`, collapse: `like-${VIDEO}` },
-      android: { priority: "HIGH", ttl: "86400s", collapse_key: `like-${VIDEO}` },
+      // No collapse_key: FCM keeps at most four collapse keys per offline device, so a key
+      // per liked post could drop like pushes. The app replaces by `data.collapse` instead.
+      android: { priority: "HIGH", ttl: "86400s" },
     },
   });
-  assert.equal(body.message.notification, undefined, "data-only: the app builds the notification");
+  assert.ok(!("notification" in body.message), "data-only: the app builds the notification");
   for (const value of Object.values(body.message.data)) assert.equal(typeof value, "string");
 });
 
-Deno.test("leaves out the link and the collapse key when the notification has none", async () => {
+Deno.test("leaves out the link and the collapse value when the notification has none", async () => {
   const comment = JSON.parse(await fcmRequest("p", TOKEN, "t", pushMessage(row({ kind: "comment", comment_body: "so good" }))).text());
   assert.deepEqual(comment.message.data, { title: "HandStrudel", body: "@maya commented: so good", kind: "comment",
                                            link: `handstrudel://comments/${VIDEO}` });
@@ -183,8 +185,7 @@ Deno.test("reads FCM's own error code, falling back to the RPC status", () => {
 
 Deno.test("removes only tokens that can never be delivered", () => {
   assert.equal(fcmOutcome(200), "sent");
-  assert.equal(fcmOutcome(404, fcmError("UNREGISTERED", "NOT_FOUND")), "remove-token");
-  assert.equal(fcmOutcome(404), "remove-token");
+  assert.equal(fcmOutcome(404, fcmError("UNREGISTERED", "NOT_FOUND", "Requested entity was not found.")), "remove-token");
   assert.equal(fcmOutcome(410, fcmError("UNREGISTERED", "NOT_FOUND")), "remove-token", "UNREGISTERED at any status");
   assert.equal(fcmOutcome(400, fcmError("INVALID_ARGUMENT", "INVALID_ARGUMENT",
     "The registration token is not a valid FCM registration token")), "remove-token");
@@ -194,6 +195,12 @@ Deno.test("removes only tokens that can never be delivered", () => {
   assert.equal(fcmOutcome(403, fcmError("SENDER_ID_MISMATCH", "PERMISSION_DENIED")), "remove-token");
 
   // Our own mistakes and Google's bad days keep the token.
+  // A 404 that does not say UNREGISTERED is about the request (a wrong FCM_PROJECT_ID, a
+  // proxy's error page): deleting on it would remove every Android token the run touches.
+  assert.equal(fcmOutcome(404), "failed");
+  assert.equal(fcmOutcome(404, { status: "NOT_FOUND", message: "Requested entity was not found." }), "failed");
+  assert.equal(fcmOutcome(404, { status: "NOT_FOUND", message: "Project not found",
+    details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "PROJECT_NOT_FOUND" }] }), "failed");
   assert.equal(fcmOutcome(400, fcmError("INVALID_ARGUMENT", "INVALID_ARGUMENT", "Invalid value at 'message.data[2].value' (TYPE_STRING)")), "failed");
   assert.equal(fcmOutcome(400, { status: "INVALID_ARGUMENT", message: "Invalid JSON payload",
     details: [{ fieldViolations: [{ field: "message.android.ttl" }] }] }), "failed");
