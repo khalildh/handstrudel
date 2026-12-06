@@ -57,6 +57,8 @@ struct ContentView: View {
     @StateObject private var storeManager = StoreManager()
     @StateObject private var auth = AuthManager()
     @StateObject private var drafts = RecordingDrafts()
+    /// Read early, so the holder exists (and a UI-test fake is seeded) before any editor opens.
+    @ObservedObject private var aiSongs = AISongCenter.shared
     @State private var recorderEvents = RecorderEvents()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
@@ -231,8 +233,29 @@ struct ContentView: View {
             if !ProcessInfo.processInfo.arguments.contains("--uitest-draft-after-start"),
                let path = ProcessInfo.processInfo.environment["HANDSTRUDEL_TEST_CLIP"] {
                 DispatchQueue.main.async { openSampleDraft(at: URL(fileURLWithPath: path)) }
+            } else if AISongUITestScenario.current?.opensSampleTake == true {
+                // AI song UI tests: a short AAC take the app writes itself (docs/ai-songs.md 11.2).
+                DispatchQueue.main.async {
+                    do {
+                        openSampleDraft(at: try AISongUITestScenario.makeSampleTake())
+                    } catch {
+                        recordingError = error.localizedDescription
+                    }
+                }
             }
             #endif
+            // Only resume what the AI song screens paused themselves.
+            var pausedForAISong = false
+            AISongCenter.shared.pauseInstrument = { [engine] in
+                guard engine.isRunning, !engine.isPaused else { return }
+                engine.pause()
+                pausedForAISong = true
+            }
+            AISongCenter.shared.resumeInstrument = { [engine] in
+                guard pausedForAISong else { return }
+                pausedForAISong = false
+                if engine.isRunning && engine.isPaused { engine.resume() }
+            }
         }
     }
 
@@ -272,6 +295,7 @@ struct ContentView: View {
             openSocialLink(url)
         }
         .inviteRewards(auth: auth)
+        .aiSongs(auth: auth, storeManager: storeManager, drafts: drafts)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL { openSocialLink(url) }
         }
@@ -350,6 +374,12 @@ struct ContentView: View {
         }
         .onReceive(engine.jamSession.$isActive.removeDuplicates()) { active in
             guard active else { return }
+            if isRecording, var take = activeDraft, take.recordedInJam != true {
+                // A jam during a take makes it ineligible for AI songs (docs/ai-songs.md 2.4).
+                take.recordedInJam = true
+                activeDraft = take
+                try? drafts.recordCaptureContext(take)
+            }
             if activeDraft?.recordedAtHalfSpeed == true { stopRecording() }
             jamInvitation = nil
             if !isRecording { restoreInstrumentAudio() }
@@ -486,6 +516,7 @@ struct ContentView: View {
                         onDrafts: { showDrafts = true },
                         onLoops: { showLoops = true },
                         onSetups: { showSetups = true },
+                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil,
                         dailyCard: SocialConfig.isConfigured ? AnyView(DailySoundCard(
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
                             onSignIn: { destination = .account })) : nil
@@ -728,6 +759,10 @@ struct ContentView: View {
     }
 
     private func openSocialLink(_ url: URL) {
+        if AISongLink.matches(url) {
+            AISongCenter.shared.openFromLink()
+            return
+        }
         if InviteManager.shared.capture(url, signedInAndReady: auth.isSignedIn && !auth.needsProfileSetup) { return }
         guard let link = PerformanceLink(url: url) else { return }
         openPerformance(link)
@@ -2396,6 +2431,12 @@ struct ContentView: View {
             }
         }
         recorder.isMicrophoneEnabled = recordingUsesMicrophone
+        if var take = activeDraft {
+            take.includesMicrophone = recordingUsesMicrophone
+            take.recordedInJam = engine.jamSession.isActive
+            activeDraft = take
+            try? drafts.recordCaptureContext(take)
+        }
 
         // Add watermark overlay for branding in recording
         if let window = UIApplication.shared.connectedScenes
@@ -2498,8 +2539,11 @@ struct ContentView: View {
     #if DEBUG
     private func openSampleDraft(at url: URL) {
         do {
-            let draft = try drafts.begin(instrument: engine.selectedSoundFontInstrument.name, mode: currentModeName,
+            var draft = try drafts.begin(instrument: engine.selectedSoundFontInstrument.name, mode: currentModeName,
                                          replyTo: replyTarget)
+            // A sample take has no microphone and no jam.
+            draft.includesMicrophone = false
+            draft.recordedInJam = false
             do {
                 try FileManager.default.copyItem(at: url, to: drafts.videoURL(for: draft.id))
                 try drafts.complete(draft)
