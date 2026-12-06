@@ -1,0 +1,13 @@
+# Screens whose picture changes from run to run (video, a live stage, an animation).
+# screenshot_publish.py still compares them with the iPhone baseline, but marks them "moving"
+# and leaves them out of the list of changed screens. One screen name per line.
+Stage-Scale
+Stage-Grid
+Stage-Drums
+Stage-Hands
+Stage-Onboarding
+Stage-Camera-Denied
+Feed
+Feed-Comments
+Feed-Offline
+Review-Take
