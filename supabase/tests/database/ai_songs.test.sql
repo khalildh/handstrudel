@@ -3,7 +3,7 @@
 -- functions, pushes, time-outs, the breaker, reads, deletion, account deletion and the scheduler.
 -- Simultaneous requests are covered by supabase/tests/concurrency/ai_song_reserve.sh.
 begin;
-select plan(484);
+select plan(501);
 
 -- ------------------------------------------------------------ fixtures
 -- Accounts 1 to 19 have a finished profile; 20 does not.
@@ -854,6 +854,10 @@ select is((select count(*) from public.ai_song_claim(pg_temp.w())), 0::bigint, '
 update public.ai_song_jobs set next_check_at = now();
 update claims set claim = pg_temp.claim(job) where name = 'w';
 select is(public.ai_song_begin_submission(pg_temp.w(), pg_temp.wc()), 'go', 'a job the provider did not accept may be sent again');
+select throws_ok($$ select public.ai_song_release(pg_temp.w(), pg_temp.wc(), 1, 'continue', jsonb_build_object('blob', repeat('x', 2100))) $$,
+                 'P0001', 'BAD_REQUEST', 'a "continue" state over 2 048 bytes is refused with a clear error');
+select is((select row(submit_started_at is not null, submit_attempts, claimed_at = pg_temp.wc(), provider_state is null)::text
+             from public.ai_song_jobs), '(t,2,t,t)', 'and changes nothing: the stamp and the claim stay');
 select is(public.ai_song_release(pg_temp.w(), pg_temp.wc(), 1, 'continue', '{"step": 1}'), true, 'released: a preparatory step is done');
 select is((select row(submit_started_at is null, submit_attempts, provider_state)::text from public.ai_song_jobs),
           '(t,1,"{""step"": 1}")', 'the stamp is cleared, the attempt is taken back and the state is kept');
@@ -1170,6 +1174,8 @@ select is(public.ai_song_get(pg_temp.u(2), (select id from jobs where name = 'ma
 update public.ai_song_settings set library_enabled = false;
 select throws_ok($$ select public.ai_song_get(pg_temp.u(1), pg_temp.song()) $$, 'P0001', 'NOT_FOUND',
                  'with serving disabled a ready job is not found');
+select is(public.ai_song_get(pg_temp.u(1), pg_temp.song(), true)->'job'->>'status', 'ready',
+          'but a repeated submit still answers the job as it is');
 select is(public.ai_song_get(pg_temp.u(2), (select id from jobs where name = 'making'))->'job'->>'status', 'queued',
           'a job in the making can still be watched');
 select is(public.ai_song_list(pg_temp.u(1), 20, null, null), '{"jobs": [], "next": null}'::jsonb, 'and every list is empty');
@@ -1314,7 +1320,20 @@ update public.ai_song_jobs set deleted_at = now() - interval '91 days' where id 
 update public.ai_song_jobs set deleted_at = now() - interval '91 days', objects_deleted_at = null where id = (select id from jobs where name = 'queued');
 insert into public.ai_song_plus_checks (user_id, has_plus, checked_at) values
   (pg_temp.u(1), true, now() - interval '25 hours'), (pg_temp.u(1), false, now() - interval '23 hours');
+-- Reservations that never got queued are never listed, so their player cannot delete them.
+insert into jobs values ('unsent-old', pg_temp.seed(6, 'failed', 'upload_expired', uploaded => null)),
+                        ('unsent-new', pg_temp.seed(6, 'failed', 'canceled', uploaded => null)),
+                        ('sent-old', pg_temp.seed(6, 'failed', 'provider_error'));
+update public.ai_song_jobs set objects_deleted_at = now() - interval '91 days'
+ where id in (select id from jobs where name in ('unsent-old', 'sent-old'));
+update public.ai_song_jobs set objects_deleted_at = now() - interval '89 days' where id = (select id from jobs where name = 'unsent-new');
 select public.ai_song_sweep();
+select is((select count(*) from public.ai_song_jobs where id = (select id from jobs where name = 'unsent-old')), 0::bigint,
+          'a reservation that never got queued is forgotten 90 days after its objects went');
+select is((select count(*) from public.ai_song_jobs where id = (select id from jobs where name = 'unsent-new')), 1::bigint,
+          'not before');
+select is((select count(*) from public.ai_song_jobs where id = (select id from jobs where name = 'sent-old')), 1::bigint,
+          'and a failed AI song its player can see stays until its player deletes it');
 select is((select count(*) from public.ai_song_jobs where id = (select id from jobs where name = 'own')), 0::bigint,
           'a row deleted more than 90 days ago, with its objects gone, is forgotten');
 select is((select count(*) from public.ai_song_jobs where id = (select id from jobs where name = 'queued')), 1::bigint,
@@ -1376,6 +1395,36 @@ select is(public.ai_song_plus_begin(pg_temp.u(1)), 'check', 'an hour later looku
 delete from public.ai_song_plus_checks;
 
 -- ============================================================ 22. the scheduler
+-- Own text of a reservation that never got queued is erased an hour after it ended, by its own
+-- cron job, worker or not.
+insert into jobs values ('unsent', pg_temp.seed(3, 'failed', 'canceled', uploaded => null)),
+                        ('unsent-recent', pg_temp.seed(3, 'failed', 'source_invalid', uploaded => null)),
+                        ('sent', pg_temp.seed(3, 'failed', 'provider_error'));
+update public.ai_song_jobs set style_preset = null, style_label = 'Your own', style_text = 'dreamy synth pop',
+       style_prompt = 'dreamy synth pop', finished_at = now() - interval '61 minutes'
+ where id in (select id from jobs where name in ('unsent', 'sent'));
+update public.ai_song_jobs set style_preset = null, style_label = 'Your own', style_text = 'dreamy synth pop',
+       style_prompt = 'dreamy synth pop', finished_at = now() - interval '59 minutes'
+ where id = (select id from jobs where name = 'unsent-recent');
+select is((select command from cron.job where jobname = 'forget-ai-song-unsent-text' and schedule = '17 * * * *'),
+          'select ai_song_internal.forget_unsent_text()', 'a cron job of its own erases unsent text every hour');
+select lives_ok($$ select ai_song_internal.forget_unsent_text() $$, 'it needs no worker');
+select is((select row(style_text is null, style_prompt is null, style_label)::text from public.ai_song_jobs
+            where id = (select id from jobs where name = 'unsent')), '(t,t,"Your own")',
+          'and erases the own text of a reservation that never got queued, an hour after it ended');
+select is((select string_agg(name, ',' order by name) from jobs join public.ai_song_jobs j using (id) where j.style_text is not null),
+          'sent,unsent-recent', 'but not sooner, and never that of an AI song its player can see and delete');
+select lives_ok($$ select ai_song_internal.kick_worker() $$, 'with nothing due the scheduler runs without a worker configured');
+select is(pg_temp.http_calls(), 0::bigint, 'without a call');
+delete from public.ai_song_jobs;
+delete from jobs;
+insert into jobs values ('due-early', pg_temp.seed(2, 'queued'));
+select throws_ok($$ select ai_song_internal.kick_worker() $$, 'P0001', null,
+                 'with work waiting and no worker configured the cron run fails, so cron.job_run_details shows it');
+select is(pg_temp.http_calls(), 0::bigint, 'and makes no call');
+delete from public.ai_song_jobs;
+delete from jobs;
+
 select ok(pg_temp.store_worker_secrets(), 'the worker URL and secret are stored in Vault');
 select ai_song_internal.kick_worker();
 select is(pg_temp.http_calls(), 0::bigint, 'with nothing due the scheduler makes no call');
@@ -1391,6 +1440,8 @@ select is(pg_temp.http_calls(), 1::bigint, 'none after that');
 insert into jobs values ('due', pg_temp.queued(2));
 select ai_song_internal.kick_worker();
 select is(pg_temp.http_calls(), 2::bigint, 'one for a job whose check is due');
+select is((select count(*) from ai_song_internal.worker_calls), 2::bigint,
+          'every call is recorded, so its answer can be read back from net._http_response');
 update public.ai_song_jobs set next_check_at = now() + interval '10 seconds' where id = (select id from jobs where name = 'due');
 select ai_song_internal.kick_worker();
 select is(pg_temp.http_calls(), 2::bigint, 'none while its next check lies ahead');
@@ -1398,6 +1449,12 @@ insert into jobs values ('stale', pg_temp.reserved(3));
 update public.ai_song_jobs set created_at = now() - interval '31 minutes' where id = (select id from jobs where name = 'stale');
 select ai_song_internal.kick_worker();
 select is(pg_temp.http_calls(), 3::bigint, 'and one to close a reservation that expired');
+select is((select count(*) from ai_song_internal.worker_calls), 3::bigint, 'recorded too');
+
+-- ============================================================ 23. the notifications kind check
+select is((select convalidated from pg_constraint
+            where conname = 'notifications_kind_check' and conrelid = 'public.notifications'::regclass), true,
+          'the kind check is added NOT VALID and validated by its own migration');
 
 select * from finish();
 rollback;

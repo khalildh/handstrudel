@@ -191,6 +191,15 @@ create index ai_song_jobs_uploaded on public.ai_song_jobs (uploaded_at);
 create index ai_song_jobs_due on public.ai_song_jobs (next_check_at) where status in ('queued', 'generating');
 create unique index ai_song_jobs_provider_job on public.ai_song_jobs (provider, provider_job_id)
   where provider_job_id is not null;
+-- The scheduler looks for each kind of pending work every minute; each search has its own small
+-- partial index, so rows that are done for good are never read again.
+create index ai_song_jobs_awaiting on public.ai_song_jobs (created_at) where status = 'awaiting_upload';
+create index ai_song_jobs_source_pending on public.ai_song_jobs (upload_url_expires_at)
+  where status = 'ready' and deleted_at is null and source_deleted_at is null;
+create index ai_song_jobs_objects_pending on public.ai_song_jobs (upload_url_expires_at)
+  where objects_deleted_at is null and (status = 'failed' or deleted_at is not null);
+create index ai_song_jobs_unsent_text on public.ai_song_jobs (finished_at)
+  where uploaded_at is null and (style_text is not null or style_prompt is not null);
 
 create table public.ai_song_results (
   job_id uuid not null references public.ai_song_jobs(id) on delete cascade,
@@ -745,7 +754,9 @@ end
 $$;
 
 -- ---------------------------------------------------------------- reads (4.6 get, list)
-create function public.ai_song_get(p_user uuid, p_job uuid)
+-- p_for_submit: the lookup of a repeated `submit`, which answers the job as it is (4.6) even
+-- while serving results is switched off. It never carries links either way.
+create function public.ai_song_get(p_user uuid, p_job uuid, p_for_submit boolean default false)
 returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare
@@ -757,7 +768,7 @@ begin
   select * into j from public.ai_song_jobs where id = p_job and user_id = p_user and deleted_at is null;
   if not found then raise exception 'NOT_FOUND' using errcode = 'P0001'; end if;
   select * into s from public.ai_song_settings;
-  if j.status = 'ready' and not s.library_enabled then
+  if j.status = 'ready' and not s.library_enabled and not coalesce(p_for_submit, false) then
     raise exception 'NOT_FOUND' using errcode = 'P0001';
   end if;
   return jsonb_build_object(
@@ -968,6 +979,11 @@ begin
   if p_outcome in ('not_accepted', 'continue') and (j.provider_job_id is not null or j.status <> 'queued') then
     return false;
   end if;
+  -- A state the column cannot hold is refused before anything changes (the stamp stays as it is);
+  -- the worker checks the size first and ends such a job as "nothing started".
+  if p_outcome = 'continue' and octet_length(p_state::text) > 2048 then
+    raise exception 'BAD_REQUEST' using errcode = 'P0001';
+  end if;
   update public.ai_song_jobs
      set claimed_at = null,
          next_check_at = now() + make_interval(secs => greatest(0, least(coalesce(p_delay_seconds, 0), 3600))),
@@ -1068,6 +1084,17 @@ end
 $$;
 
 -- ---------------------------------------------------------------- storage clean-up (5.10)
+-- A reservation that never got past awaiting_upload is never listed, so its player cannot delete
+-- it: its own style text is erased an hour after it ended (the hour keeps the answers to a late
+-- `submit` or `get` unchanged). Run by its own cron job, so it does not depend on the worker and
+-- is not rolled back with a failed `kick_worker` run.
+create function ai_song_internal.forget_unsent_text() returns void
+language sql security definer set search_path = '' as $$
+  update public.ai_song_jobs set style_text = null, style_prompt = null
+   where uploaded_at is null and (style_text is not null or style_prompt is not null)
+     and finished_at < now() - interval '1 hour'
+$$;
+
 -- Ends stale jobs, applies retention, forgets what is long gone, and lists the objects the
 -- worker should delete now. Deletions are repeated until ai_song_swept accepts them.
 create function public.ai_song_sweep(p_limit integer default 50)
@@ -1087,8 +1114,13 @@ begin
      where status = 'ready' and deleted_at is null
        and finished_at < now() - make_interval(days => s.result_retention_days);
   end if;
+  perform ai_song_internal.forget_unsent_text();
   delete from public.ai_song_jobs
    where deleted_at < now() - interval '90 days' and objects_deleted_at is not null;
+  -- Reservations that never got past awaiting_upload: forgotten 90 days after their objects went.
+  -- (Only queued jobs count toward the month and the day; the hourly limit looks back one hour.)
+  delete from public.ai_song_jobs
+   where uploaded_at is null and status = 'failed' and objects_deleted_at < now() - interval '90 days';
   delete from public.ai_song_plus_checks where checked_at < now() - interval '1 day';
 
   select coalesce(jsonb_agg(jsonb_build_object('job', x.id, 'key', 'ai-songs/' || x.id::text || '/source.' || x.source_format)), '[]'::jsonb)
@@ -1154,39 +1186,64 @@ create trigger ai_song_purge_account before delete on public.profiles
   for each row execute function ai_song_internal.purge_account();
 
 -- ---------------------------------------------------------------- scheduler (5.8)
+-- Every call made to the worker, so its answers can be read back from net._http_response (15.4).
+create table ai_song_internal.worker_calls (
+  request_id bigint primary key,
+  called_at timestamptz not null default now()
+);
+create index ai_song_worker_calls_at on ai_song_internal.worker_calls (called_at);
+alter table ai_song_internal.worker_calls enable row level security;
+revoke all on ai_song_internal.worker_calls from public, anon, authenticated;
+grant all on ai_song_internal.worker_calls to service_role;
+
 create function ai_song_internal.kick_worker() returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   url text;
   secret text;
+  request bigint;
 begin
-  if not exists (
-    select 1 from public.ai_song_jobs j
-    where (j.status in ('queued', 'generating') and j.next_check_at <= now())
-       or (j.status = 'awaiting_upload' and j.created_at < now() - interval '30 minutes')
-       or (j.status = 'ready' and j.deleted_at is null and j.source_deleted_at is null
-           and j.upload_url_expires_at < now() - interval '1 minute')
-       or ((j.status = 'failed' or j.deleted_at is not null) and j.objects_deleted_at is null
-           and j.upload_url_expires_at < now() - interval '1 minute')) then
+  -- One EXISTS per kind of pending work, each served by its own partial index.
+  if not (
+       exists (select 1 from public.ai_song_jobs j
+                where j.status in ('queued', 'generating') and j.next_check_at <= now())
+    or exists (select 1 from public.ai_song_jobs j
+                where j.status = 'awaiting_upload' and j.created_at < now() - interval '30 minutes')
+    or exists (select 1 from public.ai_song_jobs j
+                where j.status = 'ready' and j.deleted_at is null and j.source_deleted_at is null
+                  and j.upload_url_expires_at < now() - interval '1 minute')
+    or exists (select 1 from public.ai_song_jobs j
+                where (j.status = 'failed' or j.deleted_at is not null) and j.objects_deleted_at is null
+                  and j.upload_url_expires_at < now() - interval '1 minute')) then
     return;
   end if;
   select decrypted_secret into url from vault.decrypted_secrets where name = 'ai_song_worker_url';
   select decrypted_secret into secret from vault.decrypted_secrets where name = 'ai_song_worker_secret';
-  if url is null or secret is null then return; end if;
-  perform net.http_post(url := url, body := '{}'::jsonb,
-                        headers := jsonb_build_object('Content-Type', 'application/json',
-                                                      'x-ai-song-worker-secret', secret),
-                        timeout_milliseconds := 55000);
+  if url is null or secret is null then
+    -- Work is waiting (possibly files of a deleted account) and nothing can do it: fail the cron
+    -- run, so cron.job_run_details shows it (15.4).
+    raise exception 'ai_song worker is not configured: Vault secrets ai_song_worker_url / ai_song_worker_secret are missing';
+  end if;
+  request := net.http_post(url := url, body := '{}'::jsonb,
+                           headers := jsonb_build_object('Content-Type', 'application/json',
+                                                         'x-ai-song-worker-secret', secret),
+                           timeout_milliseconds := 55000);
+  insert into ai_song_internal.worker_calls (request_id) values (request) on conflict do nothing;
+  delete from ai_song_internal.worker_calls where called_at < now() - interval '1 day';
 end
 $$;
 revoke all on function ai_song_internal.kick_worker() from public, anon, authenticated;
 select cron.schedule('advance-ai-song-jobs', '* * * * *', 'select ai_song_internal.kick_worker()');
+select cron.schedule('forget-ai-song-unsent-text', '17 * * * *', 'select ai_song_internal.forget_unsent_text()');
 
 -- ---------------------------------------------------------------- push kinds (5.9)
+-- NOT VALID: the new list only adds kinds, so every existing row passes, and a full check here
+-- would scan the live table while the ACCESS EXCLUSIVE lock is held. The next migration
+-- validates it in its own transaction, under a lock that lets inserts go on.
 alter table public.notifications drop constraint notifications_kind_check;
 alter table public.notifications add constraint notifications_kind_check
   check (kind in ('remix', 'take_reply', 'like', 'comment', 'following_post', 'challenge',
-                  'ai_song_ready', 'ai_song_failed'));
+                  'ai_song_ready', 'ai_song_failed')) not valid;
 
 -- ---------------------------------------------------------------- privileges
 -- Client roles reach three RPCs and nothing else; the Edge Functions use the service functions.
@@ -1204,7 +1261,7 @@ begin
     'public.ai_song_reserve(uuid, uuid, text, integer, integer, text, text, text, boolean, text, uuid, text, integer, real, boolean)',
     'public.ai_song_mark_uploaded(uuid, uuid, boolean, real)',
     'public.ai_song_begin_submission(uuid, timestamptz)',
-    'public.ai_song_get(uuid, uuid)',
+    'public.ai_song_get(uuid, uuid, boolean)',
     'public.ai_song_list(uuid, integer, timestamptz, uuid)',
     'public.ai_song_delete(uuid, uuid)',
     'public.ai_song_report(uuid, uuid, integer, text, text)',
