@@ -130,7 +130,7 @@ class AISongCreateRunner(
                 createWithRetry(source)
             } catch (e: AISongException) {
                 if (e.code == "SOURCE_FORMAT") return Step.FormatChanged
-                return Step.Done(error(e, status))
+                return Step.Done(refusal(e, status))
             }
             createdJobId = created.job.id
             val job = if (created.job.status == AISongJobStatus.AWAITING_UPLOAD) {
@@ -156,7 +156,7 @@ class AISongCreateRunner(
                     if (e.code == null || e.code == "TRY_AGAIN") return Step.Done(Outcome.Error(e.code, AISongText.GENERIC))
                     // Any other refusal ends the attempt: a new request id next time.
                     renew()
-                    return Step.Done(error(e, status))
+                    return Step.Done(refusal(e, status))
                 }
             } else {
                 created.job // a replay of an attempt that already got further
@@ -179,6 +179,17 @@ class AISongCreateRunner(
 
     private fun error(e: AISongException, status: AISongStatus): Outcome.Error =
         Outcome.Error(e.code, AISongText.messageFor(e.code, e.serverMessage, status))
+
+    /**
+     * A refusal from `create` or `submit`. Where the copy is built from `status` (2.15: the
+     * allowance line "after a refresh", the day's reset time, the source limits) it uses a fresh
+     * answer, like iOS; the answer the tap checked can be stale (another device, the failure
+     * slack). Falls back to [status] when the refresh fails.
+     */
+    private suspend fun refusal(e: AISongException, status: AISongStatus): Outcome.Error {
+        val basis = if (e.code in STATUS_COPY_CODES) refreshStatus() ?: status else status
+        return error(e, basis)
+    }
 
     /** Network failure, timeout or 5xx without a code → same request id after 1 s and 3 s. */
     private suspend fun createWithRetry(source: AISongSourceFile): AISongCreateResult {
@@ -247,19 +258,41 @@ class AISongCreateRunner(
     )
 
     /**
-     * Cancel during preparing or uploading (2.9): the caller cancels the coroutine, then calls
-     * this to close the reservation (`delete`) and drop the request id.
+     * Cancel during preparing or uploading (2.9), the synchronous half: call it right after
+     * cancelling the attempt's coroutine. Drops the request id and the file and returns the job
+     * `create` answered with, if any, for [abandon]. Synchronous so that a new attempt started
+     * straight after can never see the old request id.
      */
-    suspend fun cancelled() {
+    fun cancel(): UUID? {
         val job = createdJobId
         renew()
-        if (job != null) runCatching { service.delete(accountId, job) }
+        return job
+    }
+
+    /** Closes a reservation after [cancel] (`delete`); failures are ignored (it expires anyway). */
+    suspend fun abandon(job: UUID) {
+        try {
+            service.delete(accountId, job)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+
+    /** [cancel] then [abandon], for callers that can wait. */
+    suspend fun cancelled() {
+        cancel()?.let { abandon(it) }
     }
 
     /** The sheet closed: drop the file. */
     fun close() {
         file?.remove()
         file = null
+    }
+
+    private companion object {
+        /** Codes whose copy is built from `status` (2.15), so a refusal refreshes it first. */
+        val STATUS_COPY_CODES = setOf("ALLOWANCE_USED", "DAILY_CAP", "SOURCE_TOO_SHORT", "SOURCE_TOO_LONG")
     }
 }
 

@@ -265,6 +265,69 @@ class AISongCreateRunnerTest {
         assertTrue("nothing reserved, nothing to delete", none.service.calls.isEmpty())
     }
 
+    @Test fun cancelIsSynchronousAndTheDeleteCanRunElsewhere() {
+        val r = Run()
+        r.service.onCreate = { created }
+        r.service.onUpload = { 500 }
+        r.go(status, choice)
+        val before = r.runner.requestId
+        // The sheet cancels on the main thread and runs the delete in a scope that outlives the page.
+        assertEquals(AISongFixtures.JOB_ID, r.runner.cancel())
+        assertNotEquals("a new attempt straight after never reuses the old id", before, r.runner.requestId)
+        assertNull(r.runner.createdJobId)
+        assertTrue("the exported file is dropped", r.exports.single().removed)
+        assertFalse("nothing sent yet", "delete" in r.service.calls)
+        r.service.onDelete = { throw AISongException(null) }
+        runBlocking { r.runner.abandon(AISongFixtures.JOB_ID) }
+        assertEquals("a failed delete is ignored", "delete", r.service.calls.last())
+        assertNull("nothing left to close", r.runner.cancel())
+    }
+
+    // ---- Refusals whose copy depends on status (2.15) ----
+
+    private fun withAllowance(remaining: Int, used: Int) =
+        status.copy(allowance = status.allowance!!.copy(limit = 3, used = used, remaining = remaining))
+
+    @Test fun allowanceUsedIsWordedFromAFreshStatus() {
+        // The tap checked a status that still had songs left; another device used the last one.
+        val stale = withAllowance(remaining = 2, used = 1)
+        val r = Run(fresh = withAllowance(remaining = 0, used = 3))
+        r.service.onCreate = { throw AISongException("ALLOWANCE_USED", httpStatus = 429) }
+        val outcome = r.go(stale, choice) as AISongCreateRunner.Outcome.Error
+        assertEquals("ALLOWANCE_USED", outcome.code)
+        assertEquals(AISongText.messageFor("ALLOWANCE_USED", null, r.fresh), outcome.message)
+        assertTrue(outcome.message!!, outcome.message!!.startsWith("You've made your 3 AI songs for this month."))
+        assertFalse(outcome.message!!.contains("left this month"))
+    }
+
+    @Test fun aFailedRefreshFallsBackToTheStatusItHad() {
+        val stale = withAllowance(remaining = 2, used = 1)
+        val r = Run(fresh = null)
+        r.service.onCreate = { throw AISongException("ALLOWANCE_USED", httpStatus = 429) }
+        val outcome = r.go(stale, choice) as AISongCreateRunner.Outcome.Error
+        assertEquals(AISongText.messageFor("ALLOWANCE_USED", null, stale), outcome.message)
+    }
+
+    @Test fun aDailyCapFromSubmitUsesTheFreshResetTime() {
+        val fresh = status.copy(dailyResetsAt = Instant.parse("2026-12-11T00:00:00Z"))
+        val r = Run(fresh = fresh)
+        r.service.onCreate = { created }
+        r.service.onSubmit = { throw AISongException("DAILY_CAP", httpStatus = 429) }
+        val outcome = r.go(status.copy(dailyResetsAt = null), choice) as AISongCreateRunner.Outcome.Error
+        assertEquals(AISongText.messageFor("DAILY_CAP", null, fresh), outcome.message)
+    }
+
+    @Test fun otherRefusalsDoNotWaitForARefresh() {
+        var refreshes = 0
+        val service = FakeAISongService().apply { onCreate = { throw AISongException("STYLE_BLOCKED", httpStatus = 422) } }
+        val runner = AISongCreateRunner(
+            service = service, accountId = account, build = 12, region = null, sourceId = null,
+            export = { FakeSourceFile(it) }, refreshStatus = { refreshes++; status }, sleep = {},
+        )
+        runBlocking { runner.run(status, choice, {}) }
+        assertEquals(0, refreshes)
+    }
+
     @Test fun closeDropsTheFile() {
         val r = Run()
         r.service.onCreate = { throw AISongException(null) }
