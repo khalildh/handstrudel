@@ -96,6 +96,7 @@ import com.handstrudel.social.model.Video
 import com.handstrudel.social.model.WeeklyChallenge
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.social.FeedVideoIcon
 import com.handstrudel.ui.social.SocialMaterialTheme
 import com.handstrudel.ui.social.SocialToast
@@ -179,6 +180,8 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     var creatorVideo by remember { mutableStateOf<Video?>(null) }
     var sourceVideo by remember { mutableStateOf<Video?>(null) }
     var soundVideo by remember { mutableStateOf<Video?>(null) }
+    // 1.0.3 #121: the post whose instrument sheet is open (iOS `instrumentVideo`).
+    var instrumentVideo by remember { mutableStateOf<Video?>(null) }
     var remixVideo by remember { mutableStateOf<Video?>(null) }
     var showSaved by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
@@ -198,7 +201,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     val hasVideos = videos.isNotEmpty()
     val signedIn = userId != null
     val allowsFeedPlayback = isActive && resumed && commenting == null && !showActivity && creatorVideo == null &&
-        sourceVideo == null && soundVideo == null && remixVideo == null && !showSaved && !showSearch &&
+        sourceVideo == null && soundVideo == null && instrumentVideo == null && remixVideo == null && !showSaved && !showSearch &&
         openChallenge == null && !showSignIn && reporting == null && deleting == null && confirmingAudioPermission == null && !preparingAudio
     val selectedVideo = videos.getOrNull(current)
     val engagementTarget = if (allowsFeedPlayback && !isFullscreen) selectedVideo?.id else null
@@ -225,6 +228,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     fun closeSheets() {
         showSearch = false; showSaved = false; openChallenge = null; remixVideo = null; commenting = null
         showActivity = false; creatorVideo = null; sourceVideo = null; soundVideo = null
+        instrumentVideo = null
     }
 
     /** iOS `resumePerformance`: close the sheets, then hand off to Music. */
@@ -414,6 +418,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                     openPost = { sourceVideo = it },
                     // iOS pager "Next video" / "Previous video" accessibility actions.
                     onAccessibilityMove = { movePage(it) },
+                    showInstrument = { instrumentVideo = video },
                 )
             }
         } else if (!hasVideos) {
@@ -598,6 +603,10 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     }
     // 1.0.2 #110: the feed's sound row opens the sound page (it replaced the 1.0.1 sound options sheet).
     soundVideo?.let { video -> key(video.id) { SoundPageScreen(video, onDismiss = { soundVideo = null }, onStart = ::startPerformance) } }
+    // 1.0.3 #121 (sharing's): play, keep or remix the instrument the post was played on.
+    instrumentVideo?.let { video ->
+        key(video.id) { SharingSlots.PostInstrumentSheet(video, onDismiss = { instrumentVideo = null }, onStart = ::startPerformance) }
+    }
 
     SocialMaterialTheme {
         deleting?.let { video ->

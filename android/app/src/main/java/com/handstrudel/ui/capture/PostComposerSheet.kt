@@ -64,11 +64,13 @@ import com.handstrudel.capture.graphemePrefix
 import com.handstrudel.capture.drafts.DraftExport
 import com.handstrudel.capture.drafts.MediaInfo
 import com.handstrudel.capture.drafts.RecordingDraft
+import com.handstrudel.capture.upload.InstrumentSharingOptions
 import com.handstrudel.capture.upload.PostSharingOptions
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.ui.slots.DiscoverySlots
 import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -95,6 +97,12 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
     var commentsEnabled by remember { mutableStateOf(true) }
     // 1.0.2 (#116, iOS `postAsReply = true`): only matters for a take recorded as a reply.
     var postAsReply by remember { mutableStateOf(true) }
+    // --- sharing (instrument) ---
+    // 1.0.3 (#121, iOS `playedInstrument` and `sharing.shareInstrument` / `allowRemixes`): the
+    // instrument file the take was played on, and whether it travels with the post.
+    val playedInstrument = stored?.playedInstrument ?: draft.playedInstrument
+    var instrumentSharing by remember { mutableStateOf(InstrumentSharingOptions()) }
+    // --- end sharing (instrument) ---
     var hasAudio by remember { mutableStateOf<Boolean?>(null) }
     val busy = phase == VideoUploader.Phase.Preparing || phase is VideoUploader.Phase.Uploading || phase == VideoUploader.Phase.Checking
     val credit = draft.backingCredit
@@ -193,6 +201,9 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                 // (discovery: the daily-sound hint; growth: "Reply to @user"). Do not move.
                 DiscoverySlots.DailyTakeHint(draft.soundSetup, sharing.sharePlayablePreset)
                 GrowthSlots.PostAsReplyToggle(draft.replyTo, postAsReply, !locked) { postAsReply = it }
+                // 1.0.3 slot (sharing): "Share instrument: <name>" and "Allow remixes"; renders
+                // nothing when the take has no instrument file. Do not move.
+                SharingSlots.ComposerInstrumentToggles(playedInstrument, instrumentSharing, enabled = !locked) { instrumentSharing = it }
                 SwitchRow("Allow comments", commentsEnabled, !locked, "post-allow-comments") { commentsEnabled = it }
                 when {
                     credit != null -> Row(Modifier.testTag("post-credit"), verticalAlignment = Alignment.CenterVertically,
@@ -221,6 +232,9 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                             backingEnabled = sharing.sharesBacking(hasAudio == true, credit),
                             replyTo = draft.replyTo.takeIf { postAsReply },
                             noteTrack = sharing.sharedNotes(noteTrack, draft.soundSetup),
+                            // sharing (instrument)
+                            playedInstrument = instrumentSharing.sharedInstrument(playedInstrument),
+                            allowRemixes = instrumentSharing.allowRemixes,
                             onLeave = onDismiss,
                         )
                     },

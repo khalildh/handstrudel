@@ -71,6 +71,7 @@ import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.Video
 import com.handstrudel.social.sound.SoundPageRules
 import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.social.FeedVideoIcon
 import com.handstrudel.ui.social.ProfileActionButton
 import com.handstrudel.ui.social.SocialScreen
@@ -186,17 +187,20 @@ fun PerformanceDetail(
     var showSoundPage by remember { mutableStateOf(false) }
     // The post this take answers, or a take from the reply strip, opened on top of this one.
     var nestedPost by remember { mutableStateOf<Video?>(null) }
+    // 1.0.3 #121: this post's instrument sheet (iOS `showInstrument`).
+    var showInstrument by remember { mutableStateOf(false) }
 
     val clip = remember(video.id) { FeedClip.standalone(context, social.http, video, scope, social.feed) }
     DisposableEffect(clip) { onDispose { clip.release() } }
     clip.onEnded = advance
     val isCurrent = lifecycle.isAtLeast(Lifecycle.State.RESUMED) && !showComments && !preparingAudio &&
-        !showSoundPage && nestedPost == null
+        !showSoundPage && nestedPost == null && !showInstrument
     // A start from this post or from a page opened on top of it: close those, pause, hand it up.
     val start: ((PerformanceStart) -> Unit)? = onStart?.let { handOff ->
         { chosen: PerformanceStart ->
             showSoundPage = false
             nestedPost = null
+            showInstrument = false
             clip.setPaused(true)
             handOff(chosen)
         }
@@ -280,6 +284,8 @@ fun PerformanceDetail(
                         Spacer(Modifier.width(4.dp)); Text(video.instrument, color = p.muted, fontSize = 12.sp)
                     }
                 }
+                // 1.0.3 #121 (sharing's): the instrument the post was played on; nothing without one.
+                SharingSlots.PostInstrumentChip(video, onMedia = false) { showInstrument = true }
                 if (video.caption.isNotEmpty()) Text(video.caption, color = p.ink, fontSize = 16.sp)
                 notification?.let { NotificationCard(it) { showComments = true } }
                 val learn = LearnToPlayRequest.from(video)
@@ -327,6 +333,8 @@ fun PerformanceDetail(
     nestedPost?.let { post ->
         key(post.id) { CreatorVideoSheet(post, onDismiss = { nestedPost = null }, onStart = start, allowsPlayAlong = allowsPlayAlong) }
     }
+    // 1.0.3 #121 (sharing's). `start` closes it with the other pages before handing a play request up.
+    if (showInstrument) SharingSlots.PostInstrumentSheet(video, onDismiss = { showInstrument = false }, onStart = start)
     audioMessage?.let { message ->
         AlertDialog(onDismissRequest = { audioMessage = null }, confirmButton = { TextButton(onClick = { audioMessage = null }) { Text("OK") } },
             title = { Text("Download audio") }, text = { Text(message) })

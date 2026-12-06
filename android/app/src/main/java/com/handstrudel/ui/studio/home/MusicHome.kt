@@ -83,6 +83,7 @@ import com.handstrudel.models.SOUNDFONT_INSTRUMENTS
 import com.handstrudel.ui.capture.CaptureEntryPoints
 import com.handstrudel.ui.nav.LocalAppNavigator
 import com.handstrudel.ui.slots.DiscoverySlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.studio.common.StudioActionButton
 import com.handstrudel.ui.studio.common.StudioMusic
 import com.handstrudel.ui.studio.common.StudioSettingRow
@@ -233,12 +234,23 @@ fun MusicHome() {
                         LibraryShortcut("Private drafts", StudioIcons.FilmStack, "private-drafts-button", Modifier.fillMaxWidth()) { showDrafts = true }
                         LibraryShortcut("Presets", StudioIcons.SquareStack, "music-presets-button", Modifier.fillMaxWidth()) { showSetups = true }
                         LibraryShortcut("Loops", StudioIcons.Repeat, "music-loop-shelf", Modifier.fillMaxWidth()) { showLoops = true }
+                        // 1.0.3 #121 (sharing's): My instruments. Hidden until sharing opens the screen.
+                        if (SharingSlots.showsMyInstrumentsShortcut) {
+                            LibraryShortcut("Instruments", StudioIcons.CircleCircle, "my-instruments-button", Modifier.fillMaxWidth()) {
+                                SharingSlots.openMyInstruments()
+                            }
+                        }
                     }
                 } else {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         LibraryShortcut("Private drafts", StudioIcons.FilmStack, "private-drafts-button", Modifier.weight(1f)) { showDrafts = true }
                         LibraryShortcut("Presets", StudioIcons.SquareStack, "music-presets-button", Modifier.weight(1f)) { showSetups = true }
                         LibraryShortcut("Loops", StudioIcons.Repeat, "music-loop-shelf", Modifier.weight(1f)) { showLoops = true }
+                        if (SharingSlots.showsMyInstrumentsShortcut) {
+                            LibraryShortcut("Instruments", StudioIcons.CircleCircle, "my-instruments-button", Modifier.weight(1f)) {
+                                SharingSlots.openMyInstruments()
+                            }
+                        }
                     }
                 }
             }

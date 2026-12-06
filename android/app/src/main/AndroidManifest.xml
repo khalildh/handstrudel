@@ -77,6 +77,37 @@
                 <data android:path="/invite" />
                 <data android:path="/invite/" />
             </intent-filter>
+
+            <!-- sharing (instrument files) -->
+            <!-- Owner: sharing (docs/android-1.0.3-parity.md 3.10). A .handstrudel-instrument
+                 file opened from a file manager, mail or chat app. MainActivity passes the URI
+                 to navigator.openLink, which asks LinkHooks.instrumentFile first. The first
+                 filter matches senders that label the type (this app's own export does); the
+                 second matches by file name, for senders that label it as generic data. A
+                 content URI whose path does not carry the file name (some download providers)
+                 matches neither: such a file is opened with Import in My instruments. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="application/vnd.handstrudel.instrument+json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <!-- One pattern per number of dots in the path: `.*` stops at the first dot it must match. -->
+                <data android:pathPattern=".*\\.handstrudel-instrument" />
+                <data android:pathPattern=".*\\..*\\.handstrudel-instrument" />
+                <data android:pathPattern=".*\\..*\\..*\\.handstrudel-instrument" />
+            </intent-filter>
+            <!-- end sharing -->
         </activity>
 
         <provider

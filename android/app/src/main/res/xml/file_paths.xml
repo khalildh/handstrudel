@@ -3,4 +3,6 @@
 <paths>
     <cache-path name="exports" path="exports/" />
     <files-path name="drafts" path="drafts/" />
+    <!-- 1.0.3, owner: sharing. "Export file" in My instruments writes cacheDir/instrument-export/. -->
+    <cache-path name="instrument_exports" path="instrument-export/" />
 </paths>

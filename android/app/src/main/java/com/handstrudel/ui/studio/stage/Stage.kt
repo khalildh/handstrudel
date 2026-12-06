@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -71,6 +72,9 @@ import com.handstrudel.engine.PlayInput
 import com.handstrudel.engine.StudioMode
 import com.handstrudel.models.PARAM_DEFS
 import com.handstrudel.ui.capture.CaptureEntryPoints
+import com.handstrudel.ui.slots.AiSlots
+import com.handstrudel.ui.slots.InstrumentSlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.studio.CameraPreview
 import com.handstrudel.ui.studio.common.StudioMusic
 import com.handstrudel.ui.studio.onboarding.OnboardingOverlay
@@ -124,6 +128,9 @@ fun Stage() {
     val hasSeenOnboarding by services.prefs.hasSeenOnboarding.collectAsState()
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val active = lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    // 1.0.3: a format 2 instrument on the generic renderer (iOS `engine.surfaceInstrument`).
+    val customInstrument by engine.customInstrument.collectAsState()
+    val surfaceInstrument = customInstrument?.takeIf { it.isSurfaceInstrument }
 
     var showSheet by remember { mutableStateOf(false) }
     var showSetups by remember { mutableStateOf(false) }
@@ -131,9 +138,13 @@ fun Stage() {
     var chromeVisible by remember { mutableStateOf(true) }
     var filterToast by remember { mutableIntStateOf(0) }
     var randomToast by remember { mutableIntStateOf(0) }
+    // 1.0.3 (#117): the "Make an instrument" panel, shown in place of the bottom controls.
+    var showMakeInstrument by remember { mutableStateOf(false) }
+    val canMakeInstrument = AiSlots.canMakeInstrument()
 
     val filter = cameraFilter(filterId)
-    val melodicActive = mode.isMelodicFamily
+    // iOS `melodicActive`: a surface instrument runs over the Melodic mode's state without its HUD.
+    val melodicActive = mode.isMelodicFamily && surfaceInstrument == null
     // iOS hides the melodic HUD with `.opacity(0)` and `.allowsHitTesting(false)`.
     val chromeHidden = melodicActive && !chromeVisible
     val swipeEnabled = FilterSwipe.isEnabled(mode, playInput, mixerOpen = CaptureEntryPoints.isBackingMixerOpen())
@@ -226,6 +237,9 @@ fun Stage() {
             StudioMode.LEARN -> LearnOverlay(touchEnabled, onPickSong = { showLearnPicker = true }, modifier = Modifier.fillMaxSize())
             else -> Unit
         }
+        // 1.0.3 (#122): format 2 instruments (grid, keys, pads, orbs, …) on the generic renderer.
+        // The mode under one is always Melodic, which has no overlay above. Owner: surfaces.
+        if (surfaceInstrument != null) InstrumentSlots.Surface(enabled = touchEnabled, modifier = Modifier.fillMaxSize())
 
         // Tap empty space to hide/show the HUD (melodic family only). It sits under the
         // chrome so buttons get their taps; while the HUD is hidden it moves above it and
@@ -267,6 +281,17 @@ fun Stage() {
                     engine.stop()
                 },
                 modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp),
+                // 1.0.3: the playing instrument's chip (sharing) and the sparkles button (ai),
+                // before Presets like iOS. Each draws nothing when it has nothing to show and
+                // applies the modifier (the 8 dp gap to the next button) only when it draws.
+                trailing = {
+                    SharingSlots.StageInstrumentChip(Modifier.padding(end = 8.dp))
+                    AiSlots.MakeInstrumentButton(
+                        open = showMakeInstrument,
+                        onToggle = { showMakeInstrument = !showMakeInstrument },
+                        modifier = Modifier.padding(end = 8.dp),
+                    )
+                },
             )
             if (!busy && (hasSeenOnboarding || mode != StudioMode.SCALE)) {
                 CameraInputStatus(
@@ -293,8 +318,16 @@ fun Stage() {
             }
             if (mode == StudioMode.GRID) GridQuickBar(Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp))
             if (mode == StudioMode.DRUM) DrumXYPad(Modifier.padding(horizontal = 16.dp).padding(bottom = 4.dp))
-            Box(Modifier.fillMaxWidth()) {
-                CaptureEntryPoints.StageBottomControls(onOpenSettings = { if (!locked) showSheet = true }, itemModifier = swipe)
+            // Bottom controls, or the "Make an instrument" panel in their place (iOS; owner: ai).
+            if (showMakeInstrument && canMakeInstrument) {
+                AiSlots.MakeInstrumentPanel(
+                    onClose = { showMakeInstrument = false },
+                    modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp),
+                )
+            } else {
+                Box(Modifier.fillMaxWidth()) {
+                    CaptureEntryPoints.StageBottomControls(onOpenSettings = { if (!locked) showSheet = true }, itemModifier = swipe)
+                }
             }
             AnimatedVisibility(filterToast > 0, Modifier.align(Alignment.CenterHorizontally), enter = fadeIn(), exit = fadeOut()) {
                 Toast("${filter.emoji} ${filter.name}", Color.Black.copy(alpha = 0.5f))
@@ -380,6 +413,7 @@ internal fun hueColor(h: Double, s: Float, v: Float): Color {
 private fun TopBar(
     beat: Int, locked: Boolean, closeEnabled: Boolean, swipe: Modifier,
     onPresets: () -> Unit, onClose: () -> Unit, modifier: Modifier = Modifier,
+    trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val palette = LocalStudioPalette.current
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -393,6 +427,7 @@ private fun TopBar(
             Text("handstrudel", fontSize = 12.sp, fontFamily = StudioFonts.Mono, fontWeight = FontWeight.SemiBold, color = Color.White, maxLines = 1)
         }
         Spacer(Modifier.weight(1f).widthIn(min = 8.dp))
+        trailing()
         // iOS: square.stack 17 pt semibold in white; xmark 16 pt bold at 85% white (default HStack spacing 8).
         RoundButton(StudioIcons.SquareStack, "Presets", "studio-presets-button", enabled = !locked, swipe = swipe, iconSize = 25.dp, alpha = 1f, onClick = onPresets)
         Spacer(Modifier.size(8.dp))

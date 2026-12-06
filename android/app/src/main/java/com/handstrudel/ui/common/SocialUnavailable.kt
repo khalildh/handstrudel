@@ -26,9 +26,12 @@ import com.handstrudel.ui.theme.LocalStudioPalette
 /**
  * Feed/Account placeholder when social isn't configured (iOS `socialUnavailable`):
  * the tab's icon and title, then "This section is unavailable in this build."
+ *
+ * 1.0.3: [detail] replaces that line (iOS `socialUnavailable(_:icon:detail:)`), for the feed
+ * that remote config switched off.
  */
 @Composable
-fun SocialUnavailable(destination: Destination, modifier: Modifier = Modifier) {
+fun SocialUnavailable(destination: Destination, modifier: Modifier = Modifier, detail: String? = null) {
     val palette = LocalStudioPalette.current
     val icon = if (destination == Destination.Feed) Icons.Outlined.SmartDisplay else Icons.Outlined.AccountCircle
     Box(modifier.fillMaxSize().padding(24.dp).testTag("social-unavailable"), contentAlignment = Alignment.Center) {
@@ -37,7 +40,7 @@ fun SocialUnavailable(destination: Destination, modifier: Modifier = Modifier) {
                 Icon(icon, contentDescription = null, tint = palette.ink, modifier = Modifier.size(26.dp))
                 Text(destination.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = palette.ink)
             }
-            Text("This section is unavailable in this build.", color = palette.muted, textAlign = TextAlign.Center)
+            Text(detail ?: "This section is unavailable in this build.", color = palette.muted, textAlign = TextAlign.Center)
         }
     }
 }

@@ -4,9 +4,13 @@ import android.content.Context
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.handstrudel.BuildConfig
+import com.handstrudel.app.launch.AiLaunch
 import com.handstrudel.app.launch.DiscoveryLaunch
 import com.handstrudel.app.launch.GrowthLaunch
+import com.handstrudel.app.launch.InstrumentsLaunch
 import com.handstrudel.app.launch.PlatformLaunch
+import com.handstrudel.app.launch.RemoteLaunch
+import com.handstrudel.app.launch.SharingLaunch
 import com.handstrudel.app.launch.StageLaunch
 import com.handstrudel.app.launch.StoreLaunch
 import com.handstrudel.capture.CaptureController
@@ -41,8 +45,8 @@ class AppServices(
          * Shell's prefs/analytics/review prompt are real; at integration (3.8 step 2) each
          * other WS's constructor replaces its stub here; keep one line per service.
          *
-         * 1.0.2: this file is frozen and [AppServices] gets no new fields. A workstream that
-         * must start something at launch does it in its own file under `app/launch/`.
+         * 1.0.2 and 1.0.3: this file is frozen and [AppServices] gets no new fields. A workstream
+         * that must start something at launch does it in its own file under `app/launch/`.
          */
         fun create(context: Context): AppServices {
             val app = context.applicationContext
@@ -74,6 +78,12 @@ class AppServices(
                 StageLaunch.start(app, services)
                 DiscoveryLaunch.start(app, services)
                 GrowthLaunch.start(app, services)
+                // 1.0.3 launch hooks (docs/android-1.0.3-parity.md 3.9). Instruments first: the
+                // bundled library is installed before the catalogue and My instruments publish.
+                InstrumentsLaunch.start(app, services)
+                RemoteLaunch.start(app, services)
+                SharingLaunch.start(app, services)
+                AiLaunch.start(app, services)
             }
         }
     }

@@ -71,6 +71,8 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.engine.StudioMode
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.AiSlots
+import com.handstrudel.ui.slots.InstrumentSlots
 import com.handstrudel.ui.studio.common.SectionHeader
 import com.handstrudel.ui.studio.common.StudioPaddedPanel
 import com.handstrudel.ui.studio.home.StudioInputPicker
@@ -86,6 +88,10 @@ internal fun PlayTab(onOpenLearnPicker: () -> Unit) {
     val navigator = LocalAppNavigator.current
     val playInput by engine.playInput.collectAsState()
     val mode by engine.mode.collectAsState()
+    // 1.0.3 (#122): a surface instrument runs over Melodic, which has no controls of its own;
+    // iOS `hasModeContextControls` then shows the section for the instrument picker.
+    val customInstrument by engine.customInstrument.collectAsState()
+    val onSurface = customInstrument?.isSurfaceInstrument == true
 
     StudioPaddedPanel {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -94,7 +100,7 @@ internal fun PlayTab(onOpenLearnPicker: () -> Unit) {
         }
     }
     StudioPaddedPanel { OtherModesPicker(mode, onOpenLearnPicker) }
-    if (ControlSheetLogic.hasModeContextControls(mode)) {
+    if (ControlSheetLogic.hasModeContextControls(mode) || onSurface) {
         StudioPaddedPanel {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SectionHeader("PERFORMANCE", StudioIcons.HandRaised)
@@ -211,6 +217,9 @@ internal fun ModeSection(mode: StudioMode) {
     val scaleSF by engine.scaleUseSoundFont.collectAsState()
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        // 1.0.3 (#122): "Plays in your key, scale, chords and sound." and the picker, only with
+        // a surface instrument on stage and the picker visible. Owner: surfaces.
+        InstrumentSlots.SurfaceSection()
         when (mode) {
             StudioMode.CHORD_MELODY, StudioMode.RADIAL, StudioMode.SPLIT, StudioMode.SCALE -> {
                 QuantizeRow()
@@ -218,6 +227,10 @@ internal fun ModeSection(mode: StudioMode) {
                     Text(ControlSheetLogic.chordFamilyDescription(mode), fontSize = 13.sp, color = palette.muted)
                     CustomProgressionEditor()
                     SheetToggle("Swap hands (right = chords)", swap) { engine.setSwapHands(it) }
+                    // 1.0.3: the "Instrument file" row (surfaces; Split and Scale only, when the
+                    // picker is visible) and the debug-only "Make an instrument (AI)" toggle (ai).
+                    InstrumentSlots.WheelFilePicker(mode)
+                    AiSlots.ForceToggle()
                     SheetToggle("Auto-strum (re-articulate on each beat)", autoStrum) { engine.setAutoStrum(it) }
                     if (mode != StudioMode.CHORD_MELODY) {
                         val useSF = when (mode) {

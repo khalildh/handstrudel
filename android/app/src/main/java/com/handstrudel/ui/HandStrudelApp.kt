@@ -47,6 +47,7 @@ import com.handstrudel.app.AppServices
 import com.handstrudel.app.DebugShellHooks
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.app.PlayReviewPrompt
+import com.handstrudel.remote.RemoteKeys
 import com.handstrudel.social.SocialEntryPoints
 import com.handstrudel.ui.common.ErrorAlertHost
 import com.handstrudel.ui.common.NoticeHost
@@ -57,6 +58,8 @@ import com.handstrudel.ui.nav.DestinationTabs
 import com.handstrudel.ui.nav.LocalAppNavigator
 import com.handstrudel.ui.slots.DiscoverySlots
 import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.slots.RemoteSlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.store.StoreEntryPoints
 import com.handstrudel.ui.studio.StudioEntryPoints
 import com.handstrudel.ui.settings.UsageAnalyticsScreen
@@ -70,8 +73,12 @@ import kotlinx.coroutines.delay
  * Layers, bottom to top: the Feed (always composed when social is configured so it can
  * preload; visible and touchable only on the Feed tab with no session), the destinations
  * (Music home / Account / placeholders) with the tab bar, the Stage while the engine runs,
- * the hidden Strudel WebView, and the global notice. Deep-link sheets and the alert sit
- * above. Also drives the status bar, system back and the in-app review prompt.
+ * the hidden Strudel WebView, the global notice, and (1.0.3) remote config's update banner
+ * or blocker. Deep-link sheets and the alert sit above. Also drives the status bar, system
+ * back and the in-app review prompt.
+ *
+ * 1.0.3: remote config can switch the feed off (`feed.enabled`); the Feed tab then shows a
+ * placeholder and everything else keeps working.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -82,8 +89,11 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
     val starting by navigator.isStartingSession.collectAsState()
     val feedFullscreen by navigator.feedFullscreen.collectAsState()
     val socialConfigured = services.auth.isConfigured
+    // 1.0.3 (iOS `feedAvailable`): the feed tab, unless remote config has switched it off.
+    val remote by RemoteKeys.values.collectAsState()
+    val feedAvailable = socialConfigured && remote.feedEnabled
     // iOS forces .dark over feed video; otherwise the theme's scheme (Paper is light).
-    val forceDark = destination == Destination.Feed && socialConfigured && !running
+    val forceDark = destination == Destination.Feed && feedAvailable && !running
 
     StudioMaterialTheme(theme, forceDark = forceDark) {
         CompositionLocalProvider(
@@ -95,7 +105,7 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
             BackHandler(enabled = running || destination != Destination.Music) { navigator.handleBack() }
 
             Box(Modifier.fillMaxSize().semantics { testTagsAsResourceId = true }.background(if (running || feedFullscreen) Color.Black else palette.background)) {
-                if (socialConfigured) {
+                if (feedAvailable) {
                     val feedVisible = destination == Destination.Feed && !running
                     Box(Modifier.fillMaxSize().alpha(if (feedVisible) 1f else 0f).then(if (feedVisible) Modifier else Modifier.clearAndSetSemantics {})) {
                         SocialEntryPoints.FeedTab(
@@ -110,7 +120,7 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
                     if (!feedVisible) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } })
                 }
 
-                if (!running && (destination != Destination.Feed || !socialConfigured)) {
+                if (!running && (destination != Destination.Feed || !feedAvailable)) {
                     Column(Modifier.fillMaxSize()) {
                         Box(
                             Modifier
@@ -122,7 +132,8 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
                                 Destination.Music -> StudioEntryPoints.MusicHome()
                                 Destination.Account ->
                                     if (socialConfigured) SocialEntryPoints.AccountTab() else SocialUnavailable(Destination.Account)
-                                Destination.Feed -> SocialUnavailable(Destination.Feed)
+                                // Not configured: the build's placeholder. Switched off remotely: say so.
+                                Destination.Feed -> SocialUnavailable(Destination.Feed, detail = if (socialConfigured) FEED_PAUSED else null)
                             }
                         }
                         DestinationTabs(destination, overVideo = false, onSelect = navigator::select, enabled = !starting)
@@ -135,6 +146,11 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
 
                 val notice by navigator.notice.collectAsState()
                 NoticeHost(notice)
+
+                // 1.0.3 (iOS `.remoteUpdates(showsBanner:)`, owner: remote): refreshes remote
+                // config, and draws the "update recommended" banner (never mid-performance)
+                // or the "update required" blocker over everything in this box. Keep it last.
+                RemoteSlots.UpdateGate(showsBanner = !running)
             }
 
             val sheet by navigator.sheet.collectAsState()
@@ -153,6 +169,8 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
             StoreEntryPoints.LockedSoundPaywallHost(navigator)
             DiscoverySlots.RootEffects()
             GrowthSlots.RootHost()
+            // 1.0.3 (owner: sharing): My instruments, the account's instruments and their sync.
+            SharingSlots.RootHost()
 
             ReviewPromptEffect(services, navigator)
 
@@ -164,6 +182,9 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
         }
     }
 }
+
+/** iOS `socialUnavailable(detail:)` for a feed that remote config switched off (`feed.enabled`). */
+internal const val FEED_PAUSED = "The feed is taking a short break. Your music, drafts and account still work."
 
 /**
  * The hidden Strudel WebView (iOS `WebViewContainer` at 1×1, opacity 0.01). It stays in the

@@ -56,6 +56,7 @@ import com.handstrudel.R
 import com.handstrudel.social.model.Video
 import com.handstrudel.social.model.VideoEngagement
 import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.social.sound.FeedSoundRow
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlin.math.abs
@@ -181,6 +182,8 @@ fun FeedCell(
     /** Opens a post that is already loaded (the parent of a reply, 1.0.2 #116). */
     openPost: (Video) -> Unit = {},
     onAccessibilityMove: ((Int) -> Boolean)? = null,
+    /** Opens the post's instrument sheet (1.0.3 #121; iOS `showInstrument`). */
+    showInstrument: () -> Unit = {},
 ) {
     Box(Modifier.fillMaxSize()) {
         ClipSurface(
@@ -202,7 +205,7 @@ fun FeedCell(
         }
         if (!isFullscreen) {
             PostControls(
-                video, engagement, isMine, isFollowing, follow, creator, showSound, source, openPost,
+                video, engagement, isMine, isFollowing, follow, creator, showSound, source, openPost, showInstrument,
                 Modifier.align(Alignment.BottomStart).padding(start = 15.dp, end = 79.dp, bottom = bottomInset),
             )
         }
@@ -220,6 +223,7 @@ private fun PostControls(
     showSound: () -> Unit,
     source: (java.util.UUID) -> Unit,
     openPost: (Video) -> Unit,
+    showInstrument: () -> Unit,
     modifier: Modifier,
 ) {
     val p = LocalStudioPalette.current
@@ -260,6 +264,8 @@ private fun PostControls(
                 Text(video.instrument, color = p.mediaAccent, fontSize = 12.sp, fontFamily = StudioFonts.Mono)
             }
         }
+        // 1.0.3 #121 (sharing's): the instrument the post was played on; nothing without one.
+        SharingSlots.PostInstrumentChip(video, onMedia = true, onClick = showInstrument)
         val sourceId = video.sourceVideoId
         val sourceName = video.sourceUsername
         if (sourceId != null && sourceName != null) {
