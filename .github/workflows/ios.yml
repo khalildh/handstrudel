@@ -190,6 +190,8 @@ jobs:
             echo "No screenshots to publish."
             exit 1
           fi
+          # Images only, no web app: stop Vercel from trying (and failing) to deploy this branch.
+          printf '{ "git": { "deploymentEnabled": false } }\n' > vercel.json
           git init -q .
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
