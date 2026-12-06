@@ -2,12 +2,16 @@ package com.handstrudel.engine.instruments
 
 import com.handstrudel.engine.StudioMode
 import com.handstrudel.instruments.InstalledInstruments
+import com.handstrudel.instruments.InstrumentLibrary
+import com.handstrudel.instruments.InstrumentWheelGeometry
 import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.instruments.InstrumentSpec
 import com.handstrudel.instruments.PostedInstrument
+import com.handstrudel.instruments.WheelRules
 import com.handstrudel.instruments.surface.InstrumentMusicContext
 import com.handstrudel.instruments.surface.InstrumentSoundSink
 import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.ScaleSelection
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -117,4 +121,64 @@ internal class EngineInstruments(private val host: Host) {
         host.surface.load(null)
         source = null
     }
+}
+
+/**
+ * iOS `EngineController.configureWheelManager()` and `chordMelodyTones(key:scale:)` (1.0.3) as
+ * pure rules, so the JVM tests check them without the native core. `HandStrudelEngine` asks
+ * this every tick and pushes the answer into the Rust chord+melody manager (only when it changed,
+ * see `ChordMelodyModeController.prepareManager`).
+ */
+internal object WheelManagerRules {
+    /** The manager layouts (`uniffi.handstrudel_core.Layout`; kept apart so tests never touch UniFFI types). */
+    enum class Layout { GRID, RADIAL, SPLIT, SCALE }
+
+    /** What the shared chord+melody manager is pointed at for one tick. */
+    data class Config(
+        val layout: Layout,
+        val geometry: InstrumentWheelGeometry,
+        val melodyOctaveBand: Boolean,
+        val swapHands: Boolean,
+    )
+
+    /** The Split/Scale wheel modes, which play an instrument file. */
+    fun isWheelMode(mode: StudioMode): Boolean = mode == StudioMode.SPLIT || mode == StudioMode.SCALE
+
+    /**
+     * iOS `configureWheelManager`. In Split and Scale modes the wheel follows its instrument
+     * file ([wheelRules] is the engine's `wheelRules`: the file's rules with the player's
+     * voicing): the Scale layout when the notes are one scale octave or have an octave band, else
+     * Split; the file's rest hole and rim; its note band; its chord side mirrored by
+     * [playerSwap]. Every other mode: Radial or Grid as before, standard geometry, band on, the
+     * player's swap.
+     */
+    fun configure(mode: StudioMode, wheelRules: WheelRules, playerSwap: Boolean): Config =
+        if (isWheelMode(mode)) {
+            Config(
+                layout = if (wheelRules.noteSource == InstrumentSpec.NoteSource.SCALE_ONE_OCTAVE || wheelRules.notesOctaveBand) {
+                    Layout.SCALE
+                } else {
+                    Layout.SPLIT
+                },
+                geometry = wheelRules.geometry,
+                melodyOctaveBand = wheelRules.notesOctaveBand,
+                swapHands = wheelRules.swapHands(playerSwap),
+            )
+        } else {
+            Config(
+                layout = if (mode == StudioMode.RADIAL) Layout.RADIAL else Layout.GRID,
+                geometry = InstrumentWheelGeometry.STANDARD,
+                melodyOctaveBand = true,
+                swapHands = playerSwap,
+            )
+        }
+
+    /**
+     * iOS `chordMelodyTones`: the rules the hand-tracked chord+melody modes take their chord
+     * voicing and note lanes from. The wheel takes them from its instrument; the older layouts
+     * (Radial, Chord+Melody zones, SoundFont) fan three octaves of chord tones, as the Split
+     * built-in does. Voicing is always the player's.
+     */
+    fun toneRules(mode: StudioMode, wheelRules: WheelRules, voicing: ChordVoicing): WheelRules =
+        (if (isWheelMode(mode)) wheelRules else InstrumentLibrary.splitWheel.rules).copy(voicing = voicing)
 }

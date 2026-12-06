@@ -46,6 +46,10 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
+import com.handstrudel.instruments.InstrumentSpec
+import com.handstrudel.instruments.WheelRules
+import com.handstrudel.models.MusicKey
+import com.handstrudel.models.chordDisplayName
 import com.handstrudel.ui.studio.common.StudioMusic
 import com.handstrudel.ui.studio.common.WheelGeometry
 import com.handstrudel.ui.studio.common.WheelGeometry.ChordSubzone
@@ -60,6 +64,10 @@ import kotlin.math.max
  * scale, chord tones of the active chord highlighted, its own ±1 octave band
  * that both the melody hand and a finger can play (iOS 1.0.2, #106). Chord
  * names carry "⁷" when the player's voicing is 7ths (#108).
+ *
+ * 1.0.3 (#107): the wheel plays an instrument file (`engine.wheelRules`): its radii, chord side,
+ * note lanes, note octave band and chord-tone highlight. The built-in files equal the wheels
+ * above. [scaleMode] only picks the engine's touch entry points and the test tag.
  */
 @Composable
 fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: Modifier = Modifier) {
@@ -68,21 +76,32 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
     val key by engine.selectedKey.collectAsState()
     val scale by engine.selectedScale.collectAsState()
     val progression by engine.chordMelodyProgression.collectAsState()
-    val swap by engine.chordMelodySwapHands.collectAsState()
+    val playerSwap by engine.chordMelodySwapHands.collectAsState()
     val voicing by engine.chordVoicing.collectAsState()
+    val mode by engine.mode.collectAsState()
+    val custom by engine.customInstrument.collectAsState()
     val colors = rememberOverlayColors()
     val intervals = scale.intervals
 
+    // iOS `engine.wheelRules` / `engine.wheelSwapHands`: the playing instrument file's rules with
+    // the player's voicing, recomputed when the instrument, mode, voicing or swap change.
+    val rules = remember(custom, mode, voicing) { engine.wheelRules }
+    val swap = remember(rules, playerSwap) { rules.swapHands(playerSwap) }
+    val geometry = rules.geometry
     val zoneDegrees = cm.zoneDegrees.ifEmpty { progression.degrees }
-    val chordNames = StudioMusic.splitChordNames(key, intervals, zoneDegrees, voicing)
+    val chordNames = WheelOverlayLabels.chordNames(key, intervals, zoneDegrees, rules)
     val melodyDegree = cm.currentDegree ?: zoneDegrees.firstOrNull() ?: 0
-    val melodyMidis = StudioMusic.splitMelodyMidis(key, intervals, melodyDegree, scaleMode, voicing)
+    val melodyMidis = rules.noteLanes(key, scale, melodyDegree)
     val melodyNames = melodyMidis.map { StudioMusic.pitchClassName(it) }
-    val chordToneLanes = StudioMusic.splitChordToneLanes(key, intervals, melodyMidis, melodyDegree, scaleMode, voicing)
+    val chordToneLanes = rules.chordToneLanes(key, scale, melodyDegree, melodyMidis)
+    // iOS `isScaleMode`: the notes half draws its octave band when the instrument has one (or
+    // something lights a chord tone or a band, as iOS falls back to).
+    val noteBand = WheelOverlayLabels.drawsNoteBand(rules.notesOctaveBand, chordToneLanes, cm.melodyOctaveShift)
     val zoneCount = max(1, chordNames.size)
-    // Scale arc: the engine's lane count (the scale length); it can lag a scale change by a
-    // frame, so fall back to the drawn names until they agree.
-    val melodyCount = max(1, if (scaleMode && cm.melodyLaneCount == melodyNames.size) cm.melodyLaneCount else melodyNames.size)
+    // Scale-octave notes: the engine's lane count (the scale length); it can lag a scale change
+    // by a frame, so fall back to the drawn names until they agree.
+    val scaleLanes = rules.noteSource == InstrumentSpec.NoteSource.SCALE_ONE_OCTAVE
+    val melodyCount = max(1, if (scaleLanes && cm.melodyLaneCount == melodyNames.size) cm.melodyLaneCount else melodyNames.size)
 
     var touches by remember { mutableStateOf<Map<Long, Zone>>(emptyMap()) }
     // Accessibility previews (iOS `previewVoices`): voice id → zone, lit like a touch.
@@ -100,7 +119,8 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
             if (scaleMode) engine.scaleTouchEnterChord(id, zone.sub.wedge, zone.sub.octave)
             else engine.splitTouchEnterChord(id, zone.sub.wedge, zone.sub.octave)
         is Zone.Melody ->
-            if (scaleMode) engine.scaleTouchEnterMelody(id, zone.lane, zone.octave)
+            // A band octave only comes from `resolve` below when the instrument has a note band.
+            if (scaleMode || zone.octave != 0) engine.scaleTouchEnterMelody(id, zone.lane, zone.octave)
             else engine.splitTouchEnterMelody(id, zone.lane)
     }
     fun exit(id: String) = if (scaleMode) engine.scaleTouchExit(id) else engine.splitTouchExit(id)
@@ -133,10 +153,12 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
             .zoneMultitouch(
                 enabled = touchEnabled,
                 resolve = { p, size ->
-                    // Only Scale mode has an octave band on the notes side.
+                    // The notes side has an octave band when the instrument does (the Scale wheel).
                     WheelGeometry.splitZoneForPoint(
                         p.x, p.y, size.width.toFloat(), size.height.toFloat(), zoneCount, melodyCount, swap,
-                        melodyOctaveBand = scaleMode,
+                        melodyOctaveBand = rules.notesOctaveBand,
+                        wheelRadius = geometry.radius, restRadius = geometry.restRadius,
+                        octaveBandRadius = geometry.octaveBandRadius,
                     )
                 },
                 onEnter = { id, zone -> enter(id, zone) },
@@ -144,17 +166,17 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
                 onActiveChanged = { touches = it },
             ),
     ) {
-        val outerR = WheelGeometry.splitOuterRadius(size.width, size.height)
+        val outerR = WheelGeometry.splitOuterRadius(size.width, size.height, geometry.radius)
         val center = Offset(size.width / 2f, size.height / 2f)
-        val deadR = outerR * WheelGeometry.SPLIT_DEADZONE.toFloat()
-        val octaveR = outerR * WheelGeometry.SPLIT_OCTAVE_BAND_THRESHOLD.toFloat()
+        val deadR = outerR * geometry.restRadius.toFloat()
+        val octaveR = outerR * geometry.octaveBandRadius.toFloat()
 
         drawChordHalf(
             measurer, colors, center, deadR, octaveR, outerR, zoneCount, zoneDegrees, chordNames, swap,
             currentZone = cm.chordHandLane ?: cm.chordZoneIndex, resting = cm.chordResting,
             pinching = cm.isChordHandPinching, octaveShift = cm.octaveShift, touched = touchedChords,
         )
-        if (scaleMode) {
+        if (noteBand) {
             drawScaleMelodyHalf(
                 measurer, colors, center, deadR, octaveR, outerR, melodyCount, melodyNames, swap,
                 lane = cm.melodyLane, resting = cm.melodyResting, pinching = cm.isMelodyHandPinching,
@@ -202,6 +224,7 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
             melodyLabels = melodyMidis.map { StudioMusic.midiNoteName(it) },
             swapHands = swap,
             minSize = with(density) { 22.dp.toPx() }, maxSize = with(density) { 44.dp.toPx() },
+            wheelRadius = geometry.radius, restRadius = geometry.restRadius, octaveBandRadius = geometry.octaveBandRadius,
         )
         for (w in wedges) {
             val side = with(density) { w.size.toDp() }
@@ -220,10 +243,10 @@ fun SplitScaleWheelOverlay(scaleMode: Boolean, touchEnabled: Boolean, modifier: 
                                 CustomAccessibilityAction("Play an octave lower") { preview(Zone.Chord(ChordSubzone(zone.sub.wedge, -1))) },
                                 CustomAccessibilityAction("Play an octave higher") { preview(Zone.Chord(ChordSubzone(zone.sub.wedge, 1))) },
                             )
-                            // Only Scale mode has an octave band on the notes side (iOS offers the
-                            // actions on every wheel and fails them outside Scale; here they are
-                            // simply not offered where they cannot work).
-                            is Zone.Melody -> if (scaleMode) customActions = listOf(
+                            // Only an instrument with a note octave band has one on the notes side
+                            // (iOS offers the actions on every wheel and fails them without the
+                            // band; here they are simply not offered where they cannot work).
+                            is Zone.Melody -> if (rules.notesOctaveBand) customActions = listOf(
                                 CustomAccessibilityAction("Play an octave lower") { preview(Zone.Melody(zone.lane, -1)) },
                                 CustomAccessibilityAction("Play an octave higher") { preview(Zone.Melody(zone.lane, 1)) },
                             )
@@ -381,4 +404,23 @@ private fun DrawScope.drawScaleMelodyHalf(
         drawArrowGlyph(WheelGeometry.polar(center.x, center.y, dnMid, arrowR), up = false, fontSize = 9f,
             color = if (active(-1)) Color.White else tone.copy(alpha = 0.35f))
     }
+}
+
+/**
+ * The Split/Scale wheel overlay's text and drawing decisions (iOS 1.0.3 `ContentView`
+ * `splitChordNames` and `SplitChordMelodyOverlayView.isScaleMode`), apart from the composable so
+ * the JVM tests check them.
+ */
+internal object WheelOverlayLabels {
+    /** iOS `splitChordNames(zoneDegrees:rules:)`: lettered chord names, "⁷" with a 7ths voicing. */
+    fun chordNames(key: MusicKey, intervals: List<Int>, zoneDegrees: List<Int>, rules: WheelRules): List<String> =
+        zoneDegrees.map { chordDisplayName(key, intervals, it) + rules.chordNameSuffix }
+
+    /**
+     * iOS `isScaleMode` (`scaleLayout || !chordToneLanes.isEmpty || melodyOctaveShift != 0`, with
+     * `scaleLayout` = `rules.notesOctaveBand`): the notes half draws the inner band and the
+     * up/down rim.
+     */
+    fun drawsNoteBand(notesOctaveBand: Boolean, chordToneLanes: Set<Int>, melodyOctaveShift: Int): Boolean =
+        notesOctaveBand || chordToneLanes.isNotEmpty() || melodyOctaveShift != 0
 }
