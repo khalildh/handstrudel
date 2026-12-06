@@ -65,6 +65,7 @@ jobs:
             -only-testing:HandStrudelUITests/HandStrudelUITests/testMusicSettingsDashboardShowsOnlyTheSelectedControls \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testFeedSearchOpensWithoutAccount \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testMusic_privateDraftsOpensWithoutAccount \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testDraftSaveAudioExportsToTheFilesPicker \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStoreOfflineBuildDoesNotOpenRevenueCatPaywall \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsHiddenByDefault \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \

@@ -205,8 +205,8 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    It serves both Private drafts and the post-recording review, and both are sheets presented by
    `ContentView` (verified), so nothing at the root can present on top of them. Add one
    self-contained view, `AISongDraftButton(draft:savedTrim:busy:onWillPresent:)`, between the
-   post action block (`if SocialConfig.isConfigured { postAction … }`) and the `HStack` holding
-   "Save to Photos" / "Share". It renders nothing unless the create rule in 2.2 holds. When
+   post action block (`if SocialConfig.isConfigured { postAction … }`) and the export row (a
+   `ViewThatFits` holding "Save to Photos", "Save audio", "Share" and "Retake"). It renders nothing unless the create rule in 2.2 holds. When
    shown: a full-width `.bordered` button, SF Symbol `wand.and.stars`, title **Make an AI song**,
    identifier `draft-ai-song`, and under it in `.caption` / `.secondary`: `copy.button_note`.
    If `status.active_job` belongs to this draft the title is **AI song in the making…**; if it
