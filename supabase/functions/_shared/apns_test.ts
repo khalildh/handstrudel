@@ -121,3 +121,24 @@ Deno.test("validates settings and the dispatch secret", () => {
   assert.ok(!sameSecret("s3cre", "s3cret"));
   assert.ok(!sameSecret("", ""));
 });
+
+Deno.test("AI song pushes open the AI songs list and match the contract fixtures", async () => {
+  const { readFileSync } = await import("node:fs");
+  const fixtures = JSON.parse(readFileSync(new URL("./ai-songs/contract-v1.json", import.meta.url), "utf8"));
+  for (const [kind, fixture] of [["ai_song_ready", fixtures.push_ready], ["ai_song_failed", fixtures.push_failed]] as const) {
+    // claim_push_notifications returns these rows with no actor and no video.
+    const message = pushMessage(row({ kind, actor_username: null, actor_count: null, video_id: null }));
+    assert.deepEqual(message.payload, {
+      aps: { alert: { title: fixture.title, body: fixture.body }, sound: "default", "thread-id": kind },
+      link: "handstrudel://ai-songs",
+      kind,
+    });
+    assert.equal(fixture.kind, kind);
+    assert.equal(fixture.link, "handstrudel://ai-songs");
+    assert.equal(message.collapseId, undefined);
+  }
+  assert.equal((pushMessage(row({ kind: "ai_song_ready", video_id: null })).payload.aps.alert as { title: string }).title,
+    "Your AI song is ready");
+  assert.equal((pushMessage(row({ kind: "ai_song_failed", video_id: null })).payload.aps.alert as { title: string }).title,
+    "Your AI song didn't work");
+});

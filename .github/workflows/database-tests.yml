@@ -6,13 +6,15 @@ on:
       - "supabase/config.toml"
       - "supabase/migrations/**"
       - "supabase/tests/database/**"
+      - "supabase/tests/concurrency/**"
       - ".github/workflows/database-tests.yml"
   push:
-    branches: [main]
+    branches: [main, "release/**"]
     paths:
       - "supabase/config.toml"
       - "supabase/migrations/**"
       - "supabase/tests/database/**"
+      - "supabase/tests/concurrency/**"
       - ".github/workflows/database-tests.yml"
 
 permissions:
@@ -38,3 +40,5 @@ jobs:
         run: supabase db start
       - name: Run database tests against localhost
         run: supabase test db supabase/tests/database
+      - name: Run simultaneous AI song requests against localhost
+        run: bash supabase/tests/concurrency/ai_song_reserve.sh

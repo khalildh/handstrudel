@@ -22,6 +22,11 @@ struct RecordingDraft: Codable, Identifiable, Equatable {
     var capturedNotes: [NoteTrack.Note]? = nil
     /// The instrument file the take was played on (structure only; the sound is `soundSetup`).
     var playedInstrument: PostedInstrument? = nil
+    /// Whether "Include microphone" was on for this take. nil for takes recorded before 1.0.2,
+    /// which can't be turned into AI songs (docs/ai-songs.md 2.4).
+    var includesMicrophone: Bool? = nil
+    /// Whether a jam was running at any point while recording.
+    var recordedInJam: Bool? = nil
 
     var displayTitle: String { title ?? instrument ?? "Performance" }
     var outputScale: Double { recordedAtHalfSpeed == true ? 0.5 : 1 }
@@ -136,9 +141,17 @@ final class RecordingDrafts: ObservableObject {
         let url = videoURL(for: draft.id)
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw DraftError.unreadable }
-        // Notes are only known once capture ends; keep them with the take.
-        if draft.capturedNotes != nil { try writeMetadata(draft) }
+        // Notes and the capture context are only final once capture ends; keep them with the take.
+        if draft.capturedNotes != nil || draft.includesMicrophone != nil || draft.recordedInJam != nil {
+            try writeMetadata(draft)
+        }
         if !drafts.contains(where: { $0.id == draft.id }) { drafts.insert(draft, at: 0) }
+    }
+
+    /// Writes the capture context (microphone, jam) of a take that is still being recorded, so it
+    /// survives an app restart. The take isn't in the list yet, so only its file changes.
+    func recordCaptureContext(_ draft: RecordingDraft) throws {
+        try writeMetadata(draft)
     }
 
     @discardableResult
@@ -434,6 +447,8 @@ private struct RecordingDraftEditor: View {
                     postAction
                         .buttonStyle(StudioActionStyle())
                 }
+                AISongDraftButton(draft: draft, savedTrim: canExport ? savedTrim : nil, busy: busy,
+                                  onWillPresent: { player?.pause() })
                 HStack(spacing: 12) {
                     Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
                         .buttonStyle(.bordered)
@@ -455,6 +470,8 @@ private struct RecordingDraftEditor: View {
             .disabled(busy)
         }
         .background(palette.background)
+        // AI songs: the editor opening is a status refresh trigger (docs/ai-songs.md 2.2).
+        .onAppear { AISongCenter.shared.editorOpened() }
         .task(id: auth.userId) { await refreshPostStatus(waitForResult: false) }
         .task {
             let url = store.videoURL(for: draft.id)
