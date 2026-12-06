@@ -282,7 +282,10 @@ setup, so a "Play this sound" take of a 7ths post would start a different sound.
 - `upgradeSheet(packId)`: plus offer → headline `Make it look like you`, detail
   `Premium camera filters and hand themes come with HandStrudel+, along with everything in Pro.`, highlight plus.
   Pro offer → `Unlock every sound` / `This is part of Pro: every instrument, scale, progression, preset and drum pack.`,
-  highlight pro. Every locked row in the control sheet and Music home opens this (replaces the 1.0.1 pack paywall).
+  highlight pro. Every locked row in the control sheet opens this (replaces the 1.0.1 pack paywall). The Instrument,
+  Scale and Chord Progression pickers open `proPaywall` instead, also when they are opened from the control sheet
+  (`iOS/Views/StartOverlayView.swift:800, 886, 1001`). Corrected at integration: this line used to say Music home
+  opens `upgradeSheet`.
 - Locked camera filters and hand themes show the badge `PLUS` (was `PRO`). Hand theme tiles: id `hand-theme-<id>`,
   accessibility state `Locked` / `Unlocked`, lock decided by `isUnlocked(theme)`.
 

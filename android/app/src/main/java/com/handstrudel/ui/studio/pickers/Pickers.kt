@@ -114,7 +114,7 @@ fun InstrumentPickerSheet(
                     locked = locked,
                     modifier = Modifier.testTag("instrument-${inst.id}"),
                 ) {
-                    if (locked) paywall.open(inst.packId ?: PRO) else { onSelect(inst); onDismiss() }
+                    if (locked) paywall.openPro() else { onSelect(inst); onDismiss() }
                 }
             }
             if (rows.isEmpty()) {
@@ -162,7 +162,7 @@ fun ProgressionPickerSheet(
                     locked = locked,
                     modifier = Modifier.testTag("progression-${prog.id}"),
                 ) {
-                    if (locked) paywall.open(prog.packId ?: PRO) else { onSelect(prog); onDismiss() }
+                    if (locked) paywall.openPro() else { onSelect(prog); onDismiss() }
                 }
             }
             if (rows.isEmpty()) {
@@ -199,7 +199,7 @@ fun ScalePickerSheet(onDismiss: () -> Unit) {
             item {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("create-custom-scale")
-                        .clickable { if (hasPro) editor = EditorRequest(null) else paywall.open(PRO) }
+                        .clickable { if (hasPro) editor = EditorRequest(null) else paywall.openPro() }
                         .padding(horizontal = 20.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -219,10 +219,10 @@ fun ScalePickerSheet(onDismiss: () -> Unit) {
                             title = scale.name,
                             selected = (selected as? ScaleSelection.Custom)?.scale?.id == scale.id,
                             locked = !hasPro,
-                        ) { if (hasPro) choose(ScaleSelection.Custom(scale)) else paywall.open(PRO) }
+                        ) { if (hasPro) choose(ScaleSelection.Custom(scale)) else paywall.openPro() }
                     }
                     RowIcon(Icons.Filled.Edit, "Edit", palette.accent, Modifier.testTag("custom-scale-edit-${scale.name}")) {
-                        if (hasPro) editor = EditorRequest(scale) else paywall.open(PRO)
+                        if (hasPro) editor = EditorRequest(scale) else paywall.openPro()
                     }
                     RowIcon(Icons.Filled.Delete, "Delete", palette.recording, Modifier.testTag("custom-scale-delete-${scale.name}")) {
                         engine.deleteCustomScale(scale.id)
@@ -238,7 +238,7 @@ fun ScalePickerSheet(onDismiss: () -> Unit) {
                     selected = (selected as? ScaleSelection.BuiltIn)?.scale == scale,
                     locked = locked,
                     modifier = Modifier.testTag("scale-${scale.rawValue}"),
-                ) { if (locked) paywall.open(PRO) else choose(ScaleSelection.BuiltIn(scale)) }
+                ) { if (locked) paywall.openPro() else choose(ScaleSelection.BuiltIn(scale)) }
             }
         }
     }

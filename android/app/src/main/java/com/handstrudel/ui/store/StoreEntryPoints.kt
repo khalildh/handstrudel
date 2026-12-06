@@ -16,13 +16,10 @@ import com.handstrudel.ui.nav.DefaultAppNavigator
  */
 object StoreEntryPoints {
     /**
-     * iOS `proPaywall(title:detail:)`: the store opened from a locked music item.
-     *
-     * TODO(stage): the Instrument, Scale and Chord Progression pickers on Music home
-     * (`ui/studio/pickers/Pickers.kt`) should open this, as iOS `StartOverlayView` does with
-     * `proPaywall(storeManager:)`. Today they go through `rememberPaywallHost()` to
-     * `PaywallSheet(packId)`, which is the control sheet's `upgradeSheet(packId:)`: the same
-     * screen with another detail line ("This is part of Pro: …").
+     * iOS `proPaywall(title:detail:)`: the store opened from a locked music item. The
+     * Instrument, Scale and Chord Progression pickers (`ui/studio/pickers/Pickers.kt`) open it
+     * through `PaywallHost.openPro()`, as iOS `StartOverlayView` does with
+     * `proPaywall(storeManager:)`.
      */
     @Composable
     fun ProPaywall(

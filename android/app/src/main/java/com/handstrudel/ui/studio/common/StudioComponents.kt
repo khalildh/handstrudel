@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.store.StoreGate
 import com.handstrudel.ui.store.PaywallSheet
+import com.handstrudel.ui.store.StoreEntryPoints
 import com.handstrudel.ui.theme.LocalStudioPalette
 
 // Shared studio building blocks, ported from iOS `StartOverlayView.swift`
@@ -197,12 +198,17 @@ fun LockBadge(modifier: Modifier = Modifier) {
 
 /**
  * Locked-content gate. [isLocked] asks the [StoreGate]; [open] shows the
- * store's `PaywallSheet` for a pack (also with no RevenueCat key, as iOS does
- * when products fail to load: price "---", UNLOCK reports the product unavailable).
+ * store's `PaywallSheet` for a pack and [openPro] the store's Pro paywall (both also
+ * with no RevenueCat key, as iOS does when products fail to load: the store opens and
+ * says purchases are unavailable).
  */
 @Stable
 class PaywallHost internal constructor(val store: StoreGate) {
     var packId by mutableStateOf<String?>(null)
+        internal set
+
+    /** Whether the Pro paywall ([openPro]) is showing. */
+    var showsProPaywall by mutableStateOf(false)
         internal set
 
     /** Mirrors `store.state`, so every composable that asks [isLocked] (lazy rows too) recomposes after a purchase or restore. */
@@ -222,8 +228,17 @@ class PaywallHost internal constructor(val store: StoreGate) {
         return !store.isThemeUnlocked(themeId, isPremium, packId)
     }
 
+    /** iOS `upgradeSheet(packId:)`: the control sheet's locked items. */
     fun open(packId: String) {
         this.packId = packId
+    }
+
+    /**
+     * iOS `proPaywall(storeManager:)`: a locked row in the Instrument, Chord Progression or
+     * Scale picker ("Unlock every sound").
+     */
+    fun openPro() {
+        showsProPaywall = true
     }
 
     /** Runs [action] when [packId] is unlocked, else opens the paywall. */
@@ -232,13 +247,14 @@ class PaywallHost internal constructor(val store: StoreGate) {
     }
 }
 
-/** Remembers a [PaywallHost] and hosts its paywall sheet in this composition. */
+/** Remembers a [PaywallHost] and hosts its paywall sheets in this composition. */
 @Composable
 fun rememberPaywallHost(): PaywallHost {
     val store = LocalAppServices.current.store
     val host = remember(store) { PaywallHost(store) }
     LaunchedEffect(host) { store.state.collect { host.storeState = it } }
     host.packId?.let { id -> PaywallSheet(packId = id, onDismiss = { host.packId = null }) }
+    if (host.showsProPaywall) StoreEntryPoints.ProPaywall(onDismiss = { host.showsProPaywall = false })
     return host
 }
 
