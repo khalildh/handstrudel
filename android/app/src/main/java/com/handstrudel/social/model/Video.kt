@@ -74,7 +74,25 @@ data class Video(
     @SerialName("reply_to_username") val replyToUsername: String? = null,
     /** How many visible takes answer this one. */
     @SerialName("reply_count") val replyCount: Int? = null,
+    // 1.0.3 (#121): the instrument the post was played on, as the feed views describe it. The
+    // file itself is fetched on demand (`get_video_instrument`). Read them through [postInstrument].
+    @SerialName("has_instrument") val hasInstrument: Boolean? = null,
+    @SerialName("instrument_spec_name") val instrumentSpecName: String? = null,
+    /** `own` | `copy` | `remix`; anything else reads as a copy. */
+    @SerialName("instrument_kind") val instrumentKind: String? = null,
+    @SerialName("instrument_remixes_allowed") val instrumentRemixesAllowed: Boolean? = null,
+    @SerialName("instrument_ai_generated") val instrumentAiGenerated: Boolean? = null,
+    @SerialName("instrument_source_id") @Serializable(with = UuidSerializer::class) val instrumentSourceId: UUID? = null,
+    @SerialName("instrument_source_username") val instrumentSourceUsername: String? = null,
+    @SerialName("instrument_remix_count") val instrumentRemixCount: Int? = null,
 ) {
+    /** iOS `postInstrument`: null unless the row says `has_instrument: true`. Owner: sharing (`PostInstrument.kt`). */
+    val postInstrument: PostInstrumentSummary?
+        get() = PostInstrumentSummary.fromColumns(
+            hasInstrument, instrumentSpecName, instrumentKind, instrumentRemixesAllowed, instrumentAiGenerated,
+            instrumentSourceId, instrumentSourceUsername, instrumentRemixCount,
+        )
+
     /** iOS `hasNoteTrack == true`: the flag when the row has it, else whether the row carries a track. */
     val hasNotes: Boolean get() = hasNoteTrack ?: (noteTrackPresent == true)
 

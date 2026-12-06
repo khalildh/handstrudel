@@ -2,6 +2,7 @@ package com.handstrudel.capture.drafts
 
 import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.UploadJson
+import com.handstrudel.instruments.PostedInstrument
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.BackingCredit
 import com.handstrudel.social.model.ReplyTarget
@@ -59,12 +60,16 @@ class RecordingDrafts(private val directory: File, private val now: () -> Long =
         backingCredit: BackingCredit? = null,
         halfSpeed: Boolean = false,
         replyTo: ReplyTarget? = null,
+        // --- sharing (instrument) ---
+        playedInstrument: PostedInstrument? = null,
+        // --- end sharing (instrument) ---
     ): RecordingDraft {
         prepareDirectory()
         val draft = RecordingDraft(
             id = UUID.randomUUID(), createdAt = now(), instrument = instrument, mode = mode,
             soundSetup = soundSetup, backingCredit = backingCredit, recordedAtHalfSpeed = if (halfSpeed) true else null,
             replyTo = replyTo,
+            playedInstrument = playedInstrument, // sharing (instrument)
         )
         if (!folder(draft.id).mkdir()) throw IOException("Couldn't create the draft folder.")
         try {

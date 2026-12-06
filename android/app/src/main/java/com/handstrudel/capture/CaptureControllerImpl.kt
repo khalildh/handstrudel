@@ -26,6 +26,7 @@ import com.handstrudel.capture.upload.UploadPlatform
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.engine.StudioEngine
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.instruments.PostedInstrument
 import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.push.Push
@@ -405,7 +406,9 @@ class CaptureControllerImpl(
             val sound = engine.currentSoundSetup
             // 1.0.2: a take recorded in a "Reply with a take" session remembers the post it answers.
             drafts.begin(sound?.instrumentName, currentModeName(), sound, backing?.credit, halfSpeed,
-                replyTo = navigator?.replyTarget?.value)
+                replyTo = navigator?.replyTarget?.value,
+                // 1.0.3 (#121): the instrument file the take is played on, for the composer to share.
+                playedInstrument = engine.instrumentForPosting) // sharing (instrument)
         } catch (e: Exception) {
             recordingError("Couldn’t create a private draft. ${e.message ?: ""}".trim())
             return
@@ -780,6 +783,12 @@ class CaptureControllerImpl(
         replyTo: ReplyTarget? = null,
         /** 1.0.2 (#104): the notes to post with the clip (iOS `sharing.sharedNotes(noteTrack, setup:)`). */
         noteTrack: NoteTrack? = null,
+        // --- sharing (instrument) ---
+        /** 1.0.3 (#121): the instrument to post with the clip (iOS `sharing.sharedInstrument(playedInstrument)`). */
+        playedInstrument: PostedInstrument? = null,
+        /** The composer's "Allow remixes". */
+        allowRemixes: Boolean = true,
+        // --- end sharing (instrument) ---
         onLeave: () -> Unit,
     ) {
         val accountId = auth.userId.value ?: return
@@ -796,6 +805,7 @@ class CaptureControllerImpl(
             val posted = uploader.post(
                 clip.file, draft.id, accountId, drafts, caption, draft.instrument, draft.mode, soundSetup,
                 commentsEnabled, backingEnabled, draft.backingCredit, replyTo, noteTrack,
+                playedInstrument = playedInstrument, allowRemixes = allowRemixes, // sharing (instrument)
             ) {
                 if (auth.userId.value == accountId) {
                     leaveComposer()

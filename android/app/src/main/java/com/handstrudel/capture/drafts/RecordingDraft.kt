@@ -3,6 +3,8 @@ package com.handstrudel.capture.drafts
 import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.SoundSetupFieldSerializer
 import com.handstrudel.common.UuidSerializer
+import com.handstrudel.instruments.LenientPostedInstrumentSerializer
+import com.handstrudel.instruments.PostedInstrument
 import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.BackingCredit
@@ -37,6 +39,14 @@ data class RecordingDraft(
      * or speed changes). iOS `capturedNotes`; omitted from draft.json when null.
      */
     val capturedNotes: List<NoteTrack.Note>? = null,
+    // --- sharing (instrument) ---
+    /**
+     * 1.0.3 (#121): the instrument file the take was played on (structure only; the sound is
+     * [soundSetup]). iOS `playedInstrument`; omitted from draft.json when null. Read leniently:
+     * a stored instrument this version can no longer load becomes null and the draft stays.
+     */
+    @Serializable(with = LenientPostedInstrumentSerializer::class) val playedInstrument: PostedInstrument? = null,
+    // --- end sharing (instrument) ---
 ) {
     val displayTitle: String get() = title ?: instrument ?: "Performance"
     val outputScale: Double get() = if (recordedAtHalfSpeed == true) 0.5 else 1.0

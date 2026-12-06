@@ -1,6 +1,7 @@
 package com.handstrudel.capture.upload
 
 import com.handstrudel.common.UuidSerializer
+import com.handstrudel.instruments.PostedInstrument
 import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupJson
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
 import java.util.UUID
 
 // Ports of the upload types in iOS `Social/SocialModels.swift`. Owner: capture.
@@ -48,7 +50,34 @@ data class VideoPostFields(
      * shared. The server keeps it only when `sound_setup` is present.
      */
     @SerialName("note_track") val noteTrack: NoteTrack? = null,
-)
+    // --- sharing (instrument) ---
+    // 1.0.3 (#121). All four are null (omitted) unless the take's instrument is shared; see [attach].
+    /**
+     * The instrument file (structure only; the sound is [soundSetup]), shared with or without
+     * it: the document's JSON as it was received, unknown fields included.
+     */
+    @SerialName("instrument_spec") val instrumentSpec: JsonObject? = null,
+    /** The post the instrument came from; the server decides copy or remix and credits it. */
+    @SerialName("instrument_source_id") @Serializable(with = UuidSerializer::class) val instrumentSourceId: UUID? = null,
+    @SerialName("instrument_remixes_allowed") val instrumentRemixesAllowed: Boolean? = null,
+    /** Sent only when true. */
+    @SerialName("instrument_ai_generated") val instrumentAiGenerated: Boolean? = null,
+    // --- end sharing (instrument) ---
+) {
+    // --- sharing (instrument) ---
+    /**
+     * iOS `VideoPostFields.attach(_:allowRemixes:)`: add the take's instrument: the file, its
+     * source post for credit, "Allow remixes" and the AI flag. With no instrument all four
+     * fields are null, so nothing about an instrument is sent.
+     */
+    fun attach(played: PostedInstrument?, allowRemixes: Boolean): VideoPostFields = copy(
+        instrumentSpec = played?.document?.json,
+        instrumentSourceId = played?.sourceVideoId,
+        instrumentRemixesAllowed = if (played == null) null else allowRemixes,
+        instrumentAiGenerated = if (played?.document?.isAIGenerated == true) true else null,
+    )
+    // --- end sharing (instrument) ---
+}
 
 /** Encodes a [SoundSetup] through [SoundSetupJson] so the server gets the iOS wire shape. */
 object SoundSetupFieldSerializer : KSerializer<SoundSetup?> {

@@ -2,6 +2,7 @@ package com.handstrudel.capture.upload
 
 import com.handstrudel.capture.drafts.RecordingDrafts
 import com.handstrudel.capture.graphemePrefix
+import com.handstrudel.instruments.PostedInstrument
 import com.handstrudel.social.AccountChangedException
 import com.handstrudel.social.SupabaseFunctionsInvoker
 import com.handstrudel.social.model.BackingCredit
@@ -88,6 +89,12 @@ class VideoUploader(
         replyTo: ReplyTarget? = null,
         /** 1.0.2 (#104): the posted clip's notes, already filtered by `PostSharingOptions.sharedNotes`. */
         noteTrack: NoteTrack? = null,
+        // --- sharing (instrument) ---
+        /** 1.0.3 (#121): the take's instrument, already filtered by `InstrumentSharingOptions.sharedInstrument`. */
+        playedInstrument: PostedInstrument? = null,
+        /** The composer's "Allow remixes"; only sent with an instrument. */
+        allowRemixes: Boolean = true,
+        // --- end sharing (instrument) ---
         onScreeningStarted: () -> Unit = {},
     ): Boolean {
         if (isBusy) return false
@@ -123,7 +130,7 @@ class VideoUploader(
                 soundSetup = soundSetup, commentsEnabled = if (commentsEnabled) null else false,
                 backingEnabled = if (backingEnabled) true else null, sourceVideoId = backingCredit?.videoId,
                 replyToId = replyTo?.videoId, noteTrack = noteTrack,
-            )
+            ).attach(playedInstrument, allowRemixes) // sharing (instrument)
             val pending = DraftPostSubmission.Pending(signed.id, fields)
             // Persist before submitting: even a lost HTTP response can mean the server accepted it.
             if (!store.replacePostSubmission(null, pending, draftId, accountId)) {
