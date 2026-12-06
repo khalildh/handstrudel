@@ -145,3 +145,53 @@ final class FeedLayoutTests: XCTestCase {
         XCTAssertEqual(ClipGrid.columns(adaptive: true, accessibilitySize: false).count, 1, "one adaptive item")
     }
 }
+
+/// Account settings: one array drawn as the gear menu (compact) and as the list (regular), section 3.1.
+final class AccountSettingsTests: XCTestCase {
+    private func ids(signedIn: Bool, moderator: Bool, regular: Bool) -> [String] {
+        AccountSettings.items(signedIn: signedIn, moderator: moderator, regular: regular, handlers: .init()).map(\.id)
+    }
+
+    func testCompactIsTodaysMenu() {
+        XCTAssertEqual(ids(signedIn: true, moderator: true, regular: false), [
+            "account-appearance", "account-analytics", "account-notifications", "account-blocked",
+            "account-sign-out", "account-delete", "profile-moderation",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+        XCTAssertEqual(ids(signedIn: false, moderator: false, regular: false), [
+            "account-appearance", "account-analytics", "account-notifications",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+    }
+
+    func testTheListAddsStoreAndEndsWithSignOutAndDelete() {
+        XCTAssertEqual(ids(signedIn: true, moderator: true, regular: true), [
+            "account-appearance", "account-analytics", "account-notifications", "account-store", "account-blocked",
+            "profile-moderation", "account-guidelines", "account-terms", "account-review", "account-help",
+            "account-sign-out", "account-delete",
+        ])
+    }
+
+    func testAGuestListHasNoAccountItems() {
+        XCTAssertEqual(ids(signedIn: false, moderator: true, regular: true), [
+            "account-appearance", "account-analytics", "account-notifications", "account-store",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+    }
+
+    func testBothRenderingsHaveTheSameItemsApartFromStore() {
+        for signedIn in [false, true] {
+            for moderator in [false, true] {
+                let menu = Set(ids(signedIn: signedIn, moderator: moderator, regular: false))
+                let list = Set(ids(signedIn: signedIn, moderator: moderator, regular: true))
+                XCTAssertEqual(list.subtracting(menu), ["account-store"])
+                XCTAssertTrue(menu.isSubset(of: list))
+            }
+        }
+    }
+
+    func testOnlyDeleteIsDestructive() {
+        let items = AccountSettings.items(signedIn: true, moderator: true, regular: true, handlers: .init())
+        XCTAssertEqual(items.filter(\.destructive).map(\.id), ["account-delete"])
+    }
+}

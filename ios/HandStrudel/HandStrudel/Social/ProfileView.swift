@@ -116,11 +116,41 @@ struct ProfileView: View {
     let onPlayAlong: (Video) -> Void
     @ObservedObject private var moderation = ModerationAccess.shared
     @State private var showModeration = false
+    @Environment(\.layoutContext) private var layout
+
+    /// Today's column in compact; in regular width 720 pt signed in, 640 pt otherwise, and the whole width in
+    /// wide, where the account is two columns (docs/ipad-native.md, section 3.1).
+    private var columnWidth: CGFloat? {
+        guard layout.isRegular else { return 650 }
+        guard hasProfile else { return 640 }
+        return layout.isWide ? nil : 720
+    }
+
+    private var hasProfile: Bool {
+        if let profile = auth.profile, profile.id == auth.userId, profile.username != nil, !auth.needsProfileSetup {
+            return true
+        }
+        return false
+    }
+
+    /// Account settings, one array for the gear menu (compact) and the list (regular).
+    private var settingsItems: [AccountSettingsItem] {
+        AccountSettings.items(
+            signedIn: auth.isSignedIn, moderator: moderation.isModerator, regular: layout.isRegular,
+            handlers: .init(appearance: { showAppearance = true },
+                            analytics: { showUsageAnalytics = true },
+                            notifications: { showNotifications = true },
+                            store: { AppCommandRouter.shared.send(.openStore) },
+                            blocked: { showBlocked = true },
+                            signOut: { Task { await auth.signOut() } },
+                            delete: { confirmDeleteAccount = true },
+                            moderation: { showModeration = true }))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             header
-                .padding(.horizontal, 21)
+                .padding(.horizontal, layout.isWide && hasProfile ? layout.gutter : 21)
                 .padding(.top, 9)
                 .alert("Couldn't confirm account deletion", isPresented: $showAccountDeletionFailure) {
                     Button("OK", role: .cancel) {}
@@ -142,21 +172,31 @@ struct ProfileView: View {
                     }
                     .padding(24)
                 }
+                if layout.isRegular {
+                    ScrollView {
+                        AccountSettingsList(items: settingsItems).padding(.horizontal, 21).padding(.bottom, 24)
+                    }
+                }
             } else {
                 signedOut
             }
         }
-        .frame(maxWidth: 650)
+        .frame(maxWidth: columnWidth)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
-        .sheet(isPresented: $showSignIn) { SignInView(auth: auth) }
-        .sheet(isPresented: $showBlocked) { BlockedUsersView(auth: auth) }
-        .sheet(isPresented: $showAppearance) { StudioThemePicker() }
-        .sheet(isPresented: $showUsageAnalytics) { UsageAnalyticsSettings() }
-        .sheet(isPresented: $showNotifications) { NotificationSettingsView(auth: auth) }
-        .sheet(isPresented: $showEdit) { EditCreatorProfileView(auth: auth) }
+        .sheet(isPresented: $showSignIn) { SignInView(auth: auth).socialFormSheet() }
+        .sheet(isPresented: $showBlocked) { BlockedUsersView(auth: auth).socialFormSheet() }
+        .anchoredPresentation(to: layout.isRegular ? "account-appearance" : nil) { source in
+            // Regular: a popover on the settings row. Compact: today's sheet.
+            source.adaptivePopover(isPresented: $showAppearance, size: CGSize(width: 360, height: 460)) {
+                StudioThemePicker()
+            }
+        }
+        .sheet(isPresented: $showUsageAnalytics) { UsageAnalyticsSettings().socialFormSheet() }
+        .sheet(isPresented: $showNotifications) { NotificationSettingsView(auth: auth).socialFormSheet() }
+        .sheet(isPresented: $showEdit) { EditCreatorProfileView(auth: auth).socialFormSheet() }
         .fullScreenCover(item: $playing, onDismiss: {
             let action = pendingAction
             pendingAction = nil
@@ -170,11 +210,14 @@ struct ProfileView: View {
                 playing = nil
             }, allowsSharing: video.hidden != true, playlist: portfolio.videos)
         }
-        .confirmationDialog("Delete this post?", isPresented: Binding(
-            get: { confirmDeleteVideo != nil }, set: { if !$0 { confirmDeleteVideo = nil } }),
-                            titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let v = confirmDeleteVideo { Task { await delete(v) } }
+        .anchoredPresentation(to: confirmDeleteVideo?.id) { source in
+            // Regular: points at the tile the post was deleted from. Compact: today's action sheet.
+            source.confirmationDialog("Delete this post?", isPresented: Binding(
+                get: { confirmDeleteVideo != nil }, set: { if !$0 { confirmDeleteVideo = nil } }),
+                                titleVisibility: .visible) {
+                Button("Delete", role: .destructive) {
+                    if let v = confirmDeleteVideo { Task { await delete(v) } }
+                }
             }
         }
         .alert("Delete your account?", isPresented: $confirmDeleteAccount) {
@@ -192,7 +235,7 @@ struct ProfileView: View {
         .alert("Couldn't delete this post", isPresented: $deleteError) {
             Button("OK", role: .cancel) {}
         }
-        .sheet(isPresented: $showModeration) { ModerationView() }
+        .sheet(isPresented: $showModeration) { ModerationView().socialPageSheet() }
         .task(id: auth.userId) { await moderation.refresh(signedIn: auth.isSignedIn) }
         .environment(\.profileImageStore, portfolio.images)
     }
@@ -203,34 +246,19 @@ struct ProfileView: View {
                 .font(.system(.title, design: .serif))
                 .accessibilityAddTraits(.isHeader)
             Spacer()
-            Menu {
-                Button("Appearance", systemImage: "paintpalette") { showAppearance = true }
-                Button("Usage Analytics", systemImage: "chart.bar") { showUsageAnalytics = true }
-                Button("Notifications", systemImage: "bell") { showNotifications = true }
-                if auth.isSignedIn {
-                    Button("Blocked users") { showBlocked = true }
-                    Button("Sign out") { Task { await auth.signOut() } }
-                    Button("Delete account…", role: .destructive) { confirmDeleteAccount = true }
+            if layout.isCompact {
+                Menu {
+                    AccountSettingsMenuItems(items: settingsItems)
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(palette.ink)
+                        .frame(width: 44, height: 44)
+                        .background(palette.surface, in: Circle())
+                        .overlay { Circle().strokeBorder(palette.border) }
                 }
-                if auth.isSignedIn && moderation.isModerator {
-                    Button("Moderation", systemImage: "shield.lefthalf.filled") { showModeration = true }
-                        .accessibilityIdentifier("profile-moderation")
-                }
-                Link("Community Guidelines", destination: SocialConfig.guidelinesURL)
-                Link("Terms of Use", destination: SocialConfig.termsURL)
-                Section {
-                    Link(destination: SocialConfig.reviewURL) { Label("Write an App Store review", systemImage: "star") }
-                    Link(destination: SocialConfig.supportURL) { Label("Get help", systemImage: "questionmark.circle") }
-                }
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(palette.ink)
-                    .frame(width: 44, height: 44)
-                    .background(palette.surface, in: Circle())
-                    .overlay { Circle().strokeBorder(palette.border) }
+                .accessibilityLabel("Account settings")
             }
-            .accessibilityLabel("Account settings")
         }
     }
 
@@ -256,6 +284,9 @@ struct ProfileView: View {
                 Button("Make music as a guest", action: onMakeMusic)
                     .buttonStyle(ProfileActionStyle())
                     .frame(maxWidth: .infinity)
+                if layout.isRegular {
+                    AccountSettingsList(items: settingsItems).padding(.top, 12)
+                }
             }
             .padding(.horizontal, 21)
             .padding(.vertical, 6)
@@ -263,32 +294,67 @@ struct ProfileView: View {
         }
     }
 
+    @ViewBuilder
     private func content(_ profile: Profile, username: String) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                CreatorProfileHeader(username: username, displayName: profile.displayName,
-                                     avatarKey: profile.avatarKey, counts: portfolio.counts,
-                                     likesReceived: portfolio.counts?.likesReceived,
-                                     viewsReceived: portfolio.counts?.viewsReceived, isOwner: true) {
-                    Button("Edit profile", systemImage: "pencil") { showEdit = true }
-                        .buttonStyle(ProfileActionStyle())
+        if layout.isWide {
+            // Wide: the profile, invite card and settings in a 340 pt column; the clips fill the rest.
+            HStack(alignment: .top, spacing: 24) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 20) {
+                        profileHeader(profile, username: username)
+                        InviteFriendsCard(auth: auth, onTrySound: onTrySound, onPlayAlong: onPlayAlong)
+                        AccountSettingsList(items: settingsItems)
+                    }
+                    .padding(.bottom, 24)
                 }
-                InviteFriendsCard(auth: auth, onTrySound: onTrySound, onPlayAlong: onPlayAlong)
-                CreatorPortfolio(videos: portfolio.videos, loading: !portfolio.hasLoadedPage || portfolio.isLoadingMore,
-                                 failed: portfolio.failed, more: portfolio.more, isOwner: true, open: { playing = $0 },
-                                 trySound: onTrySound, retry: { Task { await portfolio.load(for: profile.id) } },
-                                 loadMore: { Task { await portfolio.load(for: profile.id, append: true) } },
-                                 makeMusic: onMakeMusic, delete: { confirmDeleteVideo = $0 })
+                .frame(width: 340)
+                .accessibilityIdentifier("account-leading-column")
+                ScrollView {
+                    portfolioGrid(profile).padding(.bottom, 24)
+                }
+                .refreshable { await reload(profile) }
+                .accessibilityIdentifier("account-trailing-column")
             }
-            .padding(.horizontal, 21)
-            .padding(.bottom, 24)
+            .padding(.horizontal, layout.gutter)
+            .task(id: profile.id) { await portfolio.load(for: profile.id) }
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    profileHeader(profile, username: username)
+                    InviteFriendsCard(auth: auth, onTrySound: onTrySound, onPlayAlong: onPlayAlong)
+                    if layout.isRegular { AccountSettingsList(items: settingsItems) }
+                    portfolioGrid(profile)
+                }
+                .padding(.horizontal, 21)
+                .padding(.bottom, 24)
+            }
+            .refreshable { await reload(profile) }
+            .task(id: profile.id) { await portfolio.load(for: profile.id) }
         }
-        .refreshable {
-            async let invites: Void = InviteManager.shared.loadSummary()
-            await portfolio.load(for: profile.id)
-            await invites
+    }
+
+    private func profileHeader(_ profile: Profile, username: String) -> some View {
+        CreatorProfileHeader(username: username, displayName: profile.displayName,
+                             avatarKey: profile.avatarKey, counts: portfolio.counts,
+                             likesReceived: portfolio.counts?.likesReceived,
+                             viewsReceived: portfolio.counts?.viewsReceived, isOwner: true) {
+            Button("Edit profile", systemImage: "pencil") { showEdit = true }
+                .buttonStyle(ProfileActionStyle())
         }
-        .task(id: profile.id) { await portfolio.load(for: profile.id) }
+    }
+
+    private func portfolioGrid(_ profile: Profile) -> some View {
+        CreatorPortfolio(videos: portfolio.videos, loading: !portfolio.hasLoadedPage || portfolio.isLoadingMore,
+                         failed: portfolio.failed, more: portfolio.more, isOwner: true, open: { playing = $0 },
+                         trySound: onTrySound, retry: { Task { await portfolio.load(for: profile.id) } },
+                         loadMore: { Task { await portfolio.load(for: profile.id, append: true) } },
+                         makeMusic: onMakeMusic, delete: { confirmDeleteVideo = $0 }, adaptiveGrid: layout.isRegular)
+    }
+
+    private func reload(_ profile: Profile) async {
+        async let invites: Void = InviteManager.shared.loadSummary()
+        await portfolio.load(for: profile.id)
+        await invites
     }
 
     private func delete(_ v: Video) async {
@@ -499,6 +565,8 @@ struct CreatorPortfolio: View {
     let loadMore: () -> Void
     var makeMusic: (() -> Void)? = nil
     var delete: ((Video) -> Void)? = nil
+    /// Regular width: tiles 150 to 220 pt wide, as many as fit. Compact: today's three (two at accessibility sizes).
+    var adaptiveGrid = false
 
     private enum Tab: String, CaseIterable {
         case clips = "Performances", sounds = "Sounds", reposts = "Reposts"
@@ -630,6 +698,7 @@ struct CreatorPortfolio: View {
                         tile(video).contextMenu {
                             Button("Delete post", systemImage: "trash", role: .destructive) { delete(video) }
                         }
+                        .popoverAnchorSource(video.id)
                     } else {
                         tile(video)
                     }
@@ -639,7 +708,7 @@ struct CreatorPortfolio: View {
     }
 
     private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 5), count: typeSize.isAccessibilitySize ? 2 : 3)
+        ClipGrid.columns(adaptive: adaptiveGrid, accessibilitySize: typeSize.isAccessibilitySize)
     }
 
     @ViewBuilder private var repostGallery: some View {
