@@ -33,8 +33,9 @@ enum TakeFramer {
 
     /// 9:19.5, the shape of an iPhone take.
     static let phoneOutput = CGSize(width: 720, height: 1560)
-    /// 9:16. A region no wider than this is only cropped.
-    static let widestPlainAspect: CGFloat = 0.5625
+    /// 9:16 with room for whole points. A region no wider than this is only cropped. Exactly 9:16 is 0.5625,
+    /// but the 320 x 568 pt screen of an iPhone in Display Zoom is 0.5634, and its takes must stay untouched.
+    static let widestPlainAspect: CGFloat = 0.565
     static let frameRate: Int32 = 30
     /// The canvas width at which the watermark has its iPhone size.
     static let watermarkReferenceWidth: CGFloat = 390
@@ -94,7 +95,7 @@ enum TakeFramer {
         }
     }
 
-    /// The whole frame, used when the capture is `.unknown`: letterboxed when it is wider than 9:16, left alone otherwise.
+    /// The whole frame, used when the capture is `.unknown`: letterboxed when it is wider than `widestPlainAspect`, left alone otherwise.
     static func fallbackPlan(videoSize: CGSize) -> Plan {
         guard videoSize.width > 0, videoSize.height > 0 else { return .none }
         let aspect = videoSize.width / videoSize.height
@@ -114,7 +115,7 @@ enum TakeFramer {
     }
 
     /// 720 wide and `720 / aspect` high, rounded to the nearest even number; cropped when the region is
-    /// no wider than 9:16, fitted into the phone shape otherwise.
+    /// no wider than `widestPlainAspect`, fitted into the phone shape otherwise.
     private static func scaledPlan(aspect: CGFloat) -> Plan {
         let height = 2 * (phoneOutput.width / aspect / 2).rounded()
         if aspect <= widestPlainAspect {

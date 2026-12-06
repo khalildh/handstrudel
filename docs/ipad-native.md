@@ -37,6 +37,7 @@ What exists on `ipad/native` after the foundation, and where it differs from the
 | `testModeChangesKeepState` reads the feed and stage probes | The core test checks what exists: the selected destination and a running session survive a window resized across 640 pt and a rotation, and the rail and the bar swap. The assertions on the feed's clip, the search text and `stage-layout-probe` are added by social and stage in their own smoke-test files. | 4.8 |
 | iPad job also runs the unit tests and the seven UI tests | The unit tests and the seven UI tests run on iPhone 16 in "Build & Test", as before. On iPad the "Screenshots" job runs `IPadSmokeTests` and the screenshot suite. The layout unit tests are pure functions, so the device does not matter. | 4.7 |
 | Branches `ipad/native-stage`, `-social`, `-home` created by the foundation (F6) | Not created. Each workstream agent creates its own from the head of `ipad/native` with its first push. | 4.1 |
+| A take is left alone when its region is the whole window and no wider than 0.5625 (9:16) | The limit, `TakeFramer.widestPlainAspect`, is 0.565. The unit test of "every iPhone" found that a 320 x 568 window (an iPhone in Display Zoom) is 0.5634 and would have been letterboxed. | 2.7 |
 
 ## 0. Words used in this document
 
@@ -602,7 +603,7 @@ enum TakeFramer {
         case unknown                                           // neither shape matches
     }
     static let phoneOutput = CGSize(width: 720, height: 1560)  // 9:19.5, the shape of an iPhone take
-    static let widestPlainAspect: CGFloat = 0.5625             // 9:16
+    static let widestPlainAspect: CGFloat = 0.565              // 9:16 (0.5625) with room for the 320 x 568 screen (0.5634)
     static let frameRate: Int32 = 30
 
     static func takeRegion(canvas: CGRect, surface: StageLayout.Surface) -> CGRect
@@ -627,12 +628,12 @@ struct PendingReframe: Codable, Equatable {
 ```
 
 1. **Take region** (`takeRegion`), in window coordinates:
-   - canvas aspect <= 0.5625: the whole canvas;
+   - canvas aspect <= 0.565 (`widestPlainAspect`): the whole canvas;
    - else if `surface == .wheel` and the canvas is wider than tall: the centred square with side `canvas.height`;
    - else: the whole canvas.
 2. **Plan** (`plan`), with `a = region.width / region.height`:
-   - `.none` if the region equals the whole window (each edge within 0.5 pt) and `a <= 0.5625`. This is every iPhone, including the 375 x 667 screen (0.5622).
-   - `.crop(output: 720 x h)` if `a <= 0.5625` otherwise, with `h = 720 / a` rounded to the nearest even number.
+   - `.none` if the region equals the whole window (each edge within 0.5 pt) and `a <= 0.565`. This is every iPhone, including the 375 x 667 screen (0.5622) and the 320 x 568 screen of Display Zoom (0.5634). The limit is 9:16 with room for screens that are 9:16 rounded to whole points; exactly 0.5625 would have reframed every take of a 320 x 568 iPhone.
+   - `.crop(output: 720 x h)` if `a <= 0.565` otherwise, with `h = 720 / a` rounded to the nearest even number.
    - `.letterbox(output: 720 x 1560, inset: (0, (1560 - h) / 2, 720, h))` otherwise, same `h`.
 3. **What the user sees while recording.** From the start of the countdown until the take stops, when the take region is smaller than the canvas, the canvas outside the region is dimmed with black at 45% and the region gets 2 pt corner brackets. Both are outside the region, so they are not in the video.
 4. **Watermark.** `WatermarkManager.createWatermarkView(frame:credit:)` gains a parameter `scale: CGFloat = 1`. It is called with the take region instead of `window.bounds` (`App/ContentView.swift` L2505-2510) and with `TakeFramer.watermarkScale(plan:region:)`, and the view is added to the stage's own window obtained from `WindowReader`, not `connectedScenes...first?.windows.first`. Size and position: `w = (140 or 178) * scale`, `h = 50 * scale`, QR `34 * scale`, fonts and paddings `* scale`, `x = frame.maxX - w - 16 * scale`, `y = frame.minY + frame.height * 0.30`. The scale makes the mark the same fraction of the finished video as on an iPhone (140 / 390 of its width) once the region has been scaled to 720 px. On iPhone the plan is `.none`, the scale is exactly 1 and the region is the window, so the watermark is what and where it is today. In DEBUG the view gets the accessibility identifier `recording-watermark`.
@@ -1767,7 +1768,7 @@ git fetch origin ci-screens/iphone-baseline
 git show FETCH_HEAD:Music-Home__iphone__portrait.jpg > <scratchpad>/baseline-Music-Home.jpg
 ```
 
-`index.md` of every run compares each `<screen>__iphone__portrait.jpg` with the baseline image of the same name. An iPhone image that is not marked "moving" must be `same`, unless the change is one of the eight items of 1.12. A screen added after the baseline is reported as `new (not in the baseline)` until the integrator replaces the baseline (4.7). The baseline also holds the iPad images of that commit: the phone layout stretched to the iPad's screen, portrait only, which is what "before" looked like.
+`index.md` of every run compares each `<screen>__iphone__portrait.jpg` with the baseline image of the same name. An iPhone image that is not marked "moving" must be `same`, unless the change is one of the eight items of 1.12. A screen added after the baseline is reported as `new (not in the baseline)` until the integrator replaces the baseline (4.7). The baseline also holds the iPad images of that commit, which is what "before" looked like: the phone layout stretched to the iPad's screen in portrait, and a portrait-shaped window in the middle of the screen in landscape.
 
 ## Appendix A. Audit items and where they are handled
 
