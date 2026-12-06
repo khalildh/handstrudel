@@ -237,6 +237,51 @@ class StoreManagerTest {
         assertFalse(store.isUnlocked("pro"))
     }
 
+    // `entitlementsLoaded`: whether "locked" is the store's word or only a blank
+
+    @Test fun entitlementsLoaded_onceTheCustomerInfoHasArrived() = runTest(UnconfinedTestDispatcher()) {
+        // Nothing owned is an answer too.
+        assertTrue(store(FakePurchasesBackend()).state.value.entitlementsLoaded)
+        assertTrue(store(customer(ProductIds.PRO, listOf(Entitlements.PRO))).state.value.entitlementsLoaded)
+    }
+
+    @Test fun entitlementsLoaded_notWhileTheFirstFetchHasFailed() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend().apply { customerInfoError = IOException("offline") }
+        val store = store(backend)
+        assertFalse("Locked, but only because nobody could ask", store.state.value.entitlementsLoaded)
+        // A theme loan is published in the same state and says nothing about purchases.
+        store.setStreakThemeLoan(null)
+        assertFalse(store.state.value.entitlementsLoaded)
+        store.refresh()
+        assertFalse(store.state.value.entitlementsLoaded)
+
+        // Back online: the store screen reloads, or RevenueCat pushes the info by itself.
+        backend.customerInfoError = null
+        store.refresh()
+        assertTrue(store.state.value.entitlementsLoaded)
+    }
+
+    @Test fun entitlementsLoaded_whenRevenueCatPushesTheInfo() = runTest(UnconfinedTestDispatcher()) {
+        val backend = FakePurchasesBackend().apply { customerInfoError = IOException("offline") }
+        val store = store(backend)
+        assertFalse(store.state.value.entitlementsLoaded)
+        backend.push(customer(ProductIds.PLUS_YEARLY, listOf(Entitlements.PRO, Entitlements.PLUS_FEATURES), subscription = true))
+        assertTrue(store.state.value.entitlementsLoaded)
+        // It stays loaded when the subscription lapses: "locked" is now the store's word.
+        backend.push(customer(ProductIds.PLUS_YEARLY, listOf(Entitlements.PRO, Entitlements.PLUS_FEATURES), expired = true, subscription = true))
+        assertTrue(store.state.value.entitlementsLoaded)
+        assertFalse(store.hasPlusFeatures)
+    }
+
+    @Test fun entitlementsLoaded_isNotSetByADebugGrant() = runTest(UnconfinedTestDispatcher()) {
+        val debug = StoreDebugOverrides()
+        val backend = FakePurchasesBackend().apply { customerInfoError = IOException("offline") }
+        val store = StoreManager(backend, scope = backgroundScope, debug = debug)
+        debug.grantedEntitlements.value = setOf(Entitlements.PRO)
+        assertTrue(store.hasProAccess)
+        assertFalse(store.state.value.entitlementsLoaded)
+    }
+
     @Test fun listenerUpdates_unlockAndRelock() = runTest(UnconfinedTestDispatcher()) {
         val backend = FakePurchasesBackend()
         val store = store(backend)

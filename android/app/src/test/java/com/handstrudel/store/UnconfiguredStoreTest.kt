@@ -51,7 +51,18 @@ class UnconfiguredStoreTest {
         store.logOut()
         store.bind(MutableStateFlow(UUID.randomUUID()))
         assertLocked(store)
-        assertEquals(StoreState(), store.state.value)
+        // Nothing to load without a key, so its "locked" is final from the start.
+        assertEquals(StoreState(entitlementsLoaded = true), store.state.value)
+    }
+
+    @Test fun noKey_whatIsOwnedCountsAsLoadedFromTheStart() = runTest(UnconfinedTestDispatcher()) {
+        val debug = StoreDebugOverrides()
+        val store = StoreManager(backend = null, scope = backgroundScope, debug = debug)
+        assertTrue(store.state.value.entitlementsLoaded)
+        debug.forceLocked.value = true
+        assertTrue(store.state.value.entitlementsLoaded)
+        store.setStreakThemeLoan(null)
+        assertTrue(store.state.value.entitlementsLoaded)
     }
 
     @Test fun unconfiguredFake_matchesManager() = runTest {
@@ -60,7 +71,7 @@ class UnconfiguredStoreTest {
         assertEquals(PurchaseResult.Failed(unavailable), store.purchase(Activity(), ProductIds.PRO))
         assertEquals(RestoreOutcome.FAILED, store.restore())
         store.refresh()
-        assertEquals(StoreState(), store.state.value)
+        assertEquals(StoreState(entitlementsLoaded = true), store.state.value)
     }
 
     @Test fun noKey_nothingCanBeBoughtAndNothingLoads() = runTest(UnconfinedTestDispatcher()) {

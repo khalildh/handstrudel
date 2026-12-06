@@ -32,6 +32,13 @@ data class StoreState(
      * the state so everything that collects it re-checks its locks when a loan starts or ends.
      */
     val streakThemeLoan: StreakThemeLoan? = null,
+    /**
+     * True once the customer's purchases were loaded at least once, and from the start when the
+     * store has no key (nothing paid ever unlocks then, so there is nothing to load). While it is
+     * false, "locked" only means that nobody has asked yet: nothing the player may own should be
+     * taken away on it. (iOS has no such flag: it starts every launch on free selections.)
+     */
+    val entitlementsLoaded: Boolean = false,
 )
 
 /** A billing or trial period (RevenueCat `Period`, iOS `SubscriptionPeriod`). */

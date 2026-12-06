@@ -67,6 +67,16 @@ class StreakThemeLoanTest {
         assertEquals(listOf("matrix"), asked)
     }
 
+    @Test fun aSelectedThemeThatIsNotUnlockedFallsBackToTheFirstTheme() {
+        // iOS: `if !storeManager.isUnlocked(theme: engine.selectedHandTheme) { … = HAND_THEMES[0] }`.
+        assertEquals(HAND_THEMES[0].id, StreakThemeLoanRules.lockedFallback(handTheme("ocean")) { false })
+        assertNull("Unlocked: kept", StreakThemeLoanRules.lockedFallback(handTheme("ocean")) { true })
+        assertNull("The first theme is free", StreakThemeLoanRules.lockedFallback(HAND_THEMES[0]) { !it.isPremium })
+        val asked = mutableListOf<String>()
+        StreakThemeLoanRules.lockedFallback(handTheme("matrix")) { asked += it.id; true }
+        assertEquals(listOf("matrix"), asked)
+    }
+
     @Test fun theLentThemeIsRememberedSoALoanThatEndsWhileTheAppIsClosedIsNoticed() {
         val prefs = InMemoryPrefsStore()
         val memory = StreakThemeLoanMemory(prefs)

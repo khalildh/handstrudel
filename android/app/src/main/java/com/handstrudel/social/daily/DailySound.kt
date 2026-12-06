@@ -253,10 +253,12 @@ object DailySoundText {
 }
 
 /**
- * What happens to the selected hand theme when a streak loan ends (iOS `ContentView`'s
- * `.onReceive($themeLoan)`). iOS drops any selected theme that is no longer unlocked; Android
- * keeps the selection across launches and learns what is owned after launch, so it only drops
- * the theme the loan itself was lending.
+ * What happens to the selected hand theme when it is no longer unlocked (iOS `ContentView`'s
+ * `.onReceive($themeLoan)`). iOS drops any selected theme that is not unlocked. Android keeps
+ * the selection across launches and learns what is owned after launch, so it has two rules:
+ * [lockedFallback] is the iOS rule, for when the store has loaded what the player owns, and
+ * [fallback] is the narrow one for a loan that ended before the store could say so.
+ * `StreakThemeLoanCoordinator` decides which applies.
  */
 object StreakThemeLoanRules {
     /**
@@ -266,6 +268,14 @@ object StreakThemeLoanRules {
      */
     fun fallback(selected: HandTheme, endedLoanThemeId: String?, isUnlocked: (HandTheme) -> Boolean): String? =
         if (endedLoanThemeId == selected.id && !isUnlocked(selected)) HAND_THEMES[0].id else null
+
+    /**
+     * iOS `if !storeManager.isUnlocked(theme: engine.selectedHandTheme) { engine.selectedHandTheme
+     * = HAND_THEMES[0] }`: the theme to fall back to, or null to keep [selected]. Only to be asked
+     * once the store's "locked" can be believed.
+     */
+    fun lockedFallback(selected: HandTheme, isUnlocked: (HandTheme) -> Boolean): String? =
+        if (!isUnlocked(selected)) HAND_THEMES[0].id else null
 }
 
 private fun videoOrNull(element: JsonElement): Video? =

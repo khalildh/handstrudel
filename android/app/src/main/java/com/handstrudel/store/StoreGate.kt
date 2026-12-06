@@ -78,7 +78,7 @@ interface StoreGate {
  */
 class UnconfiguredStoreGate : StoreGate {
     override val isConfigured: Boolean = false
-    override val state: StateFlow<StoreState> = MutableStateFlow(StoreState())
+    override val state: StateFlow<StoreState> = MutableStateFlow(StoreState(entitlementsLoaded = true))
     override fun isUnlocked(packId: String?): Boolean = packId == null
     override val hasProAccess: Boolean = false
     override val hasPlusFeatures: Boolean = false

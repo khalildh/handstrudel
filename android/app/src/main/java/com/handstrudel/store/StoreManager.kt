@@ -112,7 +112,7 @@ class StoreManager(
 
     override val isConfigured: Boolean get() = backend != null
 
-    private val _state = MutableStateFlow(StoreState())
+    private val _state = MutableStateFlow(StoreState(entitlementsLoaded = backend == null))
     override val state: StateFlow<StoreState> = _state.asStateFlow()
 
     /** Last customer info from RevenueCat; null until the first fetch (iOS `customerInfo`). */
@@ -438,6 +438,8 @@ class StoreManager(
                 purchasedIds = ids,
                 managementUrl = info?.managementUrl,
                 streakThemeLoan = themeLoan,
+                // The real customer info, not a debug grant: a grant says nothing about what was loaded.
+                entitlementsLoaded = backend == null || customerInfo != null,
             )
         }
     }
