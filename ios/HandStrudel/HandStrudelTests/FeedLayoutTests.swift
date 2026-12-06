@@ -3,7 +3,7 @@ import XCTest
 @testable import HandStrudel
 
 // Owner: social (written by the foundation). The table of docs/ipad-native.md, section 3.3.
-// Still to be added by social, with the type it tests: `FeedInspectorState.afterPageChange`.
+// Also `FeedInspectorState.afterPageChange`: what the open inspector becomes when the feed pages.
 
 final class FeedLayoutTests: XCTestCase {
     private func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
@@ -91,5 +91,57 @@ final class FeedLayoutTests: XCTestCase {
         XCTAssertEqual(FeedLayout.gravity(clipAspect: nil, viewportAspect: 0.4621, requestedFit: true), .fit)
         XCTAssertEqual(FeedLayout.gravity(clipAspect: 0.4615, viewportAspect: 0.4621, requestedFit: true), .fit)
         XCTAssertEqual(FeedLayout.gravity(clipAspect: 1.778, viewportAspect: 0.4621, requestedFit: true), .fit)
+    }
+
+    // MARK: The inspector when the feed pages
+
+    private let first = UUID()
+    private let second = UUID()
+
+    private func state(_ kind: FeedInspectorKind, on clip: UUID) -> FeedInspectorState {
+        FeedInspectorState(kind: kind, clipID: clip, presentedInline: true)
+    }
+
+    func testTheSameClipKeepsTheInspector() {
+        for kind in [FeedInspectorKind.comments, .creator, .sound, .instrument] {
+            let open = state(kind, on: first)
+            XCTAssertEqual(open.afterPageChange(to: first, composerHasText: false, wideDefault: false), open)
+            XCTAssertEqual(open.afterPageChange(to: first, composerHasText: true, wideDefault: true), open)
+        }
+    }
+
+    func testCommentsFollowTheNewClip() {
+        for wide in [false, true] {
+            XCTAssertEqual(state(.comments, on: first).afterPageChange(to: second, composerHasText: false, wideDefault: wide),
+                           state(.comments, on: second))
+        }
+    }
+
+    func testUnsentTextKeepsCommentsOnThePreviousClip() {
+        for wide in [false, true] {
+            XCTAssertEqual(state(.comments, on: first).afterPageChange(to: second, composerHasText: true, wideDefault: wide),
+                           state(.comments, on: first))
+        }
+    }
+
+    func testOtherScreensCloseOrGiveWayToComments() {
+        for kind in [FeedInspectorKind.creator, .sound, .instrument] {
+            let open = state(kind, on: first)
+            XCTAssertNil(open.afterPageChange(to: second, composerHasText: false, wideDefault: false))
+            XCTAssertNil(open.afterPageChange(to: second, composerHasText: true, wideDefault: false))
+            XCTAssertEqual(open.afterPageChange(to: second, composerHasText: false, wideDefault: true),
+                           state(.comments, on: second))
+        }
+    }
+
+    func testPresentationStyleIsKept() {
+        let sheet = FeedInspectorState(kind: .sound, clipID: first, presentedInline: false)
+        XCTAssertEqual(sheet.afterPageChange(to: second, composerHasText: false, wideDefault: true)?.presentedInline, false)
+    }
+
+    func testClipGridColumns() {
+        XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: false).count, 3)
+        XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: true).count, 2)
+        XCTAssertEqual(ClipGrid.columns(adaptive: true, accessibilitySize: false).count, 1, "one adaptive item")
     }
 }
