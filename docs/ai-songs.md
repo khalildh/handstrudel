@@ -3226,7 +3226,12 @@ function, secret or Suno call was touched.
 3. **Make one tree.** Merge `release/1.0.2-songs`, `android/1.0.2-songs` and their base
    branches the way release branches are normally merged (the agents open no pull requests).
    `_shared/apns.ts` differs between the bases: keep both new push kinds. `contract-v1.json`
-   must be the same file on both sides. From then on deploy functions **only from the merged
+   must be the same file on both sides. `release/1.0.2-songs` is already merged into
+   `android/1.0.2-songs`, so Database Tests has run there on the ai_songs migrations together
+   with the Android push-token and diagnostics migrations. That merge also settled
+   `.github/workflows/database-tests.yml`, which both sides had changed: the push trigger keeps
+   `main`, `release/**` and `android/**`, and the AI songs concurrency path and step stay. Take
+   that version when the bases meet. From then on deploy functions **only from the merged
    tree**, so iOS and Android pushes both know the new kinds.
 4. **Deploy the backend while it is off.** Run `supabase migration list`; if migrations with
    earlier stamps are pending, apply with `supabase db push --include-all`. Deploy `ai-songs`,
@@ -3491,7 +3496,9 @@ allowance keep counting, then the sweep removes them. Account deletion is automa
 - The envelope is checked in this order: an object with a string `action` and an integer `v`
   (else `BAD_REQUEST`), then `v` (`UPDATE_REQUIRED`), then the action name (`BAD_REQUEST`).
 - Error messages for codes whose wording 4.9 leaves open were chosen in `types.ts`
-  (`ERROR_CODES`); the apps show their own text per code and do not display these.
+  (`ERROR_CODES`); for every code in 4.9 the apps show their own text (2.15) and do not
+  display these. Only for a code the app does not know does it show the server's `error`
+  string (2.15, first paragraph).
 - `style.ts` treats a `preset` of `null` the same as a missing one.
 - `test-support.ts` is an extra file, used only by tests.
 - `ai_song_reserve`, `ai_song_get` and `ai_song_claim` return a few more fields than 5.5's
