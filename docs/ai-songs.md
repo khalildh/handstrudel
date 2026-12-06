@@ -3570,6 +3570,15 @@ AI songs was merged into `release/1.0.3` unchanged in behaviour: it still ships 
   `.env.example` list `generate-instrument` and both AI song functions.
 - **CI.** `ios.yml` runs the AI song UI tests next to 1.0.3's instrument and remote config UI
   tests.
+- **Android (`android/1.0.3`).** The same rules as iOS. Music home: `MusicHome` shows the
+  Instruments shortcut (`SharingSlots.showsMyInstrumentsShortcut`) and AI songs together,
+  three over two, with the 2 x 2 grid only when Instruments is hidden and one column at
+  accessibility sizes. Links: the navigator asks `LinkHooks.instrumentFile`, then
+  `inviteCapture`, whose getter tries the AI songs hook before growth's invite hook. Launch:
+  `AISongLaunch` runs after the 1.0.3 hooks (Instruments, Remote, Sharing, Ai). Drafts keep
+  `playedInstrument` and `includesMicrophone`. Push content and `StudioSheet` are unchanged by
+  1.0.3, so the AI songs link and the sheet's dismiss guards carry over as they were.
+  `docs/android-play-release.md` lists the AI songs device checks as section 13.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
