@@ -1,12 +1,14 @@
 #!/bin/bash
-# One pass of ScreenshotSuite on a fresh simulator: one device, one orientation.
+# One pass of a UI test class on a fresh simulator: one device, one orientation.
 #
-#   screenshot_pass.sh <device key> <orientation> <device type>
+#   screenshot_pass.sh <device key> <orientation> <device type> [<test class>]
 #
 #   device key    short name used in the published file names: iphone, ipad11, ipad13
 #   orientation   portrait | landscape
 #   device type   a CoreSimulator device type identifier, or one or more name prefixes separated by "|"
 #                 (the newest device type whose name starts with the first prefix that matches is used)
+#   test class    a class of HandStrudelUITests; ScreenshotSuite when left out. IPadSmokeTests takes no
+#                 pictures and turns the device itself, so its orientation argument is only a label.
 #
 # Needs, from the workflow: SIMULATOR_RUNTIME, DERIVED_DATA (where build-for-testing put its products),
 # SHOTS_OUT (folder for the finished JPEGs), PROJECT, SCHEME, RUNNER_TEMP, GITHUB_WORKSPACE.
@@ -17,9 +19,10 @@ set -u -o pipefail
 key="$1"
 orientation="$2"
 wanted="$3"
+tests="${4:-ScreenshotSuite}"
 : "${SIMULATOR_RUNTIME:?}" "${DERIVED_DATA:?}" "${SHOTS_OUT:?}" "${PROJECT:?}" "${SCHEME:?}" "${RUNNER_TEMP:?}" "${GITHUB_WORKSPACE:?}"
 
-work="$RUNNER_TEMP/shots-$key-$orientation"
+work="$RUNNER_TEMP/$tests-$key-$orientation"
 rm -rf "$work"
 mkdir -p "$work/direct" "$SHOTS_OUT"
 fixtures="$GITHUB_WORKSPACE/ios/HandStrudel/Tools/fixtures"
@@ -45,7 +48,7 @@ if [ -z "${type_id:-}" ]; then
   exit 1
 fi
 
-name="HandStrudelShots-$key-$orientation"
+name="HandStrudel-$tests-$key-$orientation"
 udid="$(xcrun simctl create "$name" "$type_id" "$SIMULATOR_RUNTIME")" || exit 1
 echo "Simulator $name: $type_id ($udid)"
 xcrun simctl bootstatus "$udid" -b
@@ -60,6 +63,14 @@ PORT="$port" FIXTURE_CLIP="$fixtures/phone-clip.mp4" FIXTURE_THUMBNAIL="$fixture
 fixture_pid=$!
 sleep 1
 
+# A screenshot test is one launch and a few taps. A smoke test may launch twice and turn the device many times.
+allowance=120
+maximum=180
+if [ "$tests" != "ScreenshotSuite" ]; then
+  allowance=300
+  maximum=300
+fi
+
 status=0
 TEST_RUNNER_HANDSTRUDEL_SHOT_ORIENTATION="$orientation" \
 TEST_RUNNER_HANDSTRUDEL_SCREENSHOT_DIR="$work/direct" \
@@ -71,11 +82,11 @@ xcodebuild test-without-building \
   -scheme "$SCHEME" \
   -destination "platform=iOS Simulator,id=$udid" \
   -derivedDataPath "$DERIVED_DATA" \
-  -only-testing:HandStrudelUITests/ScreenshotSuite \
+  -only-testing:"HandStrudelUITests/$tests" \
   -parallel-testing-enabled NO \
   -test-timeouts-enabled YES \
-  -default-test-execution-time-allowance 120 \
-  -maximum-test-execution-time-allowance 180 \
+  -default-test-execution-time-allowance "$allowance" \
+  -maximum-test-execution-time-allowance "$maximum" \
   -resultBundlePath "$work/result.xcresult" \
   CODE_SIGNING_ALLOWED=NO || status=$?
 
@@ -83,10 +94,12 @@ kill "$fixture_pid" 2>/dev/null || true
 echo "--- fixture log (last lines) ---"
 tail -n 20 "$work/fixture.log" || true
 
-python3 Tools/screenshot_publish.py collect --bundle "$work/result.xcresult" --direct "$work/direct" \
-  --device "$key" --orientation "$orientation" --out "$SHOTS_OUT" || true
+if [ "$tests" = "ScreenshotSuite" ]; then
+  python3 Tools/screenshot_publish.py collect --bundle "$work/result.xcresult" --direct "$work/direct" \
+    --device "$key" --orientation "$orientation" --out "$SHOTS_OUT" || true
+fi
 
 xcrun simctl shutdown "$udid" || true
 xcrun simctl delete "$udid" || true
-echo "Pass $key $orientation finished with xcodebuild exit code $status"
+echo "Pass $tests $key $orientation finished with xcodebuild exit code $status"
 exit "$status"

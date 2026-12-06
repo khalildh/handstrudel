@@ -2250,7 +2250,7 @@ final class HandStrudelUITests: XCTestCase {
             captureIfRequested("02-Feed")
         }
         element("tab-account").tap()
-        XCTAssertTrue(app.buttons["Account settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForAccountSettings(timeout: 5))
         captureIfRequested("03-Account")
         element("tab-music").tap()
         XCTAssertTrue(element("start-button").waitForExistence(timeout: 5))
@@ -3363,9 +3363,7 @@ extension HandStrudelUITests {
         account.tap()
         // Also covers a stale session from another backend ("Couldn't load your profile").
         if !app.buttons["Sign in"].waitForExistence(timeout: 4) {
-            app.buttons["Account settings"].tap()
-            let signOut = app.buttons["Sign out"]
-            if signOut.waitForExistence(timeout: 3) { signOut.tap() }
+            app.openAccountSetting("Sign out", timeout: 3)
             XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 8))
         }
         element("tab-music").tap()

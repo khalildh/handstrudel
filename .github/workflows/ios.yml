@@ -84,13 +84,14 @@ jobs:
           path: ios/HandStrudel/TestResults.xcresult
           if-no-files-found: ignore
 
-  # Full-screen screenshots of the key screens on an iPhone and an iPad, published as images that
-  # people and agents can read without downloading an artifact. See docs/ipad-native.md, "Screenshots".
+  # The iPad smoke tests, then full-screen screenshots of the key screens on an iPhone and an iPad,
+  # published as images that people and agents can read without downloading an artifact.
+  # See docs/ipad-native.md, "Screenshots".
   screenshots:
     name: Screenshots
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 90
     permissions:
       contents: write
     defaults:
@@ -134,6 +135,12 @@ jobs:
             ENABLE_ONLY_ACTIVE_RESOURCES=NO \
             CODE_SIGNING_ALLOWED=NO
           xcrun simctl delete "$build_device" || true
+
+      # The gate for the iPad layouts: rotation, the navigation rail, and a window resized across the
+      # compact boundary. It takes no pictures.
+      - name: iPad smoke tests
+        if: ${{ !cancelled() }}
+        run: bash Tools/screenshot_pass.sh ipad11 portrait "$IPAD_TYPE" IPadSmokeTests
 
       - name: Screenshots, iPhone, portrait
         if: ${{ !cancelled() }}
