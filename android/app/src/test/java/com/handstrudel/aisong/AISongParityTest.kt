@@ -207,6 +207,11 @@ class AISongParityTest {
             json("""{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"method":"PUT"}}""").jsonObject,
         )!!
         assertNull(noUrl.upload)
+        // A header that is not a string, or is blank, is left out; the string headers are kept.
+        val mixed = AISongCreateResult.decode(
+            json("""{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"url":"https://handstrudel.com/upload","headers":{"Content-Type":"audio/wav","Content-Length":5,"X-Flag":true,"X-Null":null,"X-Blank":"  ","X-Object":{"a":"b"},"If-None-Match":"*"}}}""").jsonObject,
+        )!!
+        assertEquals(mapOf("Content-Type" to "audio/wav", "If-None-Match" to "*"), mixed.upload!!.headers)
     }
 
     @Test fun fileNameUsesTheSameExtension() {

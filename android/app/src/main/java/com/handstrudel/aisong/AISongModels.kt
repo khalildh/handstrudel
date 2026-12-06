@@ -399,8 +399,11 @@ data class AISongCreateResult(val job: AISongJob, val upload: AISongUpload?) {
                 AISongUpload(
                     method = u.string("method") ?: "PUT",
                     url = u.string("url") ?: return@let null,
+                    // 4.2: a header whose value is not a string (JsonNull is a JsonPrimitive
+                    // too) or is blank is left out.
                     headers = (u["headers"] as? JsonObject)?.mapNotNull { (k, v) ->
-                        (v as? JsonPrimitive)?.content?.let { k to it }
+                        (v as? JsonPrimitive)?.takeIf { it.isString }?.content
+                            ?.takeIf { it.isNotBlank() }?.let { k to it }
                     }?.toMap() ?: emptyMap(),
                     expiresAt = u.instant("expires_at"),
                 )
