@@ -68,6 +68,11 @@ struct StartOverlayView: View {
     @State private var showInstrumentSheet = false
     @State private var showProgressionSheet = false
     @State private var showScaleSheet = false
+    /// Where Music home's rows and title were laid out when the open picker or the appearance popover opened.
+    /// It shows only while that arrangement is still on screen: the views it was anchored to are replaced when
+    /// the window changes width, and presenting it again from the new ones while the old one is dismissed
+    /// crashed the app.
+    @State private var popoverHost: SoundRowsHost? = nil
     @State private var preview: Task<Void, Never>?
     @State private var isPreviewing = false
     @State private var previewFailed = false
@@ -97,10 +102,27 @@ struct StartOverlayView: View {
 
     /// Where the sound settings rows live: the sheet (compact), under the carousel (one regular column) or
     /// in the trailing column (wide). A picker popover belongs to the rows it opened from.
-    private enum SoundRowsHost { case sheet, column, trailing }
+    enum SoundRowsHost { case sheet, column, trailing }
 
     private var soundRowsHost: SoundRowsHost {
         columns.isCompact ? .sheet : (columns.isTwoColumns ? .trailing : .column)
+    }
+
+    /// Under the carousel the rows sit in the lower half of the window: a picker opens above its row, where
+    /// it has the height it needs (below it, its navigation bar was pushed out of the popover).
+    private var pickerArrowEdge: Edge {
+        soundRowsHost == .column ? .bottom : .top
+    }
+
+    private func openPicker(_ flag: Binding<Bool>) {
+        popoverHost = soundRowsHost
+        flag.wrappedValue = true
+    }
+
+    /// A picker's (or the appearance popover's) flag, shown only from the views it was opened from.
+    private func pickerPresented(_ flag: Binding<Bool>) -> Binding<Bool> {
+        Binding(get: { flag.wrappedValue && popoverHost == soundRowsHost },
+                set: { flag.wrappedValue = $0 })
     }
 
     var body: some View {
@@ -121,10 +143,12 @@ struct StartOverlayView: View {
                 .regularSheetSizing(when: layout.isRegular)
         }
         .onChange(of: soundRowsHost) { _ in
-            // The rows a picker opened from have gone (and in regular width the settings are inline, so the
-            // sheet would show them a second time): close the sheet and every picker, or their flags would
-            // stay set with nothing on screen and keep the keys and the menu commands off.
+            // The rows a picker opened from, and the title the appearance popover opened from, have been
+            // replaced (and in regular width the settings are inline, so the sheet would show them a second
+            // time): close the sheet and every popover, or their flags would stay set with nothing on screen
+            // and keep the keys and the menu commands off.
             showSounds = false
+            showAppearance = false
             showInstrumentSheet = false
             showScaleSheet = false
             showProgressionSheet = false
@@ -332,6 +356,8 @@ struct StartOverlayView: View {
                 Image(systemName: icon)
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(palette.accent)
+                    // One height for every symbol, so the titles of a row line up.
+                    .frame(height: 24, alignment: .leading)
                     .accessibilityHidden(true)
                 Text(title)
                     .font(.subheadline.weight(.semibold))
@@ -438,7 +464,7 @@ struct StartOverlayView: View {
                 Text("handstrudel")
                     .font(.subheadline.monospaced().weight(.semibold))
                 Spacer()
-                Button { stopPreview(); showAppearance = true } label: {
+                Button { stopPreview(); openPicker($showAppearance) } label: {
                     Image(systemName: "paintpalette")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(palette.accent)
@@ -450,7 +476,7 @@ struct StartOverlayView: View {
                 .hoverHighlight(Circle())
                 .accessibilityLabel("Appearance")
                 .accessibilityIdentifier("music-appearance")
-                .adaptivePopover(isPresented: $showAppearance, size: LayoutMetrics.smallPopover) {
+                .adaptivePopover(isPresented: pickerPresented($showAppearance), size: LayoutMetrics.smallPopover) {
                     StudioThemePicker()
                 }
             }
@@ -542,7 +568,7 @@ struct StartOverlayView: View {
             }
         }
         .tabViewStyle(.page(indexDisplayMode: .never))
-        .frame(height: columns.heroHeight)
+        .frame(height: heroFrameHeight)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Sound artwork")
         .accessibilityValue("\(selected.name), \(engine.selectedKey.rawValue) \(engine.selectedScale.displayName), \(engine.chordMelodyProgression.name), \(index + 1) of \(instruments.count)")
@@ -602,6 +628,13 @@ struct StartOverlayView: View {
             .padding(.top, 6)
         }
         .disabled(starting)
+    }
+
+    /// The carousel's height. In regular width at accessibility text sizes the larger title and card footer
+    /// need room, so the carousel gives up 80 pt (never under 225); the phone keeps 225.
+    private var heroFrameHeight: CGFloat {
+        guard !columns.isCompact, dynamicTypeSize.isAccessibilitySize else { return columns.heroHeight }
+        return max(225, columns.heroHeight - 80)
     }
 
     private func instrumentArtwork(_ instrument: SoundFontInstrument) -> some View {
@@ -685,13 +718,14 @@ struct StartOverlayView: View {
     }
 
     private var instrumentChip: some View {
-        Button(action: { stopPreview(); showInstrumentSheet = true }) {
+        Button(action: { stopPreview(); openPicker($showInstrumentSheet) }) {
             StudioSettingRow("Instrument", value: engine.selectedSoundFontInstrument.name, icon: "waveform")
         }
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("sounds-instrument")
-        .adaptivePopover(isPresented: $showInstrumentSheet, size: LayoutMetrics.pickerPopover) {
+        .adaptivePopover(isPresented: pickerPresented($showInstrumentSheet), size: LayoutMetrics.pickerPopover,
+                          arrowEdge: pickerArrowEdge) {
             InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument,
                                   storeManager: storeManager)
                 .presentationDetents([.large])
@@ -701,13 +735,14 @@ struct StartOverlayView: View {
     }
 
     private var progressionChip: some View {
-        Button(action: { stopPreview(); showProgressionSheet = true }) {
+        Button(action: { stopPreview(); openPicker($showProgressionSheet) }) {
             StudioSettingRow("Chords", value: engine.chordMelodyProgression.name, icon: "music.note.list")
         }
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("sounds-progression")
-        .adaptivePopover(isPresented: $showProgressionSheet, size: LayoutMetrics.pickerPopover) {
+        .adaptivePopover(isPresented: pickerPresented($showProgressionSheet), size: LayoutMetrics.pickerPopover,
+                          arrowEdge: pickerArrowEdge) {
             ProgressionPickerSheet(selected: $engine.chordMelodyProgression,
                                    storeManager: storeManager)
                 .presentationDetents([.large])
@@ -723,13 +758,14 @@ struct StartOverlayView: View {
     /// Scale chip opens a sheet (not a Menu) because premium scales need a
     /// visible lock badge, which SwiftUI menus can't render.
     private var scaleChip: some View {
-        Button(action: { stopPreview(); showScaleSheet = true }) {
+        Button(action: { stopPreview(); openPicker($showScaleSheet) }) {
             StudioSettingRow("Scale", value: engine.selectedScale.displayName, icon: "pianokeys")
         }
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("scale-picker")
-        .adaptivePopover(isPresented: $showScaleSheet, size: LayoutMetrics.pickerPopover) {
+        .adaptivePopover(isPresented: pickerPresented($showScaleSheet), size: LayoutMetrics.pickerPopover,
+                          arrowEdge: pickerArrowEdge) {
             ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey,
                              storeManager: storeManager)
                 .presentationDetents([.medium, .large])
@@ -1086,6 +1122,7 @@ private struct ProBadge: View {
 
 struct InstrumentPickerSheet: View {
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     @Binding var selected: SoundFontInstrument
     @ObservedObject var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
@@ -1124,7 +1161,9 @@ struct InstrumentPickerSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() } }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    .presentationDetents([.medium, .large])
+                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
+                    .regularSheetSizing(when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }
@@ -1171,6 +1210,7 @@ struct InstrumentPickerSheet: View {
 
 struct ProgressionPickerSheet: View {
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     @Binding var selected: ChordProgression
     @ObservedObject var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
@@ -1210,7 +1250,9 @@ struct ProgressionPickerSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() } }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    .presentationDetents([.medium, .large])
+                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
+                    .regularSheetSizing(when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }
@@ -1267,6 +1309,7 @@ extension EngineController {
 
 struct ScalePickerSheet: View {
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     @Binding var selected: Scale
     let key: MusicKey
     @ObservedObject var storeManager: StoreManager
@@ -1335,7 +1378,9 @@ struct ScalePickerSheet: View {
             }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    .presentationDetents([.medium, .large])
+                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
+                    .regularSheetSizing(when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }
