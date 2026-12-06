@@ -56,10 +56,7 @@ object GrowthSlots {
      */
     @Composable
     fun ReplyWithTakeButton(video: Video, modifier: Modifier = Modifier, onStart: (PerformanceStart) -> Unit) {
-        // TODO(discovery): ui/social/sound/SoundPageScreen.kt (Actions) calls this slot between
-        // its outlined buttons without saying it is the sound page, so it still gets the accent
-        // button and no hint. Wrap that call in
-        // CompositionLocalProvider(LocalReplySlotPlacement provides ReplySlotPlacement.SoundPage) { … }.
+        // `ui/social/sound/SoundPageScreen.kt` (Actions) provides `ReplySlotPlacement.SoundPage`.
         com.handstrudel.ui.social.replies.ReplyWithTakeButton(
             video, modifier,
             prominent = replyButtonIsProminent(LocalReplySlotPlacement.current),

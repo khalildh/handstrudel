@@ -37,6 +37,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -88,6 +89,8 @@ import com.handstrudel.ui.social.feed.CreatorVideoSheet
 import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.social.feed.playThisSound
 import com.handstrudel.ui.social.rememberSocial
+import com.handstrudel.ui.social.replies.LocalReplySlotPlacement
+import com.handstrudel.ui.social.replies.ReplySlotPlacement
 import com.handstrudel.ui.studio.common.isAccessibilityTextSize
 import com.handstrudel.ui.theme.LocalStudioPalette
 import com.handstrudel.ui.theme.StudioFonts
@@ -294,8 +297,12 @@ private fun Actions(
                     onClick = { playThisSound(setup, onStart) },
                 )
             }
-            // "Reply with a take" (iOS id `reply-with-take`) is growth's, through its slot.
-            GrowthSlots.ReplyWithTakeButton(reference, Modifier.fillMaxWidth(), onStart = onStart)
+            // "Reply with a take" (iOS id `reply-with-take`) is growth's, through its slot. Here it is
+            // the sound page's outlined button with its hint (iOS `ProfileActionStyle()`), not
+            // the post detail's accent one.
+            CompositionLocalProvider(LocalReplySlotPlacement provides ReplySlotPlacement.SoundPage) {
+                GrowthSlots.ReplyWithTakeButton(reference, Modifier.fillMaxWidth(), onStart = onStart)
+            }
             LearnToPlayRequest.from(reference)?.let { learn ->
                 ProfileActionButton(
                     "Learn to play", icon = Icons.Outlined.School,
