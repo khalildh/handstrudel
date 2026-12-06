@@ -109,7 +109,13 @@ struct AISongConsent: Decodable, Equatable {
         accepted = try c.decode(Bool.self, forKey: .accepted)
         acceptedAt = try? c.decodeIfPresent(Date.self, forKey: .acceptedAt)
         title = (try? c.decode(String.self, forKey: .title)) ?? ""
-        body = (try? c.decode([String].self, forKey: .body)) ?? []
+        // The disclosure itself: without one non-blank paragraph there is nothing to agree to,
+        // so the consent does not decode and the feature reads as unavailable (4.2).
+        let paragraphs = try c.decode([String].self, forKey: .body)
+        guard paragraphs.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) else {
+            throw DecodingError.dataCorruptedError(forKey: .body, in: c, debugDescription: "consent body has no text")
+        }
+        body = paragraphs
         agree = (try? c.decode(String.self, forKey: .agree)) ?? ""
         links = (try? c.decode([AISongConsentLink].self, forKey: .links)) ?? []
     }
@@ -315,6 +321,20 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
 
     var id: Int { n }
 
+    /// The extension of saved, shared and cached files (2.1): `ext` with only ASCII letters and
+    /// digits; when that is empty it follows `content_type`, else `bin`.
+    static func fileExtension(ext: String?, contentType: String) -> String {
+        let clean = (ext ?? "").filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        if !clean.isEmpty { return clean }
+        let type = contentType.split(separator: ";").first.map { String($0) } ?? ""
+        switch type.trimmingCharacters(in: .whitespaces).lowercased() {
+        case "audio/mpeg": return "mp3"
+        case "audio/wav": return "wav"
+        case "audio/mp4": return "m4a"
+        default: return "bin"
+        }
+    }
+
     enum CodingKeys: String, CodingKey {
         case n, contentType = "content_type", ext, bytes, seconds, reported, url, urlExpiresAt = "url_expires_at"
     }
@@ -335,7 +355,7 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         n = try c.decode(Int.self, forKey: .n)
         contentType = (try? c.decode(String.self, forKey: .contentType)) ?? "application/octet-stream"
-        ext = (try? c.decode(String.self, forKey: .ext)) ?? "bin"
+        ext = Self.fileExtension(ext: try? c.decode(String.self, forKey: .ext), contentType: contentType)
         bytes = try? c.decodeIfPresent(Int.self, forKey: .bytes)
         seconds = try? c.decodeIfPresent(Double.self, forKey: .seconds)
         reported = (try? c.decode(Bool.self, forKey: .reported)) ?? false
@@ -754,7 +774,21 @@ enum AISongText {
     }
 
     static func plusNote(_ copy: AISongCopy, limit: Int?) -> String {
-        copy[.plusNote].replacingOccurrences(of: "{limit}", with: limit.map(String.init) ?? "")
+        let text = copy[.plusNote]
+        if let limit { return text.replacingOccurrences(of: "{limit}", with: String(limit)) }
+        return withoutLimitSentence(text)
+    }
+
+    /// `plus_note` with no known limit (2.1): each sentence holding `{limit}` is left out, from
+    /// just after the previous ". " (or the start) to just after the next ". " (or the end).
+    static func withoutLimitSentence(_ text: String) -> String {
+        var result = text
+        while let marker = result.range(of: "{limit}") {
+            let start = result[..<marker.lowerBound].range(of: ". ", options: .backwards)?.upperBound ?? result.startIndex
+            let end = result[marker.upperBound...].range(of: ". ")?.upperBound ?? result.endIndex
+            result = (String(result[..<start]) + String(result[end...])).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return result
     }
 
     /// The copy of 2.15 for a refusal. nil where the code is handled without text

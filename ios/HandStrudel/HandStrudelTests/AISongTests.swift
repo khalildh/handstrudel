@@ -747,6 +747,76 @@ final class AISongTests: XCTestCase {
         XCTAssertEqual(AISongText.plusNote(.fallback, limit: 3).contains("up to 3 AI songs"), true)
     }
 
+    /// The edge cases of 2.1, 2.5, 2.15 and 4.2 that Android implements the same way
+    /// (AISongParityTest on android/1.0.2-songs).
+    func testEdgeCaseFallbacksMatchAndroid() throws {
+        // Consent: the body is required (one non-blank paragraph); title and agree fall back.
+        func consentStatus(_ change: (inout [String: Any]) -> Void) throws -> AISongStatus? {
+            var object = try fixture("status_signed_in")
+            var consent = try XCTUnwrap(object["consent"] as? [String: Any])
+            change(&consent)
+            object["consent"] = consent
+            return AISongStatus.decode(try data(object))
+        }
+        let noTitle = try XCTUnwrap(consentStatus { _ = $0.removeValue(forKey: "title") })
+        XCTAssertTrue(noTitle.available)
+        XCTAssertEqual(noTitle.consent?.displayTitle, "Before you make an AI song")
+        let noAgree = try XCTUnwrap(consentStatus { $0["agree"] = " " })
+        XCTAssertEqual(noAgree.consent?.displayAgree, "I'm 18 or older. Send my takes to Suno")
+        let noLinks = try XCTUnwrap(consentStatus { _ = $0.removeValue(forKey: "links") })
+        XCTAssertEqual(noLinks.consent?.links, [])
+        let refused: [(inout [String: Any]) -> Void] = [
+            { _ = $0.removeValue(forKey: "body") },
+            { $0["body"] = [String]() },
+            { $0["body"] = ["", "  "] },
+            { $0["body"] = "One paragraph" },
+            { _ = $0.removeValue(forKey: "version") },
+        ]
+        for change in refused {
+            let decoded = try XCTUnwrap(consentStatus(change))
+            XCTAssertNil(decoded.consent)
+            XCTAssertFalse(decoded.available)
+        }
+
+        // Allowance needs resets_at.
+        var noReset = try fixture("status_signed_in")
+        var allowance = try XCTUnwrap(noReset["allowance"] as? [String: Any])
+        allowance.removeValue(forKey: "resets_at")
+        noReset["allowance"] = allowance
+        let withoutReset = try XCTUnwrap(AISongStatus.decode(try data(noReset)))
+        XCTAssertNil(withoutReset.allowance)
+        XCTAssertFalse(withoutReset.available)
+
+        // ALLOWANCE_USED with no allowance known; the server's text is not shown.
+        XCTAssertEqual(AISongText.error(code: AISongCode.allowanceUsed, message: "Server words.", status: nil),
+                       "You've made your AI songs for this month.")
+        // Today full with no reset time.
+        XCTAssertEqual(AISongText.dailyFull(resetsAt: nil), "Today's AI songs are all taken. Try again tomorrow.")
+        var signedIn = try status("status_signed_in")
+        signedIn.dailyResetsAt = nil
+        XCTAssertEqual(AISongText.error(code: AISongCode.dailyCap, status: signedIn),
+                       "Today's AI songs are all taken. Try again tomorrow.")
+
+        // plus_note with no limit leaves its sentence out.
+        XCTAssertEqual(AISongText.plusNote(.fallback, limit: nil),
+                       "A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro.")
+        XCTAssertEqual(AISongText.withoutLimitSentence("First. Up to {limit} songs. Last"), "First. Last")
+        XCTAssertEqual(AISongText.withoutLimitSentence("Up to {limit} songs"), "")
+        XCTAssertEqual(AISongText.withoutLimitSentence("No marker."), "No marker.")
+
+        // File extension: ext cleaned, else from content_type, else bin.
+        func version(_ object: [String: Any]) throws -> AISongVersion {
+            try AISongDates.decoder().decode(AISongVersion.self, from: data(object))
+        }
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/mpeg", "ext": "mp3"]).ext, "mp3")
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/mpeg"]).ext, "mp3")
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/wav", "ext": "./"]).ext, "wav")
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/mp4"]).ext, "m4a")
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/ogg"]).ext, "bin")
+        XCTAssertEqual(try version(["n": 1]).ext, "bin")
+        XCTAssertEqual(try version(["n": 1, "content_type": "audio/mpeg", "ext": "m/p3"]).ext, "mp3")
+    }
+
     func testFakeProviderStrings() {
         let fake = AISongLabels(provider: "fake", copy: AISongCopy(values: ["label": "Server label"]))
         XCTAssertEqual(fake.label, "AI-generated · Test song (not made by Suno)")
