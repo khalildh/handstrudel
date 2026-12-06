@@ -426,7 +426,8 @@ final class InstrumentSurfaceModeController: ModeController {
         let context = engine.instrumentMusicContext
         if player.context != context { player.context = context }
 
-        let screen = UIScreen.main.bounds.size
+        // The stage canvas, not the screen: on iPad the canvas is beside the bars or rails (section 2.3).
+        let screen = engine.stageCanvasSize
         let videoAspect = engine.handTracker.videoWidth / max(1, engine.handTracker.videoHeight)
         var cursors: [InstrumentLayout.Hand: CGPoint] = [:]
         for side in [InstrumentLayout.Hand.left, .right] {
@@ -463,17 +464,9 @@ final class InstrumentSurfaceModeController: ModeController {
     /// Camera coordinates (0…1, as `HandOverlayView` draws them) to screen
     /// points, with the video aspect-filled to the screen.
     static func screenPoint(x: Double, y: Double, screen: CGSize, videoAspect: CGFloat) -> CGPoint {
-        let width = screen.width, height = screen.height
-        guard width > 0, height > 0 else { return .zero }
-        let screenAspect = width / height
-        if videoAspect > screenAspect {
-            let visible = screenAspect / videoAspect
-            let offset = (1 - visible) / 2
-            return CGPoint(x: (CGFloat(x) - offset) / visible * width, y: CGFloat(y) * height)
-        }
-        let visible = videoAspect / screenAspect
-        let offset = (1 - visible) / 2
-        return CGPoint(x: CGFloat(x) * width, y: (CGFloat(y) - offset) / visible * height)
+        guard screen.width > 0, screen.height > 0 else { return .zero }
+        let projection = StageProjection(videoAspect: videoAspect, stageAspect: screen.width / screen.height)
+        return projection.point(fromCamera: CGPoint(x: x, y: y), in: screen)
     }
 }
 

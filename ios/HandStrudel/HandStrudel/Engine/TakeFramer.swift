@@ -1,4 +1,6 @@
+import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 
 // Owner: stage (the pure parts are written by the foundation; stage implements `reframe` and the reframe
@@ -27,8 +29,14 @@ enum TakeFramer {
     }
 
     enum ReframeError: Error {
-        /// `reframe` is still the foundation's stub.
-        case notImplemented
+        /// A plan of `.none` leaves the file alone, so there is nothing to render.
+        case nothingToDo
+        /// The source has no video track, or the crop misses the picture.
+        case unreadable
+        /// The export did not complete.
+        case exportFailed
+        /// DEBUG: `--uitest-reframe=fail`.
+        case failedForTesting
     }
 
     /// 9:19.5, the shape of an iPhone take.
@@ -107,11 +115,104 @@ enum TakeFramer {
         abs(sizeAtStart.width - sizeNow.width) > 1 || abs(sizeAtStart.height - sizeNow.height) > 1
     }
 
-    /// Writes the cropped (and, for `.letterbox`, fitted over blur) take to `output`.
-    /// The foundation's stub: the stage workstream replaces the body (section 2.7, item 6).
+    /// Writes the cropped (and, for `.letterbox`, fitted over blur) take to `output` (section 2.7, item 6).
+    /// `crop` is in video pixels with a top-left origin. Audio is passed through untouched. `progress`
+    /// reports 0...1 on the main queue. Cancelling the calling task cancels the export.
     static func reframe(source: URL, crop: CGRect, plan: Plan, to output: URL,
                         progress: @escaping (Double) -> Void) async throws {
-        throw ReframeError.notImplemented
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--uitest-reframe=fail") { throw ReframeError.failedForTesting }
+        #endif
+        let renderSize: CGSize
+        let inset: CGRect?
+        switch plan {
+        case .none: throw ReframeError.nothingToDo
+        case .crop(let size): renderSize = size; inset = nil
+        case .letterbox(let size, let place): renderSize = size; inset = place
+        }
+        guard crop.width >= 1, crop.height >= 1, renderSize.width >= 2, renderSize.height >= 2 else {
+            throw ReframeError.unreadable
+        }
+        let asset = AVURLAsset(url: source)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        guard !tracks.isEmpty else { throw ReframeError.unreadable }
+
+        let composition = AVMutableVideoComposition(asset: asset) { request in
+            let frame = TakeFramer.render(request.sourceImage, crop: crop, renderSize: renderSize, inset: inset)
+            request.finish(with: frame, context: nil)
+        }
+        composition.renderSize = renderSize
+        composition.frameDuration = CMTime(value: 1, timescale: frameRate)
+
+        try? FileManager.default.removeItem(at: output)
+        guard let exporter = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetHighestQuality) else {
+            throw ReframeError.exportFailed
+        }
+        exporter.videoComposition = composition
+        exporter.outputURL = output
+        exporter.outputFileType = .mp4
+        exporter.shouldOptimizeForNetworkUse = true
+
+        let reporter = Task {
+            while !Task.isCancelled {
+                let value = Double(exporter.progress)
+                DispatchQueue.main.async { progress(value) }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+        }
+        await withTaskCancellationHandler {
+            await exporter.export()
+        } onCancel: {
+            exporter.cancelExport()
+        }
+        reporter.cancel()
+        try Task.checkCancellation()
+        guard exporter.status == .completed else { throw exporter.error ?? ReframeError.exportFailed }
+        DispatchQueue.main.async { progress(1) }
+    }
+
+    /// One frame: the crop, scaled to the output (`.crop`), or fitted at `inset` over a blurred, darkened
+    /// fill of the same crop (`.letterbox`). Core Image has a bottom-left origin; `crop` and `inset` are
+    /// top-left.
+    static func render(_ source: CIImage, crop: CGRect, renderSize: CGSize, inset: CGRect?) -> CIImage {
+        let extent = source.extent
+        let flipped = CGRect(x: crop.minX, y: extent.maxY - crop.maxY, width: crop.width, height: crop.height)
+            .intersection(extent)
+        guard !flipped.isNull, flipped.width >= 1, flipped.height >= 1 else { return source }
+        let cropped = source.cropped(to: flipped)
+            .transformed(by: CGAffineTransform(translationX: -flipped.minX, y: -flipped.minY))
+        let output = CGRect(origin: .zero, size: renderSize)
+        guard let inset else {
+            return cropped
+                .transformed(by: CGAffineTransform(scaleX: renderSize.width / flipped.width,
+                                                   y: renderSize.height / flipped.height))
+                .cropped(to: output)
+        }
+        // Foreground: the crop scaled to the inset's width, placed at the inset.
+        let scale = inset.width / flipped.width
+        let foreground = cropped
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            .transformed(by: CGAffineTransform(translationX: inset.minX, y: renderSize.height - inset.maxY))
+        // Background: the crop filling a quarter-size frame, blurred, scaled back up and darkened by 35%.
+        let quarter = CGRect(x: 0, y: 0, width: renderSize.width / 4, height: renderSize.height / 4)
+        let fill = max(quarter.width / flipped.width, quarter.height / flipped.height)
+        let small = cropped
+            .transformed(by: CGAffineTransform(scaleX: fill, y: fill))
+        let centred = small
+            .transformed(by: CGAffineTransform(translationX: (quarter.width - small.extent.width) / 2,
+                                               y: (quarter.height - small.extent.height) / 2))
+            .cropped(to: quarter)
+        let background = centred
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 9)
+            .cropped(to: quarter)
+            .transformed(by: CGAffineTransform(scaleX: 4, y: 4))
+            .applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 0.65, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: 0.65, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 0.65, w: 0),
+            ])
+        return foreground.composited(over: background).cropped(to: output)
     }
 
     /// 720 wide and `720 / aspect` high, rounded to the nearest even number; cropped when the region is

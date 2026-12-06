@@ -213,18 +213,20 @@ struct JamButton: View {
     @Environment(\.studioPalette) private var palette
     @ObservedObject var jam: JamSessionManager
     let action: () -> Void
+    /// 44 in the top bar; 56 on the stage rail (docs/ipad-native.md, section 2.5).
+    var diameter: CGFloat = 44
 
     var body: some View {
         Button(action: action) {
             if jam.isConnecting {
                 ProgressView().tint(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: diameter, height: diameter)
             } else {
                 Image(systemName: "shareplay")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: diameter > 44 ? 21 : 17, weight: .semibold))
                     .foregroundStyle(jam.isActive ? palette.mediaAccent : .white)
-                    .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.55), in: Circle())
+                    .frame(width: diameter, height: diameter)
+                    .background(diameter > 44 ? Color.white.opacity(0.1) : Color.black.opacity(0.55), in: Circle())
             }
         }
         .disabled(jam.isConnecting)

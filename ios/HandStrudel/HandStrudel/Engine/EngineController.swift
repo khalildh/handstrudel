@@ -924,6 +924,26 @@ final class EngineController: ObservableObject {
     func updateStageLayout(_ layout: StageLayout) {
         stageLayout = layout
         updateLearnViewport(layout.canvas.size)
+        let padding = (top: Double(layout.laneTop), bottom: Double(layout.laneBottom))
+        chordMelodyModeManager.lanePadding = padding
+        gridModeManager.lanePadding = padding
+        drumModeManager.lanePadding = padding
+        configureWheelManager()
+        #if DEBUG
+        DemoDirector.shared?.canvasSize = layout.canvas.size
+        #endif
+    }
+
+    /// The stage canvas in points; the screen until the root has measured the window.
+    var stageCanvasSize: CGSize {
+        let size = stageLayout.canvas.size
+        return size.width > 0 && size.height > 0 ? size : UIScreen.main.bounds.size
+    }
+
+    /// Camera picture to stage canvas (section 2.3), from the live buffer and the current canvas.
+    var stageProjection: StageProjection {
+        StageProjection(videoSize: CGSize(width: handTracker.videoWidth, height: handTracker.videoHeight),
+                        canvasSize: stageCanvasSize)
     }
 
     func tapLearnLane(_ lane: Int) {
@@ -1663,9 +1683,9 @@ extension EngineController {
             manager.melodyOctaveBand = true
             manager.swapHands = chordMelodySwapHands
         }
-        manager.videoAspect = handTracker.videoWidth / handTracker.videoHeight
-        let bounds = UIScreen.main.bounds
-        manager.screenAspect = bounds.width / bounds.height
+        let projection = stageProjection
+        manager.videoAspect = projection.videoAspect
+        manager.screenAspect = projection.stageAspect
     }
 
     /// Chord voicing and note lanes for the hand-tracked chord+melody modes.

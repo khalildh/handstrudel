@@ -19,4 +19,43 @@ final class StageUIModel: ObservableObject {
     @Published var sizeAtTakeStart: CGSize?
     /// The window the stage is in.
     weak var window: UIWindow?
+    /// The take in progress was stopped because the stage changed size (section 2.7, item 7).
+    var takeEndedByResize = false
+    /// Presets paused the engine when it opened (as a sheet, compact width); a popover keeps the stage live.
+    var presetsPausedEngine = false
+    /// The top of the software keyboard in the stage window's coordinates; nil while no keyboard covers the window.
+    /// The stage itself never moves for the keyboard (its canvas ignores it); the rails HUD lifts the
+    /// Make an instrument panel above it instead.
+    @Published private(set) var keyboardTop: CGFloat?
+    private var keyboardObservers: [NSObjectProtocol] = []
+
+    init() {
+        let center = NotificationCenter.default
+        keyboardObservers.append(center.addObserver(
+            forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
+            Task { @MainActor in self?.keyboardMoved(to: end) }
+        })
+        keyboardObservers.append(center.addObserver(
+            forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.keyboardMoved(to: nil) }
+        })
+    }
+
+    deinit {
+        for observer in keyboardObservers { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    /// `screenFrame` is the keyboard's end frame in screen coordinates.
+    private func keyboardMoved(to screenFrame: CGRect?) {
+        guard let screenFrame, let window, let screen = window.windowScene?.screen else {
+            keyboardTop = nil
+            return
+        }
+        let frame = window.coordinateSpace.convert(screenFrame, from: screen.coordinateSpace)
+        let covered = frame.intersection(window.bounds)
+        keyboardTop = covered.isNull || covered.height < 1 ? nil : covered.minY
+    }
 }

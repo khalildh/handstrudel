@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 struct DrumZone {
@@ -41,11 +42,17 @@ final class DrumModeManager {
         let hitType: String
     }
 
+    /// Camera picture to stage canvas (set from the engine each tick); `y` is unchanged on every iPhone.
+    var projection = StageProjection(videoAspect: 0.75, stageAspect: 0.46)
+    /// The share of the canvas above and below the lanes (docs/ipad-native.md, section 2.3).
+    var lanePadding: (top: Double, bottom: Double) = (0.15, 0.20)
+
     /// Map hand Y to drum index (0 = top/crash, 5 = bottom/kick)
     func yToDrumIndex(y: Double) -> Int {
-        let topPad = 0.15
-        let bottomPad = 0.20
-        let usable = 1.0 - topPad - bottomPad
+        let y = Double(projection.stage(fromCamera: CGPoint(x: 0.5, y: y)).y)
+        let topPad = lanePadding.top
+        let bottomPad = lanePadding.bottom
+        let usable = max(0.01, 1.0 - topPad - bottomPad)
         let normalized = max(0, min(1, (y - topPad) / usable))
         return max(0, min(Self.allDrums.count - 1, Int(normalized * Double(Self.allDrums.count))))
     }
