@@ -134,11 +134,17 @@ struct StartOverlayView: View {
             }
             startButton
         }
-        .padding(.horizontal, 22)
+        // Regular width: as wide as the hero card above it. Compact: the phone's 520 pt column.
+        .padding(.horizontal, columns.isCompact ? 22 : (columns.isTwoColumns ? 0 : HomeColumns.regularGutter))
         .padding(.vertical, 12)
-        .frame(maxWidth: 520)
+        .frame(maxWidth: startColumnWidth)
         .frame(maxWidth: .infinity)
         .layoutPriority(1)
+    }
+
+    private var startColumnWidth: CGFloat {
+        guard let leading = columns.leading else { return 520 }
+        return columns.isTwoColumns ? leading : leading + 2 * HomeColumns.regularGutter
     }
 
     private var studioContent: some View {
@@ -174,7 +180,10 @@ struct StartOverlayView: View {
                 .scrollIndicators(.hidden)
                 startColumn
             }
-            .frame(width: leading)
+            // Flexible, never fixed: a fixed width would make the content wider than a window that has just
+            // turned to portrait, and the measured window size would follow it (the layout root measures the
+            // content).
+            .frame(minWidth: 0, maxWidth: leading)
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 20) {
@@ -192,10 +201,10 @@ struct StartOverlayView: View {
                     withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(Self.soundPanelID, anchor: .top) }
                 }
             }
-            .frame(width: trailing)
+            .frame(minWidth: 0, maxWidth: trailing)
         }
         .padding(.horizontal, HomeColumns.wideGutter)
-        .frame(maxWidth: .infinity)
+        .frame(minWidth: 0, maxWidth: .infinity)
     }
 
     private static let soundPanelID = "home-sound-panel"
@@ -1207,7 +1216,9 @@ struct ScalePickerSheet: View {
             .navigationTitle("Scale")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.closesWithEscape() } }
-            .adaptivePopover(item: $editor, size: LayoutMetrics.editorPopover) { request in
+            // A sheet, not a popover: the picker is itself a popover in regular width, and a popover opened
+            // from it would hang off its edge. On iPad this sheet is a centred form sheet.
+            .sheet(item: $editor) { request in
                 CustomScaleEditor(key: key, existing: request.scale, seed: selected.intervals) { scale in
                     guard hasPro, PersistenceManager.shared.saveCustomScale(scale) else { return false }
                     selected = .custom(scale)
