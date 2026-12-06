@@ -96,11 +96,21 @@ final class ModerationUITests: XCTestCase {
 
     /// Opens the gear menu once the profile has loaded. A SwiftUI Menu keeps the items it had when it
     /// opened, so it's reopened a few times while the admin check (one RPC after sign-in) completes.
+    /// In regular width the items are a list on the screen, which updates by itself: it waits for the item
+    /// and scrolls it into view instead.
     private func openAccountMenu(waitingFor item: String) -> XCUIElement {
         XCTAssertTrue(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", "@")).firstMatch
             .waitForExistence(timeout: 15), "the signed-in profile loaded")
-        let settings = app.buttons["Account settings"]
+        let settings = app.accountSettingsGear
         let target = app.buttons[item]
+        XCTAssertTrue(app.waitForAccountSettings(timeout: 10), "account settings are shown")
+        if app.accountSettingsList.exists {
+            XCTAssertTrue(app.buttons["Sign out"].waitForExistence(timeout: 5), "the settings list is signed in")
+            if target.waitForExistence(timeout: 8) {
+                for _ in 0..<8 where !target.isHittable { app.accountSettingsList.swipeUp() }
+            }
+            return target
+        }
         for attempt in 0..<4 {
             XCTAssertTrue(settings.waitForExistence(timeout: 10))
             settings.tap()
@@ -120,16 +130,13 @@ final class ModerationUITests: XCTestCase {
     /// Signs out any earlier account, then signs in with an emailed code from Mailpit.
     private func signIn(email: String) {
         let signInButton = app.buttons["Sign in"]
-        let settings = app.buttons["Account settings"]
         // The first tab tap can land while the feed is still settling; retry until the account screen shows.
-        for _ in 0..<3 where !settings.exists && !signInButton.exists {
+        for _ in 0..<3 where !app.waitForAccountSettings(timeout: 0) && !signInButton.exists {
             element("tab-account").tap()
-            _ = settings.waitForExistence(timeout: 4) || signInButton.waitForExistence(timeout: 1)
+            _ = app.waitForAccountSettings(timeout: 4) || signInButton.waitForExistence(timeout: 1)
         }
         if !signInButton.exists {
-            XCTAssertTrue(settings.waitForExistence(timeout: 5))
-            settings.tap()
-            app.buttons["Sign out"].tap()
+            XCTAssertTrue(app.openAccountSetting("Sign out"), "signed out of the earlier account")
             XCTAssertTrue(signInButton.waitForExistence(timeout: 10))
         }
         clearMail()

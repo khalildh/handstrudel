@@ -5,6 +5,120 @@ import XCTest
 // itself is frozen). A method launches the app with `launch(...)`, walks to the screen with `tap` and `expect`,
 // and calls `shot("<Screen-Name>")`. CI publishes the picture as `<Screen-Name>__<device>__<orientation>.jpg`.
 // How to read the published pictures: docs/ipad-native.md, "Screenshots".
+//
+// Social's numbers: 43-49 and 51-69. Methods up to 64 leave no account signed in; 65-69 sign in to the
+// fixture's profile (test80 does the same, so the state they leave behind is the one it expects).
 
 extension ScreenshotSuite {
+    /// Feed tab with the fixture's first clip on screen.
+    @discardableResult
+    func openFixtureFeed(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard tap(element("tab-feed"), "tab-feed", file: file, line: line) else { return false }
+        return expect(app.staticTexts["Evening loop"].firstMatch, "the first clip", timeout: 12, file: file, line: line)
+    }
+
+    /// The sound page of the playing clip: a column beside the clip in wide windows, a sheet otherwise.
+    func test43_FeedSound() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard openFixtureFeed() else { return }
+        guard tap(element("feed-sound-options"), "feed-sound-options") else { return }
+        guard expect(app.navigationBars["Sound"], "the sound page") else { return }
+        shot("Feed-Sound", settle: 1.5)
+    }
+
+    /// The creator's profile from the clip's @name: a column beside the clip in wide windows, a sheet otherwise.
+    func test44_FeedCreator() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard openFixtureFeed() else { return }
+        guard tap(app.buttons["@loopmaker"].firstMatch, "the creator's name") else { return }
+        guard expect(app.navigationBars["Creator"], "the creator profile", timeout: 10) else { return }
+        shot("Feed-Creator", settle: 1.5)
+    }
+
+    /// The share sheet: a popover on the rail's Share button in regular width, today's sheet on iPhone.
+    func test45_FeedShare() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard openFixtureFeed() else { return }
+        guard tap(element("feed-share"), "feed-share") else { return }
+        if app.buttons["Challenge a friend"].waitForExistence(timeout: 1.5) {
+            // The Share button is a menu when the clip can be challenged; its item comes after the rail's button.
+            let items = app.buttons.matching(NSPredicate(format: "label == %@", "Share video"))
+            if items.count > 0 { items.element(boundBy: items.count - 1).tap() }
+        }
+        shot("Feed-Share", settle: 2.5)
+    }
+
+    /// The rail's More menu, then theater mode (the clip fills the window; the inspector hides).
+    func test46_FeedMoreAndTheater() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard openFixtureFeed() else { return }
+        guard tap(element("feed-more"), "feed-more") else { return }
+        shot("Feed-More", settle: 1)
+        // Close the menu where nothing else can be hit: the top centre of the window.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
+        guard tap(element("feed-fullscreen"), "feed-fullscreen") else { return }
+        shot("Feed-Theater", settle: 1.5)
+    }
+
+    /// Wide windows: the comments column hidden with its toggle, then the clip's comments again from the rail.
+    func test47_FeedInspectorCollapsed() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard openFixtureFeed() else { return }
+        let toggle = element("feed-inspector-toggle")
+        guard toggle.waitForExistence(timeout: 3), element("feed-inspector").exists else {
+            // No column at this size (iPhone, portrait iPad): nothing to collapse.
+            return
+        }
+        toggle.tap()
+        _ = element("feed-inspector").waitForNonExistence(timeout: 3)
+        shot("Feed-Inspector-Collapsed", settle: 1.5)
+        // Leave it open for the next launch (the collapsed state is remembered).
+        if element("feed-inspector-toggle").waitForExistence(timeout: 3) { element("feed-inspector-toggle").tap() }
+    }
+
+    /// Notification settings, reached from Account settings (the gear menu, or the list in regular width).
+    func test51_NotificationSettings() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard tap(element("tab-account"), "tab-account") else { return }
+        XCTAssertTrue(app.openAccountSetting("Notifications", timeout: 10), "opened Notifications")
+        guard expect(app.navigationBars["Notifications"], "Notification settings") else { return }
+        shot("Notification-Settings", settle: 1)
+    }
+
+    /// Appearance from Account settings: a popover on the row in regular width, today's sheet on iPhone.
+    func test52_AccountAppearance() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard tap(element("tab-account"), "tab-account") else { return }
+        XCTAssertTrue(app.openAccountSetting("Appearance", timeout: 10), "opened Appearance")
+        guard expect(app.navigationBars["Appearance"], "the appearance picker") else { return }
+        shot("Account-Appearance", settle: 1)
+    }
+
+    /// Signed in: Account settings as the list (regular) or the open gear menu (compact), then Blocked users.
+    func test66_AccountSettings() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard signInToFixtureProfile() else { return }
+        if app.accountSettingsList.waitForExistence(timeout: 3) {
+            let last = app.buttons["Delete account…"].firstMatch
+            for _ in 0..<6 where !last.isHittable { app.accountSettingsList.swipeUp() }
+        } else {
+            guard tap(app.accountSettingsGear, "the Account settings menu") else { return }
+            _ = app.buttons["Sign out"].waitForExistence(timeout: 5)
+        }
+        shot("Account-Settings", settle: 1)
+        if !app.accountSettingsList.exists {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()  // close the menu
+        }
+        XCTAssertTrue(app.openAccountSetting("Blocked users", timeout: 10), "opened Blocked users")
+        _ = app.navigationBars.firstMatch.waitForExistence(timeout: 5)
+        shot("Blocked-Users", settle: 1)
+    }
 }
