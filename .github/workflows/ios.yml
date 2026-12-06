@@ -66,6 +66,9 @@ jobs:
             -only-testing:HandStrudelUITests/HandStrudelUITests/testFeedSearchOpensWithoutAccount \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testMusic_privateDraftsOpensWithoutAccount \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStoreOfflineBuildDoesNotOpenRevenueCatPaywall \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongsHiddenByDefault \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongCreateAsksBeforeSending \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 90 \
