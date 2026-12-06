@@ -8,7 +8,7 @@ on:
       - "supabase/functions/**"
       - ".github/workflows/functions-tests.yml"
   push:
-    branches: [main, "release/**"]
+    branches: [main, "release/**", "android/**"]
     paths:
       - "supabase/functions/**"
       - ".github/workflows/functions-tests.yml"
