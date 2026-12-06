@@ -168,7 +168,7 @@ select status, count(*), max(last_error) from public.invite_reward_grants group 
 ```
 
 ## AI songs
-A player can turn one of their takes into an AI-generated song made by Suno. The design, the client contract, the operating notes and the owner's checklist are in [`docs/ai-songs.md`](../docs/ai-songs.md). The feature ships **off**: the migration creates `public.ai_song_settings` with `enabled = false` and `provider = 'none'`, so `ai_song_status` answers `available: false`, nothing can be created, and the cron job makes no HTTP call. The Suno adapter (`functions/_shared/ai-songs/provider-suno.ts`) is deliberately unfinished and reports itself not ready until it is written from Suno's own API documentation.
+A player can turn one of their takes into an AI-generated song made by Suno. The design, the client contract, the operating notes and the owner's checklist are in [`docs/ai-songs.md`](../docs/ai-songs.md). The feature ships **off**: the migration creates `public.ai_song_settings` with `enabled = false` and `provider = 'none'`, so `ai_song_status` answers `available: false`, nothing can be created, and the cron job makes no HTTP call. The Suno adapter (`functions/_shared/ai-songs/provider-suno.ts`) speaks MCP to Suno's own MCP server but ships with an unbound tool table and reports itself not ready until that table is filled from Suno's own server and documentation.
 
 **Migration order.** `20261206000000_ai_songs.sql` is newer than migrations on other branches (`android/1.0.2` has `20261201…`, `release/1.0.3` has `20261122…` and `20261123…`) that may not be applied yet where this one is. Run `supabase migration list` first; if earlier-stamped migrations are pending, apply them with `supabase db push --include-all`.
 
@@ -187,6 +187,6 @@ select vault.create_secret('https://<project>.supabase.co/functions/v1/ai-songs-
 select vault.create_secret('<the same secret>', 'ai_song_worker_secret');
 ```
 
-Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`. `SUNO_API_KEY` is set only once the adapter is finished ("Finishing the Suno adapter" in `docs/ai-songs.md`).
+Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`. `SUNO_MCP_URL` and `SUNO_API_KEY` are set only once the adapter is finished ("Finishing the Suno adapter" in `docs/ai-songs.md`).
 
 **Tests.** `supabase test db` runs `tests/database/ai_songs.test.sql`; `bash supabase/tests/concurrency/ai_song_reserve.sh` (against `supabase db start`) runs the simultaneous-request scenarios; the function logic runs without Deno, from the repository root: `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`. The "Database Tests" and "Function Tests" workflows run both on pushes to `release/**`.

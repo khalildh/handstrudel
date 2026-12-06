@@ -80,6 +80,39 @@ export interface AISongProvider {
   recover(jobId: string): Promise<{ providerJobId: string } | null>;
 }
 
+/**
+ * A provider call that failed, reduced to what may be logged (8.8): a short code, the HTTP status
+ * and, for a JSON-RPC answer, its numeric error code. Never a body, a link or a key.
+ *
+ * - `transient`: the same call may work later (network, time-out, 429, 5xx, a cut-off stream).
+ *   Otherwise permanent: it fails the same way until something is changed (key, binding, server).
+ * - `notExecuted`: the server certainly did not act on the call (it was refused before it reached
+ *   the server, or refused as unauthorized, malformed, rate limited or naming an unknown tool).
+ *   Only then may an adapter answer `not_accepted` for a submit; anything else stays "unknown".
+ */
+export class ProviderCallError extends Error {
+  code: string;
+  transient: boolean;
+  notExecuted: boolean;
+  http: number | null;
+  rpcCode: number | null;
+  retryAfterSeconds: number | null;
+
+  constructor(code: string, details: {
+    transient: boolean; notExecuted?: boolean; http?: number | null; rpcCode?: number | null; retryAfterSeconds?: number | null;
+  }) {
+    super(`provider call failed: ${code}${details.http ? ` (HTTP ${details.http})` : ""}${
+      typeof details.rpcCode === "number" ? ` (JSON-RPC ${details.rpcCode})` : ""}`);
+    this.name = "ProviderCallError";
+    this.code = code;
+    this.transient = details.transient;
+    this.notExecuted = details.notExecuted ?? false;
+    this.http = details.http ?? null;
+    this.rpcCode = details.rpcCode ?? null;
+    this.retryAfterSeconds = details.retryAfterSeconds ?? null;
+  }
+}
+
 // ------------------------------------------------------------------ error codes (4.9)
 
 export const ERROR_CODES = {

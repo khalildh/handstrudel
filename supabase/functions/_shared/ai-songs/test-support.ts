@@ -2,7 +2,9 @@
 // The SQL itself is covered by supabase/tests/database/ai_songs.test.sql; these fakes follow its
 // documented answers closely enough to test the TypeScript around it.
 import type { ApiDb, ApiDeps, ReserveAnswer, ReserveArgs } from "./api.ts";
+import type { McpToolResult } from "./mcp-client.ts";
 import type { PlusDeps } from "./plus.ts";
+import type { SunoMcpBindings } from "./provider-suno.ts";
 import {
   type AISongErrorCode, type AISongProvider, type AISongStorage, AISongError, type JobJson, type LogEvent,
   type ObjectInfo, type SourceFormat, isoTime,
@@ -364,4 +366,301 @@ export function testApi(): TestApi {
     now: clock.now,
   };
   return { deps, db, storage, clock, logs, advanced, plusCalls, providers, plus };
+}
+
+// ------------------------------------------------------------------ a fake MCP server (Streamable HTTP)
+
+export type FakeMcpToolAnswer = {
+  content?: unknown[];
+  structuredContent?: Record<string, unknown>;
+  isError?: boolean;
+};
+
+export type FakeMcpTool = {
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  outputSchema?: Record<string, unknown>;
+  /** The tool's answer. Throw `{ rpc: { code, message } }` for a JSON-RPC error. May wait on `signal`. */
+  handler?(args: Record<string, unknown>, signal: AbortSignal | undefined): FakeMcpToolAnswer | Promise<FakeMcpToolAnswer>;
+};
+
+export type FakeMcpOptions = {
+  /** The endpoint the server answers at. */
+  url?: string;
+  /** Required `Authorization: Bearer` token; null for none. */
+  token?: string | null;
+  /** Prefix of the session ids handed out at initialize; null for a server without sessions. */
+  sessionId?: string | null;
+  /** How requests are answered. */
+  respond?: "json" | "sse";
+  /** The protocol version the server answers with (default: the one the client offered). */
+  protocolVersion?: string;
+  /** tools/list page size (default: all on one page). */
+  pageSize?: number;
+  tools?: FakeMcpTool[];
+};
+
+export type FakeMcpRequest = {
+  url: string;
+  httpMethod: string;
+  method: string | null;
+  headers: Record<string, string>;
+  params: Record<string, unknown> | null;
+};
+
+export const FAKE_MCP_KEY = "sk-test-mcp-key-0123456789";
+
+/** An in-process MCP server: a `fetch` that answers JSON-RPC like a Streamable HTTP endpoint. */
+export function fakeMcpServer(options: FakeMcpOptions = {}) {
+  const url = options.url ?? "https://mcp.example.com/mcp";
+  const token = options.token === undefined ? FAKE_MCP_KEY : options.token;
+  const requests: FakeMcpRequest[] = [];
+  const sessions = new Set<string>();
+  let sessionCounter = 0;
+  const state = { initializeCount: 0, failNext: null as null | (() => Response) };
+  const tools = options.tools ?? [];
+
+  const json = (body: unknown, extra: Record<string, string> = {}) =>
+    new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json", ...extra } });
+
+  const sse = (body: unknown) => {
+    // A comment, a notification and a server request first, then the answer, in awkward chunks.
+    const text =
+      `: keep-alive\r\n\r\n` +
+      `event: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}}\n\n` +
+      `data: {"jsonrpc":"2.0","id":"srv-1","method":"ping"}\n\n` +
+      `id: 7\ndata: ${JSON.stringify(body)}\r\n\r\n`;
+    const bytes = new TextEncoder().encode(text);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let i = 0; i < bytes.length; i += 17) controller.enqueue(bytes.slice(i, i + 17));
+        controller.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+
+  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const target = String(input);
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, key) => {
+      headers[key.toLowerCase()] = value;
+    });
+    const httpMethod = init?.method ?? "GET";
+    const message: Record<string, unknown> | null = typeof init?.body === "string" ? JSON.parse(init.body) : null;
+    const method = typeof message?.method === "string" ? message.method : null;
+    requests.push({ url: target, httpMethod, method, headers, params: (message?.params as Record<string, unknown>) ?? null });
+
+    if (target !== url) return new Response("not here", { status: 404 });
+    if (state.failNext) {
+      const make = state.failNext;
+      state.failNext = null;
+      return make();
+    }
+    if (token !== null && headers["authorization"] !== `Bearer ${token}`) return new Response("", { status: 401 });
+    if (httpMethod === "DELETE") {
+      if (headers["mcp-session-id"]) sessions.delete(headers["mcp-session-id"]);
+      return new Response(null, { status: 200 });
+    }
+    if (httpMethod !== "POST" || !message) return new Response("", { status: 405 });
+    const accept = headers["accept"] ?? "";
+    if (!accept.includes("application/json") || !accept.includes("text/event-stream")) return new Response("", { status: 406 });
+
+    if (method === "initialize") {
+      state.initializeCount++;
+      const extra: Record<string, string> = {};
+      if (options.sessionId !== null) {
+        const sid = `${options.sessionId ?? "session"}-${++sessionCounter}`;
+        sessions.add(sid);
+        extra["Mcp-Session-Id"] = sid;
+      }
+      const params = message.params as { protocolVersion: string };
+      return json({
+        jsonrpc: "2.0", id: message.id,
+        result: {
+          protocolVersion: options.protocolVersion ?? params.protocolVersion,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: "fake-mcp", version: "0.0.1" },
+          instructions: "A fake server for tests.",
+        },
+      }, extra);
+    }
+    if (options.sessionId !== null) {
+      const sid = headers["mcp-session-id"];
+      if (!sid) return new Response("", { status: 400 });
+      if (!sessions.has(sid)) return new Response("", { status: 404 });
+    }
+    if (!headers["mcp-protocol-version"]) return new Response("", { status: 400 });
+    if (method === "notifications/initialized") return new Response(null, { status: 202 });
+
+    const reply = (body: unknown) => (options.respond === "sse" ? sse(body) : json(body));
+    const answer = (result: unknown) => reply({ jsonrpc: "2.0", id: message.id, result });
+    const rpcError = (code: number, text: string) => reply({ jsonrpc: "2.0", id: message.id, error: { code, message: text } });
+
+    if (method === "tools/list") {
+      const params = (message.params ?? {}) as { cursor?: string };
+      const start = params.cursor ? Number(params.cursor.replace("page-", "")) : 0;
+      const size = options.pageSize ?? Math.max(tools.length, 1);
+      const page = tools.slice(start, start + size).map(({ handler: _h, ...t }) => ({ inputSchema: { type: "object" }, ...t }));
+      const next = start + size < tools.length ? `page-${start + size}` : undefined;
+      return answer(next ? { tools: page, nextCursor: next } : { tools: page });
+    }
+    if (method === "tools/call") {
+      const params = message.params as { name: string; arguments: Record<string, unknown> };
+      const tool = tools.find((t) => t.name === params.name);
+      if (!tool || !tool.handler) return rpcError(-32602, `Unknown tool: ${params.name}`);
+      try {
+        const result = await tool.handler(params.arguments ?? {}, init?.signal ?? undefined);
+        return answer({ content: [], ...result });
+      } catch (error) {
+        const rpc = (error as { rpc?: { code: number; message: string } }).rpc;
+        if (rpc) return rpcError(rpc.code, rpc.message);
+        throw error;
+      }
+    }
+    return rpcError(-32601, "Method not found");
+  }) as typeof fetch;
+
+  return {
+    url,
+    token,
+    fetch: fetchImpl,
+    requests,
+    state,
+    /** Forgets every session, as a server does when it ends them. */
+    expireSessions: () => sessions.clear(),
+    /** The JSON-RPC methods (or HTTP methods) received, in order. */
+    methods: () => requests.map((r) => r.method ?? r.httpMethod),
+  };
+}
+
+/** Never resolves; rejects when `signal` aborts: a tool that hangs. */
+export const hangUntilAborted = (signal: AbortSignal | undefined) =>
+  new Promise<never>((_, reject) => {
+    signal?.addEventListener("abort", () => reject(signal.reason ?? new Error("aborted")), { once: true });
+  });
+
+// ------------------------------------------------------------------ a stand-in generation server for the Suno adapter
+
+// Invented for tests only. These tool names, arguments and result shapes are NOT Suno's: they
+// exist to drive provider-suno.ts's binding table end to end. Suno's real bindings come from its
+// own server's tools/list and documentation (docs/ai-songs.md 6.8).
+export const TEST_MCP_HOST = "mcp.example.com";
+export const TEST_RESULT_HOST = "cdn.example.com";
+export const TEST_MP3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3]);
+
+const structured = (r: McpToolResult) => r.structuredContent ?? {};
+
+/** A filled binding table for the stand-in server below. */
+export function testSunoBindings(overrides: Partial<SunoMcpBindings> = {}): SunoMcpBindings {
+  return {
+    serverHosts: [TEST_MCP_HOST],
+    resultHosts: [TEST_RESULT_HOST],
+    submitTimeoutMs: 30_000,
+    prepare: null,
+    generate: {
+      tool: "test_generate",
+      arguments: async (input) => ({
+        reference: input.jobId,
+        style: input.stylePrompt,
+        instrumental: input.instrumental,
+        audio_url: input.prepared ? null : await input.source.url(900),
+        upload_id: input.prepared?.upload_id ?? null,
+      }),
+      outcome: (result) => {
+        const s = structured(result);
+        if (result.isError) {
+          if (s.reason === "content") return { kind: "rejected" };
+          if (s.reason === "busy") return { kind: "not_accepted", retryAfterSeconds: 45 };
+          if (s.reason === "credits") return { kind: "not_accepted", reason: "no_credit" };
+          throw new Error("test_generate: unknown error answer");
+        }
+        if (typeof s.job === "string") return { kind: "accepted", providerJobId: s.job };
+        throw new Error("test_generate: unknown answer");
+      },
+    },
+    status: {
+      tool: "test_status",
+      arguments: (providerJobId) => ({ job: providerJobId }),
+      outcome: (result) => {
+        const s = structured(result);
+        if (s.state === "running") return { kind: "pending" };
+        if (s.state === "failed") return { kind: "failed", reason: s.why === "content" ? "rejected" : "error" };
+        if (s.state === "done" && Array.isArray(s.clips)) {
+          return { kind: "succeeded", results: (s.clips as { id: string; seconds?: number }[]).map((c) => ({ id: c.id, seconds: c.seconds ?? null })) };
+        }
+        throw new Error("test_status: unknown answer");
+      },
+      resultLink: (result, resultId) => {
+        const clips = structured(result).clips as { id: string; audio?: string }[] | undefined;
+        return clips?.find((c) => c.id === resultId)?.audio ?? null;
+      },
+    },
+    lookup: {
+      tool: "test_lookup",
+      arguments: (jobId) => ({ reference: jobId }),
+      outcome: (result) => (typeof structured(result).job === "string" ? { providerJobId: structured(result).job as string } : null),
+    },
+    ...overrides,
+  };
+}
+
+/** The stand-in generation server (an MCP server) plus a result host serving its clips. */
+export function testGenerationServer(options: { pollsUntilDone?: number; respond?: "json" | "sse"; links?: Record<string, string> } = {}) {
+  const jobs = new Map<string, { reference: string; args: Record<string, unknown>; polls: number }>();
+  const uploads: string[] = [];
+  const behaviour = { generate: "accept" as "accept" | "content" | "busy" | "credits" | "hang" };
+  const server = fakeMcpServer({
+    url: `https://${TEST_MCP_HOST}/mcp`,
+    respond: options.respond,
+    tools: [
+      {
+        name: "test_upload",
+        handler: () => {
+          uploads.push(`up-${uploads.length + 1}`);
+          return { structuredContent: { upload_id: uploads[uploads.length - 1] } };
+        },
+      },
+      {
+        name: "test_generate",
+        handler: (args, signal) => {
+          if (behaviour.generate === "hang") return hangUntilAborted(signal);
+          if (behaviour.generate !== "accept") return { isError: true, structuredContent: { reason: behaviour.generate } };
+          const job = `gen-${jobs.size + 1}`;
+          jobs.set(job, { reference: String(args.reference), args, polls: 0 });
+          return { content: [{ type: "text", text: `started ${job}` }], structuredContent: { job } };
+        },
+      },
+      {
+        name: "test_status",
+        handler: (args) => {
+          const job = jobs.get(String(args.job));
+          if (!job) return { isError: true, content: [{ type: "text", text: "no such job" }] };
+          job.polls++;
+          if (job.polls <= (options.pollsUntilDone ?? 1)) return { structuredContent: { state: "running" } };
+          const link = (id: string) => options.links?.[id] ?? `https://${TEST_RESULT_HOST}/clips/${String(args.job)}-${id}.mp3`;
+          return { structuredContent: { state: "done", clips: [{ id: "a", seconds: 120, audio: link("a") }, { id: "b", seconds: 118, audio: link("b") }] } };
+        },
+      },
+      {
+        name: "test_lookup",
+        handler: (args) => {
+          for (const [id, job] of jobs) if (job.reference === String(args.reference)) return { structuredContent: { job: id } };
+          return { structuredContent: {} };
+        },
+      },
+    ],
+  });
+  const downloads: { url: string; headers: Record<string, string> }[] = [];
+  const cdnFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const headers: Record<string, string> = {};
+    new Headers(init?.headers).forEach((value, key) => {
+      headers[key] = value;
+    });
+    downloads.push({ url: String(input), headers });
+    if (new URL(String(input)).hostname !== TEST_RESULT_HOST) return new Response("", { status: 404 });
+    return new Response(TEST_MP3, { status: 200, headers: { "Content-Type": "audio/mpeg" } });
+  }) as typeof fetch;
+  return { server, jobs, uploads, behaviour, downloads, cdnFetch };
 }

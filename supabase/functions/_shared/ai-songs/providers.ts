@@ -17,7 +17,8 @@ export function providerFor(name: string | null | undefined, env: ProviderEnv,
   if (name === "fake") return fakeProvider(deps);
   if (name === "suno") {
     let provider: AISongProvider | null = null;
-    provider = sunoProvider(env.get("SUNO_API_KEY"), bound(() => provider?.resultHosts ?? []));
+    provider = sunoProvider(env.get("SUNO_API_KEY"), bound(() => provider?.resultHosts ?? []),
+                            { mcpUrl: env.get("SUNO_MCP_URL") });
     return provider;
   }
   return null;

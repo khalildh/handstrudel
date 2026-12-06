@@ -19,7 +19,7 @@ MUST, the other two workstreams depend on it.
 | Contract fixtures | `supabase/functions/_shared/ai-songs/contract-v1.json` (Appendix A, byte for byte, on both branches) |
 | Storage | private R2 bucket (`R2_VIDEO_STAGING_BUCKET`), keys `ai-songs/<job id>/source.<ext>` and `ai-songs/<job id>/v<n>.<ext>`; no key contains an account id |
 | Push kinds / link | `ai_song_ready`, `ai_song_failed` / `handstrudel://ai-songs` |
-| Function secrets | `SUNO_API_KEY`, `AI_SONG_WORKER_SECRET` |
+| Function secrets | `SUNO_API_KEY`, `SUNO_MCP_URL`, `AI_SONG_WORKER_SECRET` |
 | Vault secrets (cron) | `ai_song_worker_url`, `ai_song_worker_secret` |
 | Code prefixes | Swift `AISong…`, Kotlin package `com.handstrudel.aisong` and `AISong…`, TypeScript folder `supabase/functions/_shared/ai-songs/` |
 
@@ -33,6 +33,15 @@ Suno's own documentation. What this document says about Suno's consumer product 
 rules, credits, terms) comes from the research notes of 2026-12-06, could not be re-read from
 the build machine (the network refuses Suno's sites), and is marked as such where it is used.
 Unofficial resellers and wrappers of Suno are never a source.
+
+Access to Suno is through **Suno's own MCP server** (Model Context Protocol), not a REST API
+(15.9). The MCP transport itself (JSON-RPC 2.0 over Streamable HTTP, `initialize`, `tools/list`,
+`tools/call`) comes from the public MCP specification at modelcontextprotocol.io and is not
+Suno-specific; everything Suno-specific (the server's address, its authentication, its tool
+names, arguments and results, credits per call) is **unknown** until it is read from Suno's own
+server (its `tools/list` answer) and Suno's own documentation and terms. Community or
+third-party "Suno MCP" servers (resellers, browser-automation wrappers) are never a source and
+are never called.
 
 ## 1. Summary and scope
 
@@ -2198,11 +2207,13 @@ supabase/functions/_shared/ai-songs/
   style.ts            validateStyle (8.4)
   source-audio.ts     WAV and M4A inspection for submit (format, channels, rate, seconds)
   media-sniff.ts      result type from the first bytes
-  safe-fetch.ts       the guarded download of 8.6
+  safe-fetch.ts       the guarded download of 8.6, and safeRequest (one exact host, no redirects)
+  mcp-client.ts       a dependency-free MCP client (Streamable HTTP), used by provider-suno.ts
   plus.ts             the HandStrudel+ check (8.3)
   providers.ts        providerFor(name, env, deps)
   provider-fake.ts    6.6
-  provider-suno.ts    6.7
+  provider-suno.ts    6.7 (MCP-backed; ships with an unbound binding table)
+  tools/suno-mcp-inspect.ts  developer tool: prints an MCP server's tools/list (6.8)
   api.ts              the six actions as functions of (deps, user, body)
   advance.ts          the state machine of 6.5 as a function of (deps, job)
   store.ts            the only file that touches Supabase and R2 (implements the deps)
@@ -2419,87 +2430,149 @@ own style text. Jobs made this way carry `provider: "fake"`, and the apps label 
 
 ### 6.7 The Suno adapter as it ships (`provider-suno.ts`)
 
-```ts
-const IMPLEMENTED = false; // flip only after every method below is written from Suno's own documentation
+Suno access is through Suno's MCP server. The adapter is an MCP client of it: every provider
+method is one `tools/call` on a session opened with `initialize`, over `mcp-client.ts`. It ships
+switched off: everything Suno-specific sits in **one binding table**, `SUNO_MCP_BINDINGS`, which
+ships unbound, and `IMPLEMENTED` is false.
 
-export function sunoProvider(apiKey: string | undefined, _deps: ProviderDeps): AISongProvider {
-  const notImplemented = (): never => { throw new Error("Suno adapter is not implemented"); };
-  return {
-    name: "suno",
-    resultHosts: [],
-    ready: () => IMPLEMENTED && Boolean(apiKey),
-    submit: async () => notImplemented(),
-    poll: async () => notImplemented(),
-    fetchResult: async () => notImplemented(),
-    recover: async () => null,
-  };
-}
+```ts
+export const IMPLEMENTED = false; // flip only after SUNO_MCP_BINDINGS is filled from Suno's own server and documentation
+
+export const SUNO_MCP_BINDINGS: SunoMcpBindings = {
+  serverHosts: [],            // hosts SUNO_MCP_URL may name, exactly
+  resultHosts: [],            // documented hosts of result audio links
+  submitTimeoutMs: undefined, // 6.4
+  prepare: null,              // optional costless step before generation (e.g. an upload) → "continue"
+  generate: { tool: null, arguments: notBound(…), outcome: notBound(…) },
+  status:   { tool: null, arguments: notBound(…), outcome: notBound(…), resultLink: notBound(…) },
+  lookup:   { tool: null, arguments: notBound(…), outcome: notBound(…) },
+};
 ```
 
-It contains no URL, no path, no header name and no field name, and it never touches `_deps`.
-A test asserts that: with a key set, `ready()` is false and no fetch happens.
+| Provider method | MCP call | Binding entries used |
+|---|---|---|
+| `submit` | (`prepare` tool, answering `continue`, if bound), then the `generate` tool | `generate.arguments(input)` builds the tool arguments from `jobId`, `stylePrompt`, `instrumental`, the source (`read()` / `url(n)`) and the prepare state; `generate.outcome(result)` maps the tool's answer (content blocks, `structuredContent`, `isError`) to `accepted` / `rejected` / `not_accepted` or throws |
+| `poll` | the `status` tool | `status.arguments(providerJobId)`, `status.outcome(result)` → `pending` / `succeeded` / `failed` |
+| `fetchResult` | the `status` tool again | `status.resultLink(result, resultId)` → a link, downloaded with `deps.download` (8.6) |
+| `recover` | the `lookup` tool, if bound | `lookup.arguments(jobId)`, `lookup.outcome(result)` → the provider's job or null |
 
-**Unknown until Suno provides its API documentation** (none of it may be guessed, and none of
-it may be taken from unofficial resellers or wrappers):
+**Ready rule** (`sunoReady`): `IMPLEMENTED` is true **and** the binding table is complete
+(`generate` and `status` tools named, `prepare` named if present, `serverHosts` and
+`resultHosts` not empty) **and** `SUNO_API_KEY` is set **and** `SUNO_MCP_URL` is an https URL
+without credentials, port, IP literal or fragment whose host is **exactly** one of
+`serverHosts`. As shipped none of that holds, so `create` answers `AI_SONG_UNAVAILABLE`, the
+worker never calls `submit`, and with the shipped table every method throws "not bound" before
+any network call (`recover` answers null).
 
-- how a request is authenticated and where the API lives;
+**Settings, not code.** The server's URL is the function secret `SUNO_MCP_URL`; the key is
+`SUNO_API_KEY`, sent only as `Authorization: Bearer <key>` to that URL's exact host (if Suno's
+server authenticates otherwise, for example with OAuth, the client's auth is changed from
+Suno's documentation in the same change that fills the table). The URL is checked against the
+code-reviewed `serverHosts`, so a mistyped or tampered setting cannot send the key anywhere
+else: no SSRF, no key leaving for a host nobody reviewed. Every MCP request goes through
+`safeRequest` (8.6) bound to that one host, with redirects refused.
+
+**The MCP client** (`mcp-client.ts`, from the public specification only): JSON-RPC 2.0 over
+POST with `Accept: application/json, text/event-stream`; `initialize` offering the newest known
+protocol version and accepting any version it knows (`2025-11-25`, `2025-06-18`, `2025-03-26`),
+`clientInfo` `handstrudel-ai-songs`, no client capabilities; `notifications/initialized`; the
+`Mcp-Session-Id` header from the `initialize` answer on every later request, plus
+`MCP-Protocol-Version`; an answer as `application/json` or as a `text/event-stream` (the answer
+with the request's id is taken; notifications and the server's own requests are skipped); one
+transparent re-`initialize` when the server answers 404 for an expired session; `tools/list`
+following `nextCursor`; `tools/call` returning `content`, `structuredContent` and `isError` (a
+tool's own failure is a result, not a throw); a time limit per call (15 s, and the caller's
+`request.signal` for `submit`) and a 1 MiB answer limit. One session per adapter object, that is
+per worker step; nothing is shared across invocations.
+
+**Errors.** The client throws `ProviderCallError` (types.ts): a short `code`, `http`, `rpcCode`,
+`transient` (network, time-out, 408, 429, 5xx, a stream that ended early) or permanent, and
+`notExecuted` when the server certainly did not act on the call (never sent, 400/401/403/405/406/
+415/429, an expired session, JSON-RPC -32700/-32600/-32601/-32602; MCP answers an unknown tool
+with -32602). `submit` answers `not_accepted` when opening the session fails or the generate
+call was `notExecuted` (with `Retry-After` as `retryAfterSeconds`), and **throws (unknown) for
+everything else** that happened after the generate call was sent: time-outs, 5xx, a broken
+stream, an answer the binding does not know. No error carries a body, a link or the key, and
+nothing in the client or adapter logs.
+
+**Unknown until Suno's MCP server and documentation are in hand** (none of it may be guessed,
+and none of it may be taken from community MCP servers, unofficial resellers or wrappers):
+
+- the MCP endpoint URL and host, and how a client authenticates (a bearer key, OAuth, other);
+- which tools exist, their names, input schemas and result shapes (`structuredContent` or text);
 - whether source audio is uploaded as bytes or fetched from a link, in one step or several,
   which formats, sizes and lengths are accepted, and how long Suno keeps it;
 - how a new version based on uploaded audio is requested and what the style prompt's limits are;
 - how instrumental or vocals are selected, and whether a model version must be named;
-- whether a client reference or idempotency value exists, and whether a job can be looked up by it;
-- the job states, the error codes and which errors mean "nothing was started" or "no credit";
+- whether a client reference exists, and whether a job can be looked up by it (`lookup`);
+- the job states, the error answers and which mean "nothing was started" or "no credit";
 - how many versions come back, how each is identified, in which format and length, on which
   hosts, and how long the links live;
-- whether a completion callback exists and how it is authenticated;
-- rate limits, concurrency limits, the credit cost per request and whether failures are charged.
+- rate limits, concurrency limits, the credit cost per tool call and whether failures are charged;
+- the terms for this use: whether outputs may be given to users, saved and shared, and the
+  required attribution.
 
-### 6.8 Finishing the Suno adapter (checklist for whoever gets the documentation)
+### 6.8 Finishing the Suno adapter (checklist for whoever gets MCP access)
 
-1. Save where the documentation came from and its date in `docs/ai-songs.md`. Confirm the
-   credits are valid for API use and that Suno has agreed in writing to this use (section 14).
-2. `submit`: supply the audio the documented way (`source.read()` for an upload,
-   `source.url(n)` for a link, with `n` no longer than needed), request the new version with
-   `stylePrompt` and `instrumental`, pass `jobId` as the client reference or idempotency value
-   if one exists. If the documented flow needs more than one call before a job exists (for
-   example an upload and then a request), do one call per `submit` and return `continue` with
-   the state the next call needs. **Send nothing else about the player**: no account id,
-   username, device or address, and no other identifier of ours than `jobId`.
-3. Map the answer: an id → `accepted`; a documented refusal of this input → `rejected`; an
-   answer documented to mean nothing was started (busy, rate limit) → `not_accepted`, and the
-   documented out-of-credit answer → `not_accepted` with `reason: "no_credit"`; **everything
-   else throws**, including time-outs and unexpected bodies.
-4. `poll`: map the documented states to `pending`, `succeeded` (results in the provider's
-   order, each with the provider's own identifier; if the documentation gives none, derive one
-   that is stable across polls and say in a comment why it is) and `failed` (`rejected` for
-   content or input refusals, `error` otherwise).
-5. `fetchResult`: find the result's link by polling again if needed and return
-   `deps.download(link, limits)`. Never return, log or store the link.
-6. `recover`: implement it whenever a job can be looked up by the reference of step 2; that is
-   then a condition for setting `IMPLEMENTED`. Only if the documentation offers no such lookup
-   leave it answering null (an unknown submit then fails the job, and the provider may still
-   have charged for it), and say so in a comment.
-6a. **Time limits.** Set `submitTimeoutMs` from the documented upload path and latency (for
-   example the time to upload a 12 MiB WAV in a "continue" step), within 50 s, and pass
-   `request.signal` to every `deps.fetch` the adapter makes for `submit`. A slow but successful
-   call that is cut off is treated as unknown, so size the limit generously.
-7. `resultHosts`: the documented download hosts, nothing wider.
-8. Never log request or response bodies, links or the key. Log the HTTP status and a short code.
-9. Tests with fixtures copied from the documentation's own examples; then set `IMPLEMENTED`.
-   The adapter's only network access is `deps.fetch` and `deps.download` (built in
-   `providers.ts`; `download` is `safeDownload` bound to `resultHosts`), so the tests inject
-   a fetch that answers with the fixtures, the way `safe-fetch_test.ts` does. The shipped
-   `provider-suno_test.ts` asserts the unimplemented state in three tests marked "Shipped
-   state only" (not ready and calls nothing with a key, `providerFor("suno", …)` with
-   `SUNO_API_KEY` set is not ready, no `http` string and `IMPLEMENTED = false`); in the same
-   change, replace those three with the fixture tests (and a test that `providerFor("suno", …)`
-   with a key is now ready). Keep the test "suno: without SUNO_API_KEY it is not ready"
-   unchanged: it holds whether or not the adapter is implemented. Test files matching `_shared/ai-songs/*_test.ts` run in the "Function
-   Tests" workflow without further wiring. `callbackUrl` is always null (6.9).
-10. Revisit the settings with the documented facts: `source_format`, `max_source_seconds`,
-    `generation_timeout_minutes`, `allow_vocals`, `allow_save`, `allow_share`, the caps and the
-    slack, the consent text and links, `copy`, and the 25 MiB / four-version result limits.
-11. Rehearse as a tester with `provider = 'suno'` while `enabled` is still false.
+1. **Collect, and record in `docs/ai-songs.md`** with where each came from and its date:
+   the MCP server URL (it becomes `SUNO_MCP_URL`; its host goes into `serverHosts`); how the
+   server authenticates and the key or credentials (into `SUNO_API_KEY`, never into code or
+   this document); Suno's documentation for the MCP server; the credits each tool call costs and
+   whether failed or refused calls are charged; and Suno's terms for this use, in particular
+   whether generated outputs may be given to end users (and saved, shared, stored by
+   HandStrudel), the required attribution wording, and the written agreement of section 14.
+   Confirm the credits are valid for this use.
+2. **Read the server's own self-description.** With the URL and key in the environment, run
+   `SUNO_MCP_URL=… SUNO_API_KEY=… node supabase/functions/_shared/ai-songs/tools/suno-mcp-inspect.ts`
+   (Node 22.18 or newer; or `deno run --allow-net --allow-env …`). It runs `initialize` and
+   `tools/list` only (no tool is called, no credit spent) and prints the protocol version, the
+   server's name, capabilities and instructions, and every tool's name, description, input and
+   output schema and annotations. It never prints the key and scrubs it from the output. Save
+   the output next to the documentation. **The sources of truth for the binding table are this
+   output and Suno's own documentation and terms, nothing else.**
+3. **Fill `SUNO_MCP_BINDINGS`** (the only place that knows Suno's tools):
+   - `serverHosts`: the MCP URL's host, exactly; `resultHosts`: the documented hosts of result
+     audio links, nothing wider.
+   - `generate`: the tool name; `arguments` from the tool's input schema, supplying the audio
+     the documented way (`source.read()` for bytes, `source.url(n)` for a link, with `n` no
+     longer than needed), `stylePrompt`, `instrumental`, and `jobId` as the client reference if
+     one exists. **Send nothing else about the player**: no account id, username, device or
+     address, and no other identifier of ours than `jobId`. `outcome`: an id → `accepted`; a
+     documented refusal of this input → `rejected`; an answer documented to mean nothing was
+     started (busy, rate limit) → `not_accepted`, the documented out-of-credit answer →
+     `not_accepted` with `reason: "no_credit"`; **everything else throws**.
+   - `prepare`: only if a costless step must come before generation (for example an upload
+     tool): its tool, arguments, the `state` the generate step needs (at most 2 048 bytes,
+     never a key) and `delaySeconds`. Otherwise leave it null.
+   - `status`: the tool, `arguments`, `outcome` (documented states → `pending`, `succeeded`
+     with results in the provider's order, each with the provider's own id, or `failed`:
+     `rejected` for content or input refusals, `error` otherwise), and `resultLink`.
+   - `lookup`: fill it whenever a job can be looked up by the reference of `generate`; that is
+     then a condition for setting `IMPLEMENTED`. Only if Suno offers no lookup set it to null
+     (an unknown submit then fails the job, and the provider may still have charged), and say so
+     in a comment.
+   - `submitTimeoutMs`: from the documented latency and upload path, within 50 s (6.4).
+4. If the server does not authenticate with a bearer key, change only the client's auth in
+   `mcp-client.ts` to Suno's documented scheme, keeping the key on the one exact host.
+5. Never log arguments, results, links or the key; `ProviderCallError` already reduces failures
+   to a code and a status.
+6. **Tests** with fixtures copied from the server's own `tools/list` output and the
+   documentation's examples: drive the real binding table through the fake MCP server of
+   `test-support.ts` (`fakeMcpServer`), the way `provider-suno_test.ts` drives the invented
+   test bindings (`testSunoBindings`, `testGenerationServer`). In the same change, replace the
+   tests marked "Shipped state only" (not ready and calls nothing with a key and URL,
+   `providerFor("suno", …)` not ready, the shipped table unbound with no address in the source)
+   with those fixture tests and a test that `providerFor("suno", …)` with `SUNO_API_KEY` and
+   `SUNO_MCP_URL` is now ready. Keep "suno: without SUNO_API_KEY it is not ready" unchanged.
+   Test files matching `_shared/ai-songs/*_test.ts` run in the "Function Tests" workflow
+   without further wiring. `callbackUrl` is always null (6.9). Then set `IMPLEMENTED`.
+7. Set the function secrets `SUNO_MCP_URL` and `SUNO_API_KEY`.
+8. Revisit the settings with the documented facts: `source_format`, `max_source_seconds`,
+   `generation_timeout_minutes`, `allow_vocals`, `allow_save`, `allow_share` (from the terms on
+   giving outputs to users), the caps and the slack (from the credits per call), the consent
+   text and links, `copy` (from the required attribution), and the 25 MiB / four-version result
+   limits.
+9. Rehearse as a tester with `provider = 'suno'` while `enabled` is still false.
 
 ### 6.9 Completion: polling only
 
@@ -2724,6 +2797,10 @@ way an adapter may fetch one:
 - The caller's time-out (45 s); read the body as a stream and stop at the caller's byte limit.
 - The content type is decided by 7.1, not by the response.
 
+Our own API calls (the MCP requests of 6.7, which carry the key) use `safeRequest` instead: the
+same link checks, but the host must equal the one configured host exactly (no subdomains), and
+any redirect is refused rather than followed, so the key can never be sent to another host.
+
 ### 8.7 Reports and removal
 
 `report` stores the player's flag (2.14). A version with an open report whose reason is not
@@ -2752,12 +2829,13 @@ inside the adapter.
 
 | Name | Where | Used by |
 |---|---|---|
-| `SUNO_API_KEY` | function secret | `provider-suno.ts` only |
+| `SUNO_API_KEY` | function secret | `provider-suno.ts` only (Bearer token to `SUNO_MCP_URL`'s host) |
+| `SUNO_MCP_URL` | function secret | `provider-suno.ts` only; host must be in `SUNO_MCP_BINDINGS.serverHosts` |
 | `AI_SONG_WORKER_SECRET` | function secret, and Vault as `ai_song_worker_secret` | scheduler → worker |
 | `ai_song_worker_url` | Vault | scheduler |
 | `REVENUECAT_SECRET_KEY` | function secret (exists) | 8.3 |
 
-Add the two new names, empty, with one comment line each, to
+Add the new names, empty, with one comment line each, to
 `supabase/functions/.env.example`. No secret is ever in a migration, a test, a log, an app
 binary or a response. The apps contain no Suno URL, key or identifier.
 
@@ -2991,10 +3069,12 @@ are injected fakes):
 | `style_test.ts` | every accepted and refused shape of 8.4; whitespace collapsing; code-point counting with emoji and combining marks; both keys or neither |
 | `source-audio_test.ts` | WAV: canonical 44-byte header, a filler chunk before `data`, odd chunk sizes, `data` length 0 and 0xFFFFFFFF, 8-bit and float refused, 3 channels refused; M4A: `moov` first and last, `mdhd` version 0 and 1, a video-only file, a two-track file, a fragmented file and a file whose `mdhd` disagrees with `stts` all refused; truncated files. Fixtures are built in the test from bytes, not committed binaries |
 | `media-sniff_test.ts` | MP3 with and without ID3, WAV, M4A, HTML and JSON refused |
-| `safe-fetch_test.ts` | every rule of 8.6: http, IP literal, port, user info, host not listed, subdomain listed, redirect to a listed and to an unlisted host, a third redirect, a body over the cap, a time-out |
+| `safe-fetch_test.ts` | every rule of 8.6: http, IP literal, port, user info, host not listed, subdomain listed, redirect to a listed and to an unlisted host, a third redirect, a body over the cap, a time-out; `safeRequest`: exact host only, redirects refused |
+| `mcp-client_test.ts` | against a fake in-process MCP server (`fakeMcpServer`): JSON and SSE answers, session id and protocol header, session reuse and re-initialize after a 404, version negotiation, pagination, `isError`, JSON-RPC errors, HTTP statuses (transient / permanent / not executed), malformed answers, byte limit, time-out and abort, unsafe endpoints and redirects, the key never logged |
+| `suno-mcp-inspect_test.ts` | the inspect tool lists every tool and calls none; the key is never printed, even when echoed; unsafe URLs send nothing |
 | `plus_test.ts` | cached (no fetch), limited, active, lifetime (null expiry), expired, absent, promotional-only refused and accepted with `plus_counts_promotional`, 404, 500, time-out, key missing; the upper-cased id is used |
 | `provider-fake_test.ts` | every scenario of 6.6 against an injected clock; two jobs submitted in the same millisecond get different ids; the WAV is valid by `source-audio.ts`'s own reader |
-| `provider-suno_test.ts` | with a key, `ready()` is false and neither `fetch` nor `download` is called; the module's source contains no `http` string |
+| `provider-suno_test.ts` | with a key and MCP URL, `ready()` is false and neither `fetch` nor `download` is called; the shipped binding table is unbound and the module's source names no URL or Suno host; the ready rule; with invented test bindings and a fake MCP server, `submit` / `poll` / `fetchResult` / `recover` round-trip, and `not_accepted` vs unknown is decided as 6.7 says |
 | `api_test.ts` | each action against an in-memory store: the order of the `create` steps (a cheap refusal is answered before the provider, the bucket or RevenueCat is asked; nothing is reserved when the provider is not ready), replay returns a fresh upload URL only while `awaiting_upload`, error code and HTTP status for every row of 4.9, `submit` outcomes (missing, wrong stored size or type not read, invalid, expired, unavailable, consent, day full, queued; the source is deleted for every failed outcome), `get` issues links only for a ready job of the caller and never for a reported version, a malformed cursor → `BAD_REQUEST`, `delete` and `report`; **no signed link contains the account id** |
 | `advance_test.ts` | every row of 6.5, including: nothing is sent unless the gate says `go`; an unknown submit is never submitted again; `not_accepted` three times fails with nothing started; `no_credit` pauses (suno only); `continue` carries state; results copied one per step by result id, in any order on later polls; a copy failure retried then partial `ready`; provider failure after one stored version → `ready`; a write refused after deletion removes the object; a failed job's prefix is deleted; no step logs a link, the state or the style text |
 | `apns_test.ts` (extended) | the two messages: title, body, link, thread id; equal to the `push_ready` and `push_failed` fixtures |
@@ -3297,8 +3377,8 @@ function, secret or Suno call was touched.
    of the review if the reviewer may need more, and put them back afterwards. Answer the age-rating
    questionnaires and review the privacy labels (9.4). After approval remove the review account
    from `tester_ids` and set `provider = 'none'`.
-10. **When Suno's documentation arrives**: have the adapter finished (6.8, an engineering task),
-    deploy, set `SUNO_API_KEY`, set `provider = 'suno'` with `enabled` still false, and rehearse
+10. **When Suno's MCP access and documentation arrive**: have the adapter finished (6.8, an
+    engineering task), deploy, set `SUNO_MCP_URL` and `SUNO_API_KEY`, set `provider = 'suno'` with `enabled` still false, and rehearse
     as a tester. Note how many credits one request really costs and whether failures are charged.
 11. **Before switching on, set everything from Suno's answers**: the consent text and links
     (open both Suno links; raise `consent_version` if the meaning changed); `copy` (the
@@ -3330,7 +3410,7 @@ unfavourable one.
 
 | # | Question | Until answered |
 |---|---|---|
-| 1 | Access: is HandStrudel admitted to the developer API, what remains to be done, who is the contact, what is the timeline? | The adapter is not implemented and reports not ready; the feature cannot be switched on for real |
+| 1 | Access: is HandStrudel admitted to Suno's MCP server, what is its URL and authentication, what remains to be done, who is the contact, what is the timeline? | The adapter is not implemented and reports not ready; the feature cannot be switched on for real |
 | 2 | Documentation: API reference, authentication, a test mode that spends no credits, example payloads, versioning and change notices? | Nothing about the API is written into code; the fake provider stands in |
 | 3 | The 10,000 credits: are they on an API account or a consumer account, do they expire, what does a credit cost? | Assume they may not be usable through the API; no budget is planned on them |
 | 4 | Cost per request for a new version of uploaded audio, with and without vocals; per request or per version; are failed or blocked requests charged? | 3 AI songs and at most 5 requests per account per month, 20 per day; every request that reached the provider counts for the day and as a try, even a failed one |
@@ -3571,6 +3651,28 @@ AI songs was merged into `release/1.0.3` unchanged in behaviour: it still ships 
   Make AI song to enable after the style tap (it passed on a re-run of the same commit), so it
   now checks the tapped style is selected, tapping once more if the first tap landed while the
   page was settling, and gives the button 10 s.
+
+### 15.9 Suno through MCP
+
+The owner learned that HandStrudel's Suno access will be through Suno's MCP server, not a REST
+API. On `release/1.0.3-suno-mcp` the dark adapter was reworked to speak MCP; it still ships
+switched off and nothing a client sends or receives changed:
+
+- `mcp-client.ts`: a dependency-free MCP Streamable HTTP client written from the public MCP
+  specification (6.7). `safe-fetch.ts` gained `safeRequest` and an `exact` host check (8.6).
+  `types.ts` gained `ProviderCallError` (transient or permanent, `notExecuted`).
+- `provider-suno.ts`: `submit` / `poll` / `fetchResult` / `recover` are `tools/call`s whose tool
+  names, arguments and result mappings live in the one binding table `SUNO_MCP_BINDINGS`,
+  shipped unbound; `IMPLEMENTED` is still false; ready also needs `SUNO_MCP_URL` on a listed
+  host. Nothing about Suno's tools was taken from community MCP servers.
+- `tools/suno-mcp-inspect.ts`: prints a server's `tools/list` so the table can be filled from
+  the server's own self-description (6.8 step 2).
+- `SUNO_MCP_URL` is a new function secret (8.9, `.env.example`); leave it unset until 6.8 is done.
+- Tests: `mcp-client_test.ts` (JSON and SSE answers, session id, pagination, `isError`, JSON-RPC
+  errors, time-outs, unsafe hosts and redirects, the key never logged), `provider-suno_test.ts`
+  (shipped state not ready; invented test bindings round-trip through a fake MCP server),
+  `suno-mcp-inspect_test.ts`, and an `advance_test.ts` case that runs a job from submit to
+  `ready` through the MCP adapter with the test bindings.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 

@@ -4,7 +4,12 @@ import {
   PROVIDER_TIMEOUT_MS, providerStateBytes, runWorker, submitTimeoutFor, sweep, type WorkerDb,
 } from "./advance.ts";
 import { fakeProvider, sineWav } from "./provider-fake.ts";
-import { Clock, MemoryStorage, type ProviderScript, scriptedProvider } from "./test-support.ts";
+import { sunoProvider } from "./provider-suno.ts";
+import { safeDownload } from "./safe-fetch.ts";
+import {
+  Clock, FAKE_MCP_KEY, MemoryStorage, type ProviderScript, scriptedProvider, TEST_MCP_HOST, testGenerationServer,
+  testSunoBindings,
+} from "./test-support.ts";
 import { type AISongProvider, AISongError, type ClaimedJob, type LogEvent } from "./types.ts";
 
 const JOB = "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11";
@@ -532,4 +537,46 @@ Deno.test("sweep: deletes what SQL lists and reports back only what was deleted"
   db.calls.length = 0;
   assert.equal(await sweep(deps), 0);
   assert.deepEqual(db.calls, []);
+});
+
+// ------------------------------------------------------------------ the Suno MCP adapter, end to end
+
+Deno.test("advance: the Suno MCP adapter with a test binding table runs a job from submit to ready", async () => {
+  // Invented test bindings and server (test-support.ts), not Suno's. `ready` is forced because the
+  // shipped adapter stays not ready until IMPLEMENTED is set (docs/ai-songs.md 6.8).
+  const gen = testGenerationServer();
+  const adapter = (): AISongProvider => {
+    let hosts: readonly string[] = [];
+    const provider = sunoProvider(FAKE_MCP_KEY, {
+      fetch: gen.server.fetch, now: () => 0,
+      download: (url, limits) => safeDownload(gen.cdnFetch, url, hosts, limits),
+    }, { mcpUrl: `https://${TEST_MCP_HOST}/mcp`, bindings: testSunoBindings() });
+    hosts = provider.resultHosts;
+    return { ...provider, ready: () => true };
+  };
+  const step = async (job: ClaimedJob) => {
+    const r = setup(job, adapter());
+    const result = await advance(r.deps, JOB);
+    noLeaks(r.logs);
+    assert.ok(!JSON.stringify(r.logs).includes(FAKE_MCP_KEY));
+    return { step: result.step, calls: r.db.calls.slice(1) };
+  };
+
+  const submitted = await step(claimed());
+  assert.equal(submitted.step, "accepted");
+  assert.deepEqual(submitted.calls, [`gate ${CLAIM}`, "recordSubmission gen-1 10"]);
+  assert.equal(gen.jobs.get("gen-1")?.args.reference, JOB);
+
+  const generating = { status: "generating" as const, provider_job_id: "gen-1", submit_started: true, submit_age_seconds: 10 };
+  assert.equal((await step(claimed(generating))).step, "pending");
+  const first = await step(claimed(generating));
+  assert.equal(first.step, "copied");
+  assert.deepEqual(first.calls.slice(0, 2), ["reserveResult a", "recordResult 1 audio/mpeg 13 120"]);
+  const second = await step(claimed({ ...generating, results: [{ n: 1, id: "a", stored: true }] }));
+  assert.equal(second.step, "copied");
+  assert.deepEqual(second.calls.slice(0, 2), ["reserveResult b", "recordResult 2 audio/mpeg 13 118"]);
+  const done = await step(claimed({ ...generating, results: [{ n: 1, id: "a", stored: true }, { n: 2, id: "b", stored: true }] }));
+  assert.equal(done.step, "ready");
+  assert.equal(gen.downloads.length, 2);
+  assert.ok(gen.downloads.every((d) => d.headers["authorization"] === undefined));
 });
