@@ -53,6 +53,11 @@ struct StartOverlayView: View {
     let onDrafts: () -> Void
     let onLoops: () -> Void
     let onSetups: () -> Void
+    /// "Today's sound", shown under the title when social features are available.
+    var dailyCard: AnyView? = nil
+    /// Opens the AI song library; nil (no shortcut at all) unless the library rule of
+    /// docs/ai-songs.md 2.2 holds.
+    var onAISongs: (() -> Void)? = nil
 
     @State private var showSounds = false
     @State private var showAppearance = false
@@ -102,6 +107,7 @@ struct StartOverlayView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 title
+                if let dailyCard { dailyCard }
                 heroCard
                 libraryShortcuts
             }
@@ -114,21 +120,63 @@ struct StartOverlayView: View {
         .scrollIndicators(.hidden)
     }
 
-    private var libraryShortcuts: some View {
-        let layout = dynamicTypeSize.isAccessibilitySize
-            ? AnyLayout(VStackLayout(spacing: 8))
-            : AnyLayout(HStackLayout(spacing: 8))
-        return layout {
-            libraryShortcut("Private drafts", icon: "film.stack", action: onDrafts)
-                .accessibilityIdentifier("private-drafts-button")
-            libraryShortcut("Presets", icon: "square.stack", action: onSetups)
-                .accessibilityIdentifier("music-presets-button")
-            libraryShortcut("Loops", icon: "repeat", action: onLoops)
-                .accessibilityIdentifier("music-loop-shelf")
+    @ViewBuilder private var libraryShortcuts: some View {
+        Group {
+            if let onAISongs {
+                // Four shortcuts: a 2 x 2 grid, or one column at accessibility sizes.
+                if dynamicTypeSize.isAccessibilitySize {
+                    VStack(spacing: 8) {
+                        draftsShortcut
+                        presetsShortcut
+                        loopsShortcut
+                        aiSongsShortcut(onAISongs)
+                    }
+                } else {
+                    Grid(horizontalSpacing: 8, verticalSpacing: 8) {
+                        GridRow {
+                            draftsShortcut
+                            presetsShortcut
+                        }
+                        GridRow {
+                            loopsShortcut
+                            aiSongsShortcut(onAISongs)
+                        }
+                    }
+                }
+            } else {
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 8))
+                    : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    draftsShortcut
+                    presetsShortcut
+                    loopsShortcut
+                }
+            }
         }
         .font(.subheadline.weight(.semibold))
         .buttonStyle(.plain)
         .foregroundStyle(palette.muted)
+    }
+
+    private var draftsShortcut: some View {
+        libraryShortcut("Private drafts", icon: "film.stack", action: onDrafts)
+            .accessibilityIdentifier("private-drafts-button")
+    }
+
+    private var presetsShortcut: some View {
+        libraryShortcut("Presets", icon: "square.stack", action: onSetups)
+            .accessibilityIdentifier("music-presets-button")
+    }
+
+    private var loopsShortcut: some View {
+        libraryShortcut("Loops", icon: "repeat", action: onLoops)
+            .accessibilityIdentifier("music-loop-shelf")
+    }
+
+    private func aiSongsShortcut(_ action: @escaping () -> Void) -> some View {
+        libraryShortcut("AI songs", icon: "wand.and.stars", action: action)
+            .accessibilityIdentifier("music-ai-songs")
     }
 
     private func libraryShortcut(_ title: LocalizedStringKey, icon: String, action: @escaping () -> Void) -> some View {
@@ -751,28 +799,6 @@ private struct ProBadge: View {
             .padding(.vertical, 3)
             .background(palette.accent.opacity(0.10), in: Capsule())
     }
-}
-
-/// Build the paywall the sheet pickers should show when the user taps a
-/// locked row. All pickers gate against the single "pro" product, so the
-/// copy lives in one place.
-@MainActor
-private func proPaywall(storeManager: StoreManager) -> some View {
-    let resolved = StoreManager.productId(for: "pro")
-    let product = storeManager.products.first(where: { $0.productIdentifier == resolved })
-    return PaywallOverlay(
-        packId: resolved,
-        packName: "Pro Upgrade",
-        packDescription: "Unlock every instrument, scale, and chord progression.",
-        price: product?.localizedPriceString ?? "---",
-        items: [
-            "120+ additional GM instruments",
-            "Every scale — modes, harmonic minor, exotic",
-            "Every chord progression — jazz, cinematic, world, and more",
-            "One-time purchase",
-        ],
-        storeManager: storeManager
-    )
 }
 
 // MARK: - Instrument picker sheet

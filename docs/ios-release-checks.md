@@ -8,7 +8,7 @@ without them; read the `.xcresult` skip messages before calling a run complete.
 ## App Store Connect handoff
 
 Before uploading, confirm that the version and build number are unused in
-App Store Connect. The local candidate is **1.0.1 (42)**; check it against
+App Store Connect. The local candidate is **1.0.2 (43)**; check it against
 the version train and TestFlight history. Use a Release archive from the
 reviewed commit, not a Debug install.
 
@@ -29,10 +29,15 @@ reviewed commit, not a Debug install.
   independently and can post, report, block, restore purchases, and delete
   their account. Include where each of those controls is found. Confirm the
   support inbox and report queue have an owner before submission.
-- **Release notes:** "Watch performances full screen, open sound options
-  without covering the video, and find music controls faster in redesigned
-  settings. Pro adds new scales, including Minor Pentatonic, and lets you
-  create and save your own scales."
+- **Release notes (draft):** "Reply to any performance with your own take,
+  and see every take on a sound on its new sound page. Play the daily sound
+  to build a streak, learn a post's notes in Learn mode, and choose triads or
+  7ths for wheel chords. Get notified when people play along, comment or
+  reply, and invite friends to earn rewards."
+- **Before the app:** deploy 1.0.2's migrations and Edge Functions
+  (`send-push`, `grant-invite-rewards`, `moderation-media`), set their
+  secrets (see `supabase/functions/.env.example`), then seed the official
+  posts and daily-sound schedule (`scripts/seed-official/README.md`).
 
 ## On representative iPhones
 
@@ -59,6 +64,19 @@ as well as an upgrade with old drafts and presets.
 - **Commerce:** In the StoreKit sandbox, verify new purchase, restore,
   cancellation, and the separate lifetime vs managed subscription states.
   Leave App Store review prompts and production purchases out of smoke tests.
+- **AI songs (1.0.2, `docs/ai-songs.md`):** On a real device with the
+  feature off on the server, confirm there is no trace of it: no "AI songs"
+  shortcut on the Music tab and no "Make an AI song" button in a draft. Then
+  run the rehearsal with the fake provider on staging (never production):
+  a take recorded with "Include microphone" off, consent, the HandStrudel+
+  page with a non-member account, create, the waiting screen, the result
+  labelled "AI-generated · Test song (not made by Suno)", play both
+  versions, Save to Files and Share, report a version, delete, and withdraw
+  permission from Privacy. Check that takes recorded with the microphone on,
+  in a jam, in Learn mode or as a play-along are refused with their alerts.
+  Tap both pushes ("ready" and "didn't work"); each opens the AI songs list.
+  Do one pass over every AI song screen with VoiceOver and one at the
+  largest Dynamic Type size; nothing may be cut off or unreachable.
 
 Record the build, iOS versions, devices, pass/fail and unresolved evidence.
 A simulator test run or an unsigned device build does not replace these

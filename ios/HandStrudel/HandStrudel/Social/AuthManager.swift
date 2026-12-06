@@ -18,6 +18,9 @@ final class AuthManager: NSObject, ObservableObject {
     @Published private(set) var profile: Profile?
     @Published private(set) var isLoadingProfile = false
     @Published var errorMessage: String?
+    /// False until the first session event after launch (the stored session is restored
+    /// asynchronously). Before that `userId == nil` doesn't yet mean signed out.
+    @Published private(set) var sessionKnown = false
     let accountPortfolio = AccountPortfolio()
 
     var isSignedIn: Bool { userId != nil }
@@ -30,7 +33,10 @@ final class AuthManager: NSObject, ObservableObject {
 
     override init() {
         super.init()
-        guard SocialConfig.isConfigured else { return }
+        guard SocialConfig.isConfigured else {
+            sessionKnown = true
+            return
+        }
         Task {
             for await (_, session) in supabase.auth.authStateChanges {
                 await apply(session)
@@ -44,6 +50,8 @@ final class AuthManager: NSObject, ObservableObject {
             userId = nil; email = nil; profile = nil
             isLoadingProfile = false
             accountPortfolio.selectAccount(nil)
+            PushManager.shared.accountChanged(to: nil)
+            sessionKnown = true
             return
         }
         let changed = userId != session.user.id
@@ -55,6 +63,8 @@ final class AuthManager: NSObject, ObservableObject {
         }
         userId = session.user.id
         email = session.user.email
+        sessionKnown = true
+        PushManager.shared.accountChanged(to: session.user.id)
         if changed {
             async let profileRefresh: Void = refreshProfile()
             // RevenueCat purchases follow the account across devices.
@@ -198,6 +208,7 @@ final class AuthManager: NSObject, ObservableObject {
     }
 
     func signOut() async {
+        await PushManager.shared.signingOut()
         try? await supabase.auth.signOut()
         if Purchases.isConfigured {
             _ = try? await Purchases.shared.logOut()

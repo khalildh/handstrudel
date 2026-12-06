@@ -11,14 +11,27 @@ struct RecordingDraft: Codable, Identifiable, Equatable {
     let mode: String?
     var soundSetup: SoundSetup? = nil
     var backingCredit: BackingCredit? = nil
+    /// Set when the take was recorded with "Reply with a take"; posting offers to answer that post.
+    var replyTo: ReplyTarget? = nil
     var recordedAtHalfSpeed: Bool? = nil
     var trimStart: Double?
     var trimEnd: Double?
     var title: String? = nil
     var postSubmissions: [UUID: DraftPostSubmission]? = nil
+    /// Notes played during the take, in seconds since capture started (before trim or speed changes).
+    var capturedNotes: [NoteTrack.Note]? = nil
+    /// Whether "Include microphone" was on for this take. nil for takes recorded before 1.0.2,
+    /// which can't be turned into AI songs (docs/ai-songs.md 2.4).
+    var includesMicrophone: Bool? = nil
+    /// Whether a jam was running at any point while recording.
+    var recordedInJam: Bool? = nil
 
     var displayTitle: String { title ?? instrument ?? "Performance" }
     var outputScale: Double { recordedAtHalfSpeed == true ? 0.5 : 1 }
+    /// The notes as they line up with the clip that gets posted.
+    var postedNoteTrack: NoteTrack? {
+        capturedNotes.flatMap { NoteTrack.posted(from: $0, trimStart: trimStart, trimEnd: trimEnd, outputScale: outputScale) }
+    }
 
     static func normalizedTitle(_ input: String) -> String? {
         let singleLine = input.split { character in
@@ -104,10 +117,11 @@ final class RecordingDrafts: ObservableObject {
 
     // Create metadata before capture, so a completed file is discoverable after an app restart.
     func begin(instrument: String?, mode: String?, soundSetup: SoundSetup? = nil,
-               backingCredit: BackingCredit? = nil, halfSpeed: Bool = false) throws -> RecordingDraft {
+               backingCredit: BackingCredit? = nil, replyTo: ReplyTarget? = nil,
+               halfSpeed: Bool = false) throws -> RecordingDraft {
         try prepareDirectory()
         let draft = RecordingDraft(id: UUID(), createdAt: Date(), instrument: instrument, mode: mode,
-                                   soundSetup: soundSetup, backingCredit: backingCredit,
+                                   soundSetup: soundSetup, backingCredit: backingCredit, replyTo: replyTo,
                                    recordedAtHalfSpeed: halfSpeed ? true : nil)
         try files.createDirectory(at: folder(for: draft.id), withIntermediateDirectories: false)
         do {
@@ -123,7 +137,17 @@ final class RecordingDrafts: ObservableObject {
         let url = videoURL(for: draft.id)
         let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard size > 0 else { throw DraftError.unreadable }
+        // Notes and the capture context are only final once capture ends; keep them with the take.
+        if draft.capturedNotes != nil || draft.includesMicrophone != nil || draft.recordedInJam != nil {
+            try writeMetadata(draft)
+        }
         if !drafts.contains(where: { $0.id == draft.id }) { drafts.insert(draft, at: 0) }
+    }
+
+    /// Writes the capture context (microphone, jam) of a take that is still being recorded, so it
+    /// survives an app restart. The take isn't in the list yet, so only its file changes.
+    func recordCaptureContext(_ draft: RecordingDraft) throws {
+        try writeMetadata(draft)
     }
 
     @discardableResult
@@ -367,6 +391,7 @@ private struct RecordingDraftEditor: View {
     @State private var confirmDelete = false
     @State private var sharing: RecordingDraftExport?
     @State private var posting: RecordingDraftExport?
+    @State private var challenging: URL?
     @State private var pendingPost: RecordingDraftExport?
     @State private var returnAfterPosting = false
     @State private var signIn = false
@@ -418,6 +443,8 @@ private struct RecordingDraftEditor: View {
                     postAction
                         .buttonStyle(StudioActionStyle())
                 }
+                AISongDraftButton(draft: draft, savedTrim: canExport ? savedTrim : nil, busy: busy,
+                                  onWillPresent: { player?.pause() })
                 HStack(spacing: 12) {
                     Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
                         .buttonStyle(.bordered)
@@ -439,6 +466,8 @@ private struct RecordingDraftEditor: View {
             .disabled(busy)
         }
         .background(palette.background)
+        // AI songs: the editor opening is a status refresh trigger (docs/ai-songs.md 2.2).
+        .onAppear { AISongCenter.shared.editorOpened() }
         .task(id: auth.userId) { await refreshPostStatus(waitForResult: false) }
         .task {
             let url = store.videoURL(for: draft.id)
@@ -480,6 +509,9 @@ private struct RecordingDraftEditor: View {
             ShareSheet(activityItems: [copy.url])
                 .onDisappear(perform: copy.remove)
         }
+        .sheet(item: $challenging) { link in
+            ShareSheet(activityItems: ["I challenge you to answer this with your own take on HandStrudel", link])
+        }
         .sheet(item: $posting, onDismiss: {
             if returnAfterPosting {
                 returnAfterPosting = false
@@ -488,7 +520,7 @@ private struct RecordingDraftEditor: View {
         }) { copy in
             PostComposerView(clip: copy.url, draftID: draft.id, drafts: store,
                              instrument: draft.instrument, mode: draft.mode, soundSetup: draft.soundSetup,
-                             backingCredit: draft.backingCredit, auth: auth, onSubmissionAccepted: {
+                             backingCredit: draft.backingCredit, replyTo: draft.replyTo, auth: auth, onSubmissionAccepted: {
                 returnAfterPosting = true
             }, onPostUpdate: { update in
                 if case .posted = update { onSuccessfulTake(draft.id) }
@@ -520,6 +552,8 @@ private struct RecordingDraftEditor: View {
             .disabled(postStatus.isBusy)
         case .published(let id):
             Button("View post", systemImage: "play.rectangle") { onViewPost(id) }
+            Button("Challenge a friend", systemImage: "flag.checkered") { challenging = ChallengeLink.url(for: id) }
+                .accessibilityIdentifier("draft-challenge-friend")
         case nil:
             Button("Post to HandStrudel", systemImage: "arrow.up.circle") {
                 export { copy in
