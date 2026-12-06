@@ -12,6 +12,9 @@ Revised by the Seams agent when it landed the shared stubs on `android/1.0.2`: s
 as built (what changed from the first draft is listed in 3.5), and the briefs in section 2 name the files that
 replaced the marked blocks. Where sections 2 and 3 disagree, section 3 wins.
 
+Section 6 is the status after the five workstreams were merged (2026-12-06): what is done, what is partial, and
+what nobody has seen run.
+
 ## 0. Rules for every implementer
 
 - Work on `android/1.0.2-<key>` (store, stage, discovery, growth, platform). Never push to `main`,
@@ -2162,6 +2165,8 @@ hand, for step 33.
 17. Profile (own and someone else's): the streak strip. Signed out: `Sign in to keep a streak`.
 18. With fixture data for a 7-day streak: the theme-loan line appears and that hand theme is unlocked; after the
     loan end (fixture), it locks again and a selected loaned theme falls back to the first theme.
+    Also (live, or the debug store override): as a HandStrudel+ member select a premium hand theme and relaunch: it
+    is still selected. End the membership and relaunch: once the daily card has loaded, the first theme is selected.
 
 **G. Invites (#113) (reward needs live RevenueCat)**
 
@@ -2213,3 +2218,106 @@ hand, for step 33.
 
 36. Play along with a post, record at half speed, trim, export, private drafts, comments, email-code and Google
     sign-in, deep links `handstrudel://watch|comments|sound|play/<uuid>`, the review prompt path. Nothing changed.
+
+## 6. Status after integration (2026-12-06)
+
+`android/1.0.2` holds the five workstream branches, merged in the order store, stage, discovery, growth,
+platform. No merge had a conflict. `origin/claude/android-parity-1.0.1` and `origin/release/1.0.2` had not moved
+since the base was made. Version: `versionName` 1.0.2, `versionCode` 3 (1.0.1 was 2).
+
+Checked on the merged tree: `:app:assembleDebug`, `:app:testDebugUnitTest` (1078 tests in 93 classes, one of them
+skipped) and `cargo test` in `core/` (51 tests) all pass. Every build here had no RevenueCat key, no Google client
+id and no Firebase values.
+
+**Nothing in this release has been run on a device or an emulator.** "Done" below means: the code is written, it
+compiles, its unit tests pass and it was re-read against the Swift. Section 5.3 is the list a person with a phone
+still has to go through; none of its 36 steps has been done.
+
+### 6.1 Features
+
+| # | Feature | Status | What is left |
+|---|---|---|---|
+| #104 | Learn to play | Done | Device steps 6–7. The note-capture calls inside the sound engines have no JVM test (they need a WebView and the native sampler); they were checked by reading. |
+| #105 | Locked feed sounds | Done | Device step 9; the purchase in step 10 needs the live store. |
+| #106 | Octave-band touches | Done | Device step 5. |
+| #108 | Chord voicing | Done | Device step 4. The Rust change ran as host tests only; Gradle builds it for the four ABIs. |
+| #109 | Store: Pro and HandStrudel+ | Done | Owner steps 4.2–4.4, then device steps 10–11. No Play product has been loaded or bought. |
+| #110 | Sound pages | Done | Device step 8. `sound_page_opened` is sent from one `LaunchedEffect`, checked by reading. |
+| #111 | Push | Partial | The app side is written and is off until the owner's Firebase values (4.1). No build here had them, so Firebase start-up, token registration, the permission prompt, delivery and taps have never run. The backend sends no "New take" and no daily-sound pushes on either platform, so the `Take replies` switch does nothing (4.5 step 21). |
+| #112 | Daily sound and streaks | Done | Device steps 15–18. |
+| #113 | Invites and intro tracker | Done | Rewards need `REVENUECAT_SECRET_KEY` and live RevenueCat (4.3). Device steps 19–22. |
+| #116 | Reply with a take, Challenge a friend | Done | Device steps 12–14, with two accounts. |
+| #118 | Funnel and crash diagnostics | Partial | Funnel: done; Android sends eleven events iOS defines but does not call yet (1.11). Diagnostics: native-crash rows have no stack frames, and native crashes and ANRs are only reported on Android 11 and later. Rows are rejected until the migration in 4.1 step 5 is applied. |
+| #119 | Admin moderation | Done | Device steps 27–29, with a moderator account (4.5 step 19). |
+| #120 | Seed posts | Nothing to port | The owner publishes them (4.5 step 20). |
+
+### 6.2 Seams, as wired on the merged tree
+
+Each seam has one implementation, and no caller reaches an empty stub.
+
+| Seam | Implementation | Reached from |
+|---|---|---|
+| Learn from a post | `AND/ui/nav/LearnFlow.kt` (stage), through `DefaultAppNavigator` | `PerformanceStart.Learn` from the post detail and the sound page |
+| Locked-sound paywall | `AND/ui/nav/LockedSoundFlow.kt` and `StoreEntryPoints.LockedSoundPaywallHost` (store), mounted once in `AND/ui/HandStrudelApp.kt` | every "play this sound" on a sound the viewer has not unlocked |
+| Reply with a take | `AND/ui/nav/ReplyFlow.kt`; the composer posts `reply_to` only while its `Reply to @user` toggle is on | `PerformanceStart.Reply` from the post detail, the sound page and the challenge card |
+| Feed and screen slots | `AND/ui/slots/GrowthSlots.kt`, `DiscoverySlots.kt`, `PlatformSlots.kt`: every function has a body and at least one caller | feed cell, action rail, post detail, sound page, public profile, composer, stage overlay, drafts, Music home, Account |
+| Funnel events | `Funnel.recorder` is the app's analytics, set in `PlatformLaunch.start` | every `Funnel` function has a caller, except `firstNotePlayed` (Android keeps its 1.0.1 `first_note` path) |
+| Push registration | `Push.registrar` is `FcmPushRegistrar`, installed only when the four Firebase values are set; otherwise the default does nothing | `AuthManager`: sign-in and the session restored at launch (`accountChanged`), sign-out before the session ends (`signingOut`). A first post and a first follow ask for the permission (`askAfterMilestone`) |
+| Deep links | `MainActivity` hands every intent to `PlatformLaunch.onIntent` (notification taps) and then to the navigator; `LinkHooks.inviteCapture` is growth's | `handstrudel://watch, comments, sound, play, reply, invite` and `https://handstrudel.com/watch` and `/invite` |
+| Launch hooks | `PlatformLaunch`, `DiscoveryLaunch`, `GrowthLaunch` start their services; `StoreLaunch` and `StageLaunch` are empty on purpose | `AppServices`, once |
+
+### 6.3 What integration changed
+
+The builders left four `TODO(` markers. All four are settled; `grep -rn "TODO(" android/` finds none.
+
+1. **Pickers open the Pro paywall.** A locked row in the Instrument, Chord Progression or Scale picker now opens
+   `StoreEntryPoints.ProPaywall` (`Every instrument, scale, and chord progression is yours with Pro.`), as iOS does.
+   It used to open the control sheet's upgrade sheet. Section 1.5 is corrected.
+2. **The store says when purchases have loaded.** `StoreState.entitlementsLoaded` is true once the customer info has
+   arrived at least once, and from the start in a build without a RevenueCat key.
+3. **A hand theme that is not unlocked is left, as on iOS.** `StreakThemeLoanCoordinator` waits for that flag
+   instead of making the store reload. Once the server has said what it lends and the store has said what is
+   owned, a selected hand theme that is not unlocked falls back to the first theme. Before, only the theme of an
+   ended loan was left, so a HandStrudel+ theme stayed selected after the subscription ended, because Android
+   keeps the selection across launches (iOS starts every launch on the first theme). The selection is checked
+   again when what the store says is owned changes. While the store has not loaded, nothing is taken away,
+   except that an ended loan waits at most 15 s. Camera filters are not checked: iOS keeps the last filter
+   across launches without a check too.
+4. **Sound page reply button.** "Reply with a take" on the sound page is the outlined button with the hint
+   `Opens this sound and posts your next take as a reply`, not the post detail's accent button.
+5. **No Compose UI test libraries.** Platform asked for `ui-test-junit4` and `ui-test-manifest` so the
+   Notifications sheet could get an instrumented test. They were not added: the sheet only exists in a build
+   with Firebase values and nothing here can run an instrumented test. It stays a device check
+   (`docs/android-push-diagnostics.md` section 6, step 4).
+
+### 6.4 Known gaps
+
+- The two platform migrations and the pgTAP files have not run on a real Supabase stack. They ran on plain
+  PostgreSQL 16 with stand-ins for `auth`, `vault`, `cron` and `net`. `database-tests.yml` runs them when this
+  branch reaches a pull request; a failure there blocks the release.
+- The Edge Function tests (5.1, last command): 51 of 52 pass here. `r2_test.ts` does not load under Node 22,
+  which cannot strip the constructor parameter property in `r2.ts`. Both files are unchanged from `release/1.0.2`;
+  this round did not touch them.
+- `PushNotificationsInstrumentedTest` compiles and has never run.
+- The release guard (4.4) does not look at the Firebase values. A release built without them passes the guard and
+  has no push.
+- A signed release build with the real keystore and keys has not been made.
+- GitHub runs `Build & Test` (`.github/workflows/android.yml`) on every push to this branch: the Rust tests, the
+  debug build and the unit tests. It does not compile the instrumented tests or build a release.
+
+### 6.5 What only a device can show
+
+Everything in 5.3. The parts most likely to hide a problem, from the builders' own lists:
+
+- **Store:** products loading from Play, buying Pro, subscribing, the trial wording, restore, a pending purchase;
+  the store closing itself after the unlock; an iOS subscriber getting HandStrudel+ on Android.
+- **Stage:** how 7th chords sound and whether 12 wedges are easy to hit; octave bands under a finger; a recorded
+  note track lining up with the video, trimmed and at half speed; Learn mode timing.
+- **Feed and sound pages:** layout at large font sizes, paging, the unlock screen appearing after the sheet closes,
+  the `Pro sound` badge changing right after a purchase.
+- **Daily sound:** the card in every state, the countdown, the theme loan unlocking, ending with the app open, and
+  the fallback after a loan or a subscription that ended while the app was closed.
+- **Invites, replies, moderation:** share sheet contents, every link form including App Links, the reward sheet
+  after a real grant, the reply round trip between two accounts, moderation with a real moderator account.
+- **Push and diagnostics:** everything (6.1). Use `docs/android-push-diagnostics.md` section 6.
+- **All screens:** TalkBack labels and order. No Compose screen from this round has been rendered.

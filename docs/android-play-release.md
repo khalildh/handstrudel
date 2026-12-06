@@ -5,6 +5,11 @@ The code side of Play's technical requirements is done (target API 36, 16 KB pag
 below needs the owner's accounts and keys, so no agent does it. Never commit a keystore,
 password or service-account JSON (`*.jks` and `*.keystore` are gitignored).
 
+New for 1.0.2: the HandStrudel+ products and the RevenueCat changes (section 4), the `/invite`
+link (section 6), push notifications through Firebase (section 8), and the backend steps
+(section 9). Section 10 puts all of it in order. Nothing in 1.0.2 has been run on a device
+yet; `docs/android-1.0.2-parity.md` section 6 says what is done and what is not.
+
 ## 1. Upload key and Play App Signing
 
 1. Create the upload key once and keep it (and its passwords) in a password manager, not in git:
@@ -53,6 +58,11 @@ To build a release without them on purpose (to measure its size, to check R8, to
 hand with `apksigner`), add `-Phandstrudel.allowIncompleteRelease=true`: the build prints one
 `WARNING: incomplete HandStrudel release, missing …` line per item and continues.
 
+The guard does **not** check the four Firebase values (section 8). A release built without
+them passes the guard, builds and runs, and has no push notifications: no prompt, no token,
+no Notifications row in the Account menu. Check that the four `handstrudel.firebase…`
+properties are set before building the release you upload.
+
 Debug builds (`:app:assembleDebug`), unit tests (`:app:testDebugUnitTest`,
 `:app:testReleaseUnitTest`), lint and CI are not affected and need no key. Which task names the
 guard stops is pinned by `ReleaseGuardTest` (`android/app/src/test/java/com/handstrudel/store/`),
@@ -62,12 +72,18 @@ which reads the pattern from the build script: change the two together.
 
 * **Privacy policy:** `https://handstrudel.com/privacy`. It still talks about Apple only
   (Sign in with Apple, Apple in-app purchases, SharePlay); add Google sign-in, Google Play
-  Billing and an Android note before publishing.
+  Billing and an Android note before publishing. For 1.0.2 also add: push tokens sent to
+  Firebase Cloud Messaging, and the opt-in Android crash and hang reports.
 * **Data safety:** camera frames are processed on the device and never uploaded; microphone
   audio only goes into takes the user records; account data (email, Google account if used,
   profile name/photo); user content (videos, comments) the user chooses to post; purchase
   status through RevenueCat; app activity/diagnostics only if analytics is on. Data is
-  encrypted in transit; users can delete their account (next item).
+  encrypted in transit; users can delete their account (next item). For 1.0.2 add two
+  entries: the push token (device or other IDs, linked to the account, app functionality),
+  and crash logs and diagnostics (optional, collected only after the user turns on Usage
+  Analytics, not linked to the account).
+* **Store listing:** say what HandStrudel+ includes, that it renews until cancelled, and that
+  it is cancelled in Google Play (Play's subscriptions policy).
 * **Account deletion:** Play needs a web URL where someone can ask for deletion without the
   app. The privacy page describes in-app deletion (⋯ → Delete account) and gives
   hello@handstrudel.com; either add an explicit "Request account deletion" section there
@@ -113,7 +129,13 @@ The 808 and Electronic kits are no longer sold and the app never asks Play for t
      active HandStrudel+ subscription (bought on either store) gives everything, and
      `plus_features` alone includes Pro.
    * Invite rewards grant promotional `pro` and `plus_features` to the account's RevenueCat
-     id (the Supabase user id in capitals); nothing to set up here.
+     id (the Supabase user id in capitals). Nothing to set up in the Android app; the server
+     needs the Edge Function secret `REVENUECAT_SECRET_KEY` (a RevenueCat secret key, `sk_…`),
+     which iOS 1.0.2 needs too (`supabase/README.md`, invite rewards). Without it rewards
+     stay queued and nobody gets the reward sheet.
+   * Recommended: connect Google Play's real-time developer notifications to RevenueCat
+     (RevenueCat → the Android app → Google developer notifications). Without them renewals
+     and cancellations reach the app late.
 3. Pass the public SDK key (`goog_…`) to the release build:
    `-Phandstrudel.revenuecatApiKey=goog_…` or env `REVENUECAT_ANDROID_API_KEY`. A release
    task fails without it (section 1, the release guard). A build without it (debug, CI)
@@ -127,7 +149,10 @@ The 808 and Electronic kits are no longer sold and the app never asks Play for t
    the Pro card turns to `You own Pro`; a Pro owner can still subscribe; monthly and yearly
    buy and the card turns to `You're a member`; backing out of Google Play's sheet shows
    nothing; `Restore Purchases` finds them after a reinstall; a locked sound in the feed
-   opens the store and starts playing once Pro is bought.
+   opens the store and starts playing once Pro is bought; a locked row in the Instrument,
+   Scale or Chord Progression picker opens the store with `Unlock every sound`; a locked
+   camera filter or hand theme opens it with `Make it look like you`. None of this has been
+   tried: no build so far had a RevenueCat key or a Play product to load.
 
 ## 5. Google sign-in (OAuth client IDs)
 
@@ -142,9 +167,9 @@ The 808 and Electronic kits are no longer sold and the app never asks Play for t
 
 ## 6. App Links (`assetlinks.json`)
 
-Serve `https://handstrudel.com/.well-known/assetlinks.json` (in this repo:
-`public/.well-known/assetlinks.json`, next to `apple-app-site-association`) as
-`application/json`, no redirect:
+Serve `https://handstrudel.com/.well-known/assetlinks.json` as `application/json`, no
+redirect. The file is not in the repo yet, because it needs the fingerprints from section 1:
+create it as `public/.well-known/assetlinks.json`, next to `apple-app-site-association`.
 
 ```json
 [{
@@ -159,6 +184,11 @@ Serve `https://handstrudel.com/.well-known/assetlinks.json` (in this repo:
 
 Play Console → Deep links shows whether verification passed. Until then
 `https://handstrudel.com/watch?v=…` opens the browser; `handstrudel://` links still work.
+
+One file covers every path the app claims. In 1.0.2 those are `/watch` (posts, and challenge
+links, which are watch links ending in `&reply=1`) and the new `/invite` (`/invite?c=<CODE>`).
+Until the file is live, an invite or challenge link shared from Android opens the website,
+so check that both pages are useful to someone without the app and link to the Play Store.
 
 ## 7. Technical requirements already met (for reference)
 
@@ -178,3 +208,95 @@ Play Console → Deep links shows whether verification passed. Until then
   `-qemu -append "arm64.nosve arm64.nosme"`. Real devices are unaffected.
 * MediaPipe 0.10.26.1 ships arm64-v8a and armeabi-v7a only: on x86/x86_64 devices (some
   Chromebooks) hand tracking is unavailable and the app plays by touch.
+
+## 8. Push notifications: Firebase and FCM (new in 1.0.2)
+
+Android push goes through Firebase Cloud Messaging. Until these steps are done the app builds
+and runs as before, with push switched off. The full description, the crash-report side and
+a device checklist are in `docs/android-push-diagnostics.md`; this is the short list.
+
+For the app build:
+
+1. Firebase console: create a project (or use an existing one) and add an Android app with
+   package `com.handstrudel.app`. Do not add `google-services.json` to the repo; the app does
+   not use the google-services plugin.
+2. Copy four values from Project settings into `~/.gradle/gradle.properties` on the machine
+   that builds releases, or set the environment variables:
+
+   | Gradle property | Environment variable | Where it is in Firebase |
+   | --- | --- | --- |
+   | `handstrudel.firebaseProjectId` | `FIREBASE_ANDROID_PROJECT_ID` | General → Project ID |
+   | `handstrudel.firebaseAppId` | `FIREBASE_ANDROID_APP_ID` | General → the Android app → App ID (`1:…:android:…`) |
+   | `handstrudel.firebaseApiKey` | `FIREBASE_ANDROID_API_KEY` | `current_key` in the app's `google-services.json` (download it to read the value) |
+   | `handstrudel.firebaseSenderId` | `FIREBASE_ANDROID_SENDER_ID` | Cloud Messaging → Sender ID |
+
+   All four are needed. With one missing the build works and push is off, and the release
+   guard does not notice (section 1).
+3. Google Cloud → APIs & Services → Credentials: restrict that API key to the Android app
+   (package `com.handstrudel.app` plus the SHA-1 of the Play app-signing key and of the upload
+   key from section 1), and allow at least **Firebase Installations API** and
+   **FCM Registration API**. It works unrestricted; do this before release.
+
+For the server (`supabase/README.md`, "Push notifications" → "Android (FCM)"):
+
+4. Enable **Firebase Cloud Messaging API (V1)** for the project.
+5. Create a service-account key that may send messages. Set three Edge Function secrets from
+   its JSON: `FCM_PROJECT_ID` (`project_id`), `FCM_CLIENT_EMAIL` (`client_email`),
+   `FCM_PRIVATE_KEY` (`private_key`). Then delete the JSON or keep it in a password manager.
+   Until then `send-push` keeps sending to iOS only.
+6. Apply the two Android migrations and deploy `send-push` (section 9).
+
+No build so far had the four values, so nothing in this section has been seen working:
+Firebase start-up, token registration, the permission prompt, delivery and notification taps
+all wait for the device checklist in `docs/android-push-diagnostics.md` section 6.
+
+## 9. Backend and content for 1.0.2
+
+The Android build points at the same Supabase project as iOS. Steps 1 and 2 are shared with
+the iOS 1.0.2 release; if that release is already live they are done.
+
+1. The 1.0.2 migrations (`20261120000000_video_note_tracks.sql` to
+   `20261121070000_crash_diagnostics_funnel.sql`) and the Edge Functions `publish-upload`,
+   `moderation-media`, `grant-invite-rewards` and `send-push` are live. Without them the
+   matching feature shows nothing or its error text: no take counts and `Couldn't load takes.`
+   on sound pages, no daily card, no Learn to play, no replies, no invites.
+2. The Edge Function secret `REVENUECAT_SECRET_KEY` is set (section 4).
+3. Android only: apply `20261201000000_android_push_tokens.sql` (device tokens get a
+   platform and Android tokens are accepted) and `20261201010000_app_diagnostics_android.sql`
+   (crash reports accept `platform = 'android'`), then deploy `send-push` again. Either order
+   is safe. Until then an Android token registration fails (the app ignores it and tries again
+   at the next launch) and Android crash reports are rejected and dropped.
+4. Before applying step 3 to production, run the database tests on a real Supabase stack:
+   `supabase test db supabase/tests/database` (needs Docker), or let
+   `.github/workflows/database-tests.yml` run them on the pull request. So far they have only
+   run on plain PostgreSQL with stand-ins for `auth`, `vault`, `cron` and `net`. A failure
+   there blocks the release.
+5. Moderators: add their accounts to `moderation_internal.admins` (`docs/moderation.md`).
+   Nobody sees the Moderation row in the Account menu until then.
+6. Content: a daily sound must be scheduled or auto-picked for the card to show on Music home
+   (`supabase/README.md`, "Daily sound"), and the seed posts give new players posts with notes
+   to learn from.
+7. Not sent by the backend on any platform today: "New take" pushes and daily-sound pushes.
+   The `Take replies` switch in Account → Notifications has no effect until someone adds the
+   triggers; that changes iOS too, so it is the owner's decision.
+
+After every release build that is uploaded, keep
+`android/app/build/outputs/mapping/release/mapping.txt` next to the `.aab`, named by version
+and version code (`mapping-1.0.2-3.txt`). Without it Android crash reports from that build
+cannot be read (`docs/android-push-diagnostics.md` section 4).
+
+## 10. Order of work for 1.0.2
+
+1. Backend: section 9, steps 1 to 5.
+2. Firebase: section 8, steps 1 to 5.
+3. Play Console products and RevenueCat: section 4, steps 1 and 2.
+4. Upload key and Google sign-in: sections 1 and 5.
+5. Put every property in `~/.gradle/gradle.properties`: the upload key (four), the RevenueCat
+   key, the Google client id and the four Firebase values. Build `:app:bundleRelease`, keep
+   its `mapping.txt`.
+6. Upload to the internal testing track, add licence testers, install from Play.
+7. `assetlinks.json` with the fingerprints Play shows after the first upload: section 6.
+8. Go through the device checklists: `docs/android-1.0.2-parity.md` section 5.3 (all of
+   1.0.2), section 4 step 6 of this file (store) and `docs/android-push-diagnostics.md`
+   section 6 (push and crash reports). None of them has been run.
+9. Play forms and the privacy page: section 2. Closed test: section 3.
