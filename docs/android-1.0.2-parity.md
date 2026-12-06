@@ -686,6 +686,8 @@ Android uses the same text with `the app and Android version, the device model`.
   retry at next launch (`flushPending()`).
 - Opt-in: nothing is uploaded or kept unless Usage Analytics is on. Turning it off deletes pending rows.
 - The table check is `platform in ('ios')`. **Android rows are rejected until platform's migration allows `'android'`.**
+  After the audit (6.6) that one rejection (PostgreSQL `23514` naming `app_diagnostics_platform_check`) is the
+  exception to "4xx → drop": the rows are kept and sent again at the next launch.
 - Privacy: no account id, no device id, no exception **message** (it can contain user text such as a custom scale
   name); class names and stack frames only.
 
@@ -819,6 +821,8 @@ refer to section 3.2. The stubs listed in 3.3 are on `android/1.0.2`; branch fro
 - `AND/ui/store/PaywallSheet.kt`: keep the signature `PaywallSheet(packId, onDismiss, store)` (studio code calls it)
   but make it the iOS `upgradeSheet(packId)`: the store screen with the plus or pro headline.
 - `AND/ui/store/StoreEntryPoints.kt` (seam S4): `ProPaywall`, `UpgradeSheet`, `LockedSoundPaywallHost`.
+  (`UpgradeSheet` never got a caller and was removed after the audit, 6.6: `PaywallSheet` is the one port of
+  the iOS `upgradeSheet`.)
 - `AND/ui/store/RestorePurchasesButton.kt`: `Funnel.restoreTapped()` on tap; texts `Restore Purchases` /
   `Restoring Purchases…`.
 - `AND/ui/store/ProBadge.kt`: add a `PLUS` variant; the lock capsules on filters and hand themes read `PLUS`
@@ -1757,7 +1761,7 @@ fun lockBadgeText(packId: String?): String
 object StoreEntryPoints {
     @Composable fun ProPaywall(title: String = "Unlock every sound",
         detail: String = "Every instrument, scale, and chord progression is yours with Pro.", onDismiss: () -> Unit) {}
-    @Composable fun UpgradeSheet(packId: String?, onDismiss: () -> Unit) {}
+    @Composable fun UpgradeSheet(packId: String?, onDismiss: () -> Unit) {}   // removed after the audit (6.6)
     /** Root of `HandStrudelApp`: shows the unlock screen for `navigator.lockedSound`, and calls
      *  `navigator.onLockedSoundDismissed()` when it closes. */
     @Composable fun LockedSoundPaywallHost(navigator: DefaultAppNavigator) {}
@@ -2014,10 +2018,10 @@ Until a step is done the app behaves as stated in the last column.
 | # | Step | Until then |
 |---|---|---|
 | 1 | Create a Firebase project (or pick an existing one) and add an Android app with package `com.handstrudel.app`. No `google-services.json` goes in the repo. | Push is off; nothing else changes. |
-| 2 | From Project settings copy four values into `~/.gradle/gradle.properties` (or the matching environment variables in 2.5) on the machine that builds releases: `handstrudel.firebaseProjectId`, `handstrudel.firebaseAppId` (`1:…:android:…`), `handstrudel.firebaseApiKey`, `handstrudel.firebaseSenderId`. | The build works; the app never asks for notifications and registers no token. |
+| 2 | From Project settings copy four values into `~/.gradle/gradle.properties` (or the matching environment variables in 2.5) on the machine that builds releases: `handstrudel.firebaseProjectId`, `handstrudel.firebaseAppId` (`1:…:android:…`), `handstrudel.firebaseApiKey`, `handstrudel.firebaseSenderId`. | A debug build works; the app never asks for notifications and registers no token. Release tasks fail the guard (4.4) and name the missing value. |
 | 3 | Restrict that API key in Google Cloud to the Android app (package + the Play app-signing and upload SHA-1). | Works unrestricted; do it before release. |
 | 4 | Enable "Firebase Cloud Messaging API (V1)". Create a service-account key that may send messages. Set three Edge Function secrets from its JSON: `FCM_PROJECT_ID` (`project_id`), `FCM_CLIENT_EMAIL` (`client_email`), `FCM_PRIVATE_KEY` (`private_key`). | `send-push` keeps sending to iOS only; Android tokens are stored but get nothing. |
-| 5 | Apply platform's two migrations to production and deploy `send-push`. | Android token registration fails (the app ignores it quietly); Android diagnostics rows are rejected (dropped). |
+| 5 | Apply platform's two migrations to production and deploy `send-push`. Do this before the app reaches players. | Android token registration fails (the app carries on and tries again at each launch). Android diagnostics rows are refused; the app keeps the newest 50 and sends them again at each launch until the migration is there. |
 
 ### 4.2 Google Play Console (store, #109)
 
@@ -2044,6 +2048,7 @@ Until a step is done the app behaves as stated in the last column.
 |---|---|---|
 | 15 | Upload keystore properties (`handstrudel.uploadStoreFile`, `…StorePassword`, `…KeyAlias`, `…KeyPassword`), see `docs/android-play-release.md` section 1. | Release tasks fail with a message naming what is missing, unless `-Phandstrudel.allowIncompleteRelease=true`. |
 | 16 | Google sign-in: `handstrudel.googleWebClientId` and the Android OAuth clients for both signing certificates (same doc, section 5). | Same guard; with the override, the Google button is hidden. |
+| 16a | The four Firebase values of step 2 are part of the same guard. | Same guard; with the override, the release has no push and no Notifications row. |
 | 17 | Keep each release's `mapping.txt`. | Android crash frames in `app_diagnostics` cannot be read. |
 
 ### 4.5 Supabase production and content
@@ -2087,9 +2092,12 @@ node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supaba
 | #119 moderation | Decoding, every summary and error string, RPC parameters, signed-media request. | Admin gating on a real account, hidden-video playback, actions against real rows. |
 
 Also not covered by anything automatic: Compose layout at large font sizes, TalkBack order, and any 1.0.1 regression
-in audio, camera or recording. On GitHub, `.github/workflows/android.yml` runs the Rust core tests, the debug
-build and the unit tests on every push to an `android/**` branch, and the database tests run on `supabase/**`
-changes; nothing else runs.
+in audio, camera or recording. On GitHub, `.github/workflows/android.yml` runs on every push to an `android/**`
+branch: the Rust core tests, the debug build, the unit tests, the instrumented test APK (built, not run), a check
+that a release task without keys stops at the release guard, and a release build with the override (R8 and
+lintVital). `.github/workflows/database-tests.yml` applies every migration to a fresh Supabase database and runs
+the pgTAP files when such a push changes a migration or a database test. Nothing else runs; the Edge Function
+tests (last command above) have no workflow.
 
 ### 5.2 Before the device session
 
@@ -2209,8 +2217,9 @@ hand, for step 33.
 **K. Older Android and release**
 
 33. Android 10–12: no notification prompt; pushes arrive after sign-in.
-34. `./gradlew :app:bundleRelease` with one property missing fails and names it; with everything set it produces a
-    signed bundle, version 1.0.2 (3).
+34. `./gradlew :app:bundleRelease` with one property missing (the keystore, the RevenueCat key, the Google client
+    id or one of the four Firebase values) fails and names it; with everything set it produces a signed bundle,
+    version 1.0.2 (3).
 35. Install from the internal track: `adb shell pm get-app-links com.handstrudel.app` shows `verified` for
     `handstrudel.com`; an `https` watch link opens the app.
 
@@ -2247,7 +2256,7 @@ still has to go through; none of its 36 steps has been done.
 | #112 | Daily sound and streaks | Done | Device steps 15–18. |
 | #113 | Invites and intro tracker | Done | Rewards need `REVENUECAT_SECRET_KEY` and live RevenueCat (4.3). Device steps 19–22. |
 | #116 | Reply with a take, Challenge a friend | Done | Device steps 12–14, with two accounts. |
-| #118 | Funnel and crash diagnostics | Partial | Funnel: done; Android sends eleven events iOS defines but does not call yet (1.11). Diagnostics: native-crash rows have no stack frames, and native crashes and ANRs are only reported on Android 11 and later. Rows are rejected until the migration in 4.1 step 5 is applied. |
+| #118 | Funnel and crash diagnostics | Partial | Funnel: done; Android sends eleven events iOS defines but does not call yet (1.11). Diagnostics: native-crash rows have no stack frames, and native crashes and ANRs are only reported on Android 11 and later. Rows are refused until the migration in 4.1 step 5 is applied; the app keeps them until then (6.6). |
 | #119 | Admin moderation | Done | Device steps 27–29, with a moderator account (4.5 step 19). |
 | #120 | Seed posts | Nothing to port | The owner publishes them (4.5 step 20). |
 
@@ -2292,18 +2301,21 @@ The builders left four `TODO(` markers. All four are settled; `grep -rn "TODO(" 
 
 ### 6.4 Known gaps
 
-- The two platform migrations and the pgTAP files have not run on a real Supabase stack. They ran on plain
-  PostgreSQL 16 with stand-ins for `auth`, `vault`, `cron` and `net`. `database-tests.yml` runs them when this
-  branch reaches a pull request; a failure there blocks the release.
+Three gaps that stood here are closed (6.6): the migrations have run on a Supabase stack, the release guard
+checks the Firebase values, and CI builds the instrumented tests and a release. What is left:
+
 - The Edge Function tests (5.1, last command): 51 of 52 pass here. `r2_test.ts` does not load under Node 22,
   which cannot strip the constructor parameter property in `r2.ts`. Both files are unchanged from `release/1.0.2`;
-  this round did not touch them.
-- `PushNotificationsInstrumentedTest` compiles and has never run.
-- The release guard (4.4) does not look at the Firebase values. A release built without them passes the guard and
-  has no push.
-- A signed release build with the real keystore and keys has not been made.
-- GitHub runs `Build & Test` (`.github/workflows/android.yml`) on every push to this branch: the Rust tests, the
-  debug build and the unit tests. It does not compile the instrumented tests or build a release.
+  this round did not touch them. No workflow runs these tests.
+- The two instrumented test classes (engine, push) are built by CI and have never run: no device, no emulator.
+- A signed release build with the real keystore and keys has not been made. CI builds the release variant
+  unsigned and without keys.
+- The backend queues no "New take" push and no daily-sound push, on iOS or Android (4.5 step 21). Nothing in the
+  Android app can change that; adding the trigger changes what iOS users receive, so it is left to the owner.
+- A build without the Firebase values has no Notifications row, so its player cannot change the per-type
+  switches there. Only a debug build or a release built with the override is such a build.
+- Android sends eleven funnel events that iOS 1.0.2 defines but does not call yet (1.11; 4.5 step 24). This is
+  on purpose: the call sites are the ones PR #118 lists for the other iOS pull requests.
 
 ### 6.5 What only a device can show
 
@@ -2321,3 +2333,26 @@ Everything in 5.3. The parts most likely to hide a problem, from the builders' o
   after a real grant, the reply round trip between two accounts, moderation with a real moderator account.
 - **Push and diagnostics:** everything (6.1). Use `docs/android-push-diagnostics.md` section 6.
 - **All screens:** TalkBack labels and order. No Compose screen from this round has been rendered.
+
+### 6.6 After the parity audit (2026-12-06)
+
+An audit of the merged branch against the Swift, the SQL and this spec found every feature present and listed
+eight gaps. What was done about each:
+
+| Gap | Outcome |
+|---|---|
+| The release guard did not check the Firebase values | Fixed. The guard (4.4) now needs all four and names the missing ones with their property and environment variable. The BuildConfig fields and the guard are made from one list in `android/app/build.gradle.kts`. Checked with dry runs of `:app:bundleRelease`: nothing set (four items named), one Firebase value missing (only that one named), everything set (passes). |
+| The push migration and its pgTAP files had not run on a Supabase stack | Done. `.github/workflows/database-tests.yml` now also runs on pushes to `android/**` branches. For commit `aa244c3` it applied every migration, the two Android ones last, to a fresh Supabase database and passed all 24 pgTAP files (618 tests). Nothing was applied to production. |
+| Crash reports were lost, and push registration failed quietly, when the app is ahead of the two migrations | Fixed for the reports: the one refusal that means "this backend does not take Android rows yet" keeps them for the next launch (1.11). Registration was already retried at each launch; both conditions are now logged (logcat tags `Diagnostics` and `Push`). The backend still has to be deployed first (4.1 step 5). |
+| No Notifications row in a build without Firebase values | Left as specified (2.5, 5.3 step 3). It only mattered for a release shipped without the values, which the guard now stops. |
+| Take-reply and daily-sound pushes are never queued | Not changed: the same on iOS, and adding the trigger changes what iOS users receive. Owner decision, 4.5 step 21. |
+| Android sends eleven funnel events iOS does not call yet | Left as specified (1.11): the call sites are the ones PR #118 lists. Owner step 24 covers reading the report. |
+| An unused store entry point and a stale comment | Fixed: `StoreEntryPoints.UpgradeSheet` is removed (`PaywallSheet` is the port of the iOS `upgradeSheet`), and the comment in `AND/social/SupabaseProvider.kt` is corrected. |
+| CI built no release and did not compile the instrumented tests | Fixed: `Build & Test` now also builds the instrumented test APK, checks that a release task without keys stops at the guard and names all four items, and builds the release with the override (R8, lintVital). The instrumented tests still never run. |
+
+Checked after these changes, on this machine: `:app:testDebugUnitTest` (1089 tests in 93 classes, one of them
+skipped as before), `:app:assembleDebug`, `:app:assembleDebugAndroidTest` and
+`:app:assembleRelease -Phandstrudel.allowIncompleteRelease=true`. Still nothing has run on a device or an
+emulator, and no build had a real key: the Firebase check of the guard was exercised with placeholder values in
+dry runs, and the kept-reports path with a recorded PostgREST error body in unit tests, not against a backend
+that lacks the migration.

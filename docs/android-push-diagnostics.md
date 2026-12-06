@@ -42,7 +42,10 @@ initialises Firebase itself from four values, and only when all four are present
    restrictions allow at least **Firebase Installations API** and **FCM Registration API**.
    It works unrestricted; do this before release.
 
-With one of the four missing or blank, the build still works and push is off.
+With one of the four missing or blank, a debug build still works and push is off. A release
+build (`:app:assembleRelease`, `:app:bundleRelease`) stops at the release guard and names the
+missing value, unless it is built with `-Phandstrudel.allowIncompleteRelease=true`
+(`docs/android-play-release.md` section 1).
 
 ## 2. Server: FCM secrets, migrations, function
 
@@ -59,8 +62,14 @@ Described in `supabase/README.md` ("Push notifications" → "Android (FCM)"). In
    - `20261201010000_app_diagnostics_android.sql`: `app_diagnostics` accepts
      `platform = 'android'`.
 
-Until step 3, an Android token registration fails (the app ignores that quietly and tries
-again at the next launch) and Android diagnostics rows are rejected and dropped. Until step 2,
+Until step 3, an Android token registration fails: the app carries on, logs
+`token registration failed (PostgREST <code>)` under the logcat tag `Push`, and tries again
+at the next launch. The code to expect is `PGRST202` (no function with those parameters); it
+has not been seen against a backend without the migration. Android diagnostics rows are refused by the table's platform check; the
+app keeps them (at most 50, newest kept), logs that under the tag `Diagnostics`, and sends
+them again at every launch until the migration is applied. Any other refusal still drops the
+rows, as on iOS. So an app that reaches players before step 3 keeps each device's newest 50
+reports for later, but nothing arrives until step 3 is done: do it first. Until step 2,
 `send-push` keeps sending to iOS only.
 
 ## 3. What the app does
@@ -121,7 +130,8 @@ adopted-storage volume id are removed from those paths, because they are the sam
 report of one install and would link its reports to each other.
 A row is capped at 48 000 bytes; `truncated` says when frames were cut. At most 50 rows wait
 on the device. They are uploaded at the next launch; a failed upload is retried at the launch
-after that.
+after that. "Failed" is no answer, a server error, or a backend that does not take Android
+rows yet (section 2); a row the table refuses for any other reason is dropped.
 
 Read them with the report script (see `supabase/README.md`, "Crash and hang reports"):
 
@@ -207,4 +217,4 @@ Nothing in this list could be checked without a device and a Firebase project.
 12. `./gradlew :app:connectedDebugAndroidTest` with a device or emulator attached (no Firebase
     project needed). `PushNotificationsInstrumentedTest` checks the tap intent, the channel,
     what is posted to the system and the preferences file diagnostics read the opt-in from.
-    It has been compiled and never run.
+    CI builds the test APK on every push (`:app:assembleDebugAndroidTest`); it has never run.

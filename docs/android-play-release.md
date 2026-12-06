@@ -28,8 +28,9 @@ yet; `docs/android-1.0.2-parity.md` section 6 says what is done and what is not.
    The alias defaults to `upload`. The file and both passwords are needed: with any of them
    missing no signing is set up.
 3. Build: `cd android && ./gradlew --no-daemon :app:bundleRelease` →
-   `android/app/build/outputs/bundle/release/app-release.aab`. The RevenueCat key and the
-   Google client id (sections 4 and 5) must be set as well, or the build stops (next part).
+   `android/app/build/outputs/bundle/release/app-release.aab`. The RevenueCat key, the
+   Google client id and the four Firebase values (sections 4, 5 and 8) must be set as well,
+   or the build stops (next part).
 4. Play Console → create the app `com.handstrudel.app` → upload the first `.aab`. Accept
    **Play App Signing** (Google holds the app-signing key; yours is only the upload key).
 5. Note both certificates' fingerprints (Play Console → Test and release → App integrity →
@@ -39,34 +40,35 @@ yet; `docs/android-1.0.2-parity.md` section 6 says what is done and what is not.
 ### The release guard
 
 A release built without its keys looks like any other build but cannot be shipped: it is
-unsigned, its store sells nothing, or it has no Google sign-in. So every task that produces a
-release APK or AAB (`:app:assembleRelease`, `:app:bundleRelease`, `:app:packageRelease`,
-`:app:installRelease`, and `build`/`assemble`, which include them) checks three things before
-anything is built (`android/app/build.gradle.kts`, the block `store (release config)`):
+unsigned, its store sells nothing, it has no Google sign-in, or it never gets a push. So every
+task that produces a release APK or AAB (`:app:assembleRelease`, `:app:bundleRelease`,
+`:app:packageRelease`, `:app:installRelease`, and `build`/`assemble`, which include them)
+checks four things before anything is built (`android/app/build.gradle.kts`, the block
+`store (release config)`):
 
 | Needed | Supplied by | Without it |
 | --- | --- | --- |
 | Upload keystore and its two passwords | `handstrudel.uploadStoreFile`, `handstrudel.uploadStorePassword`, `handstrudel.uploadKeyPassword` (env `HANDSTRUDEL_UPLOAD_STORE_FILE`, `HANDSTRUDEL_UPLOAD_STORE_PASSWORD`, `HANDSTRUDEL_UPLOAD_KEY_PASSWORD`) | the release is unsigned |
 | RevenueCat key | `handstrudel.revenuecatApiKey` (env `REVENUECAT_ANDROID_API_KEY`) | the store says "Purchases unavailable" |
 | Google client id | `handstrudel.googleWebClientId` | the Google sign-in button is hidden |
+| The four Firebase values | `handstrudel.firebaseProjectId`, `handstrudel.firebaseAppId`, `handstrudel.firebaseApiKey`, `handstrudel.firebaseSenderId` (env `FIREBASE_ANDROID_PROJECT_ID`, `FIREBASE_ANDROID_APP_ID`, `FIREBASE_ANDROID_API_KEY`, `FIREBASE_ANDROID_SENDER_ID`; section 8) | no push notifications: no prompt, no token, no Notifications row in the Account menu |
 
 If one is missing the build fails at once with `This HandStrudel release build
 (:app:bundleRelease) is missing:` followed by one line per missing item naming the property.
-Values are never printed.
+For Firebase the line names only the values that are missing; push needs all four, so one
+missing value is enough to stop the build. Values are never printed.
 
 To build a release without them on purpose (to measure its size, to check R8, to sign it by
 hand with `apksigner`), add `-Phandstrudel.allowIncompleteRelease=true`: the build prints one
 `WARNING: incomplete HandStrudel release, missing …` line per item and continues.
 
-The guard does **not** check the four Firebase values (section 8). A release built without
-them passes the guard, builds and runs, and has no push notifications: no prompt, no token,
-no Notifications row in the Account menu. Check that the four `handstrudel.firebase…`
-properties are set before building the release you upload.
-
 Debug builds (`:app:assembleDebug`), unit tests (`:app:testDebugUnitTest`,
-`:app:testReleaseUnitTest`), lint and CI are not affected and need no key. Which task names the
-guard stops is pinned by `ReleaseGuardTest` (`android/app/src/test/java/com/handstrudel/store/`),
-which reads the pattern from the build script: change the two together.
+`:app:testReleaseUnitTest`) and lint are not affected and need no key. Which task names the
+guard stops, and that the Firebase values it checks are the ones the app is built with, is
+pinned by `ReleaseGuardTest` (`android/app/src/test/java/com/handstrudel/store/`), which reads
+both from the build script: change them together. CI (`.github/workflows/android.yml`) has no
+key at all: it checks that a release task stops at the guard and names all four items, and
+then builds the release with the override.
 
 ## 2. Play Console forms (App content)
 
@@ -230,8 +232,8 @@ For the app build:
    | `handstrudel.firebaseApiKey` | `FIREBASE_ANDROID_API_KEY` | `current_key` in the app's `google-services.json` (download it to read the value) |
    | `handstrudel.firebaseSenderId` | `FIREBASE_ANDROID_SENDER_ID` | Cloud Messaging → Sender ID |
 
-   All four are needed. With one missing the build works and push is off, and the release
-   guard does not notice (section 1).
+   All four are needed. With one missing a debug build works and push is off; a release
+   build stops at the release guard and names the missing value (section 1).
 3. Google Cloud → APIs & Services → Credentials: restrict that API key to the Android app
    (package `com.handstrudel.app` plus the SHA-1 of the Play app-signing key and of the upload
    key from section 1), and allow at least **Firebase Installations API** and
@@ -265,12 +267,18 @@ the iOS 1.0.2 release; if that release is already live they are done.
    platform and Android tokens are accepted) and `20261201010000_app_diagnostics_android.sql`
    (crash reports accept `platform = 'android'`), then deploy `send-push` again. Either order
    is safe. Until then an Android token registration fails (the app ignores it and tries again
-   at the next launch) and Android crash reports are rejected and dropped.
-4. Before applying step 3 to production, run the database tests on a real Supabase stack:
-   `supabase test db supabase/tests/database` (needs Docker), or let
-   `.github/workflows/database-tests.yml` run them on the pull request. So far they have only
-   run on plain PostgreSQL with stand-ins for `auth`, `vault`, `cron` and `net`. A failure
-   there blocks the release.
+   at the next launch; the logcat tag `Push` gives PostgREST's error code, expected to be
+   `PGRST202`) and Android crash reports are refused. The app keeps the refused reports, at most 50, and sends them again at each
+   launch until the migration is applied (logcat tag `Diagnostics`). Still apply this step
+   before the release reaches players: nothing is delivered until then.
+4. The database tests have run on a real Supabase stack: `.github/workflows/database-tests.yml`
+   runs on a push to an `android/**` branch that changes a migration, a database test,
+   `supabase/config.toml` or the workflow itself (and on pull requests and `main`). On
+   2026-12-06, for commit `aa244c3`, it applied every migration including the two Android
+   ones to a fresh database and passed all 24 pgTAP files (618 tests). If a migration changes
+   after that, check that the run for the commit you apply from is green; a failure there
+   blocks the release. To run them yourself: `supabase db start`, then
+   `supabase test db supabase/tests/database` (needs Docker).
 5. Moderators: add their accounts to `moderation_internal.admins` (`docs/moderation.md`).
    Nobody sees the Moderation row in the Account menu until then.
 6. Content: a daily sound must be scheduled or auto-picked for the card to show on Music home
