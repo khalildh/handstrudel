@@ -42,6 +42,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.handstrudel.social.invite.GrowthServices
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.LocalAppNavigator
@@ -55,9 +56,12 @@ import com.handstrudel.ui.social.auth.SignInSheet
 import com.handstrudel.ui.social.feed.CreatorVideoSheet
 import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.social.feed.start
+import com.handstrudel.ui.social.invite.InviteFriendsCard
+import com.handstrudel.ui.social.moderation.ModerationScreen
 import com.handstrudel.ui.social.rememberSocial
 import com.handstrudel.ui.theme.LocalStudioPalette
 import com.handstrudel.ui.theme.StudioThemePickerSheet
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 /**
@@ -84,6 +88,11 @@ fun AccountTab() {
     var showSignIn by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf(false) }
+    // 1.0.2 #119: the Moderation row is for moderators only; checked whenever the account changes
+    // (iOS `.task(id: auth.userId) { await moderation.refresh(signedIn:) }`).
+    val moderation = GrowthServices.current?.moderationAccess
+    val isModerator = moderation?.isModerator?.collectAsState()?.value ?: false
+    LaunchedEffect(userId) { moderation?.refresh(userId) }
     val makeMusic = { navigator.select(Destination.Music) }
     fun start(s: PerformanceStart) { playing = null; navigator.start(s) }
 
@@ -94,13 +103,19 @@ fun AccountTab() {
         Column(Modifier.widthIn(max = 650.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 21.dp).padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Account", color = p.ink, fontSize = 30.sp, fontFamily = StudioFonts.Serif, modifier = Modifier.weight(1f))
-                AccountSettingsMenu(signedIn = userId != null, onOpen = { sheet = it }, onSignOut = { scope.launch { auth.signOut() } })
+                AccountSettingsMenu(signedIn = userId != null, onOpen = { sheet = it }, onSignOut = { scope.launch { auth.signOut() } }, isModerator = isModerator)
             }
             val current = profile
             val username = current?.username
             if (current != null && current.id == userId && username != null && !needsSetup) {
-                // iOS `.refreshable { await portfolio.load(for: profile.id) }`
-                SocialRefreshBox(onRefresh = { portfolio.load(current.id) }, modifier = Modifier.weight(1f).fillMaxWidth()) {
+                // iOS `.refreshable`: the portfolio and (1.0.2 #113) the invite tally, side by side.
+                SocialRefreshBox(onRefresh = {
+                    coroutineScope {
+                        val invites = launch { GrowthServices.current?.invites?.loadSummary() }
+                        portfolio.load(current.id)
+                        invites.join()
+                    }
+                }, modifier = Modifier.weight(1f).fillMaxWidth()) {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 21.dp).padding(bottom = 120.dp),
                     verticalArrangement = Arrangement.spacedBy(20.dp),
@@ -115,6 +130,8 @@ fun AccountTab() {
                     CreatorProfileHeader(username, current.displayName, current.avatarKey, counts, counts?.likesReceived, counts?.viewsReceived, isOwner = true) {
                         ProfileActionButton("Edit profile", icon = Icons.Filled.Edit, onClick = { showEdit = true }, modifier = Modifier.fillMaxWidth().testTag("edit-profile"))
                     }
+                    // 1.0.2 #113: invite link, intro tally and badge (nothing until the summary loads).
+                    InviteFriendsCard(onStart = { start(it) })
                     CreatorPortfolio(
                         videos = videos, loading = !hasLoaded || loadingMore, failed = failed, more = more, isOwner = true,
                         open = { playing = it }, trySound = { navigator.start(PerformanceStart.Preset(it)) },
@@ -169,6 +186,8 @@ fun AccountTab() {
                 if (auth.deleteAccount() == com.handstrudel.social.AuthManager.AccountDeletionResult.UNCONFIRMED) showDeletionFailure = true
             }
         })
+        // 1.0.2 #119: admin review of reported posts and comments.
+        AccountSheet.MODERATION -> ModerationScreen(onDismiss = { sheet = null })
         null -> Unit
     }
     if (showDeletionFailure) AccountDeletionUnconfirmedDialog { showDeletionFailure = false }

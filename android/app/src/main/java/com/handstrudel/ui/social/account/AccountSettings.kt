@@ -15,6 +15,7 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.StarOutline
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import com.handstrudel.app.AppAnalyticsEvent
 import com.handstrudel.app.LocalAppServices
 import com.handstrudel.social.SocialConfig
+import com.handstrudel.social.moderation.ModerationText
 import com.handstrudel.ui.slots.PlatformSlots
 import com.handstrudel.ui.social.SocialMaterialTheme
 import com.handstrudel.ui.social.SocialScreen
@@ -49,15 +51,17 @@ import com.handstrudel.ui.social.openUrl
 import com.handstrudel.ui.theme.LocalStudioPalette
 
 /** Which account sheet the gear menu opened. */
-enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, NOTIFICATIONS, BLOCKED, DELETE_ACCOUNT }
+enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, NOTIFICATIONS, BLOCKED, DELETE_ACCOUNT, MODERATION }
 
 /**
  * iOS `ProfileView.header` menu: Appearance, Usage Analytics, Notifications, (signed in) Blocked
- * users, Sign out, Delete account…, Community Guidelines, Terms of Use, Write a review, Get help.
+ * users, Sign out, Delete account…, (moderators) Moderation, Community Guidelines, Terms of Use,
+ * Write a review, Get help.
  * Notifications (1.0.2) only shows when push can work in this build (`PlatformSlots`).
+ * Moderation (1.0.2 #119) only shows to a signed-in moderator ([isModerator], `ModerationAccess`).
  */
 @Composable
-fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSignOut: () -> Unit) {
+fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSignOut: () -> Unit, isModerator: Boolean = false) {
     val p = LocalStudioPalette.current
     val context = LocalContext.current
     var open by remember { mutableStateOf(false) }
@@ -82,6 +86,10 @@ fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSig
                     DropdownMenuItem(text = { Text("Sign out") }, onClick = { go(onSignOut) }, modifier = Modifier.testTag("menu-sign-out"))
                     DropdownMenuItem(text = { Text("Delete account…", color = p.recording) }, onClick = { go { onOpen(AccountSheet.DELETE_ACCOUNT) } },
                         modifier = Modifier.testTag("menu-delete-account"))
+                }
+                if (signedIn && isModerator) {
+                    DropdownMenuItem(text = { Text(ModerationText.MENU_ROW) }, trailingIcon = { Icon(Icons.Outlined.Shield, null) },
+                        onClick = { go { onOpen(AccountSheet.MODERATION) } }, modifier = Modifier.testTag("profile-moderation"))
                 }
                 DropdownMenuItem(text = { Text("Community Guidelines") }, onClick = { go { openUrl(context, SocialConfig.GUIDELINES_URL) } })
                 DropdownMenuItem(text = { Text("Terms of Use") }, onClick = { go { openUrl(context, SocialConfig.TERMS_URL) } })
