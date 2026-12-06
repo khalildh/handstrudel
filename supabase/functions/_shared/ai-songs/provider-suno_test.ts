@@ -30,6 +30,7 @@ const request: AISongRequest = {
             read: () => Promise.resolve(new Uint8Array(0)), url: () => Promise.resolve("") },
 };
 
+// Shipped state only: replace with the fixture tests when IMPLEMENTED is set (6.8 step 9).
 Deno.test("suno: with a key set, the shipped adapter is not ready and calls nothing", async () => {
   const { deps, calls } = spies();
   const provider = sunoProvider("sk-not-a-real-key", deps);
@@ -43,13 +44,23 @@ Deno.test("suno: with a key set, the shipped adapter is not ready and calls noth
   assert.deepEqual(calls, []);
 });
 
-Deno.test("suno: without a key it is not ready either", () => {
-  assert.equal(sunoProvider(undefined, spies().deps).ready(), false);
-  assert.equal(sunoProvider("", spies().deps).ready(), false);
+// Shipped state only: replace this test when IMPLEMENTED is set (docs/ai-songs.md 6.8 step 9).
+Deno.test("suno: unimplemented, providerFor with SUNO_API_KEY set is not ready", () => {
   const env = { get: (name: string) => (name === "SUNO_API_KEY" ? "sk-not-a-real-key" : undefined) };
   assert.equal(providerFor("suno", env, spies().deps)?.ready(), false);
 });
 
+// Holds forever, implemented or not: no key means no Suno job (docs/ai-songs.md 6.8 step 9).
+Deno.test("suno: without SUNO_API_KEY it is not ready", () => {
+  assert.equal(sunoProvider(undefined, spies().deps).ready(), false);
+  assert.equal(sunoProvider("", spies().deps).ready(), false);
+  const noKey = { get: (_name: string) => undefined };
+  assert.equal(providerFor("suno", noKey, spies().deps)?.ready(), false);
+  const emptyKey = { get: (name: string) => (name === "SUNO_API_KEY" ? "" : undefined) };
+  assert.equal(providerFor("suno", emptyKey, spies().deps)?.ready(), false);
+});
+
+// Shipped state only: drop with the fixture tests when IMPLEMENTED is set (6.8 step 9).
 Deno.test("suno: the adapter's source names no address, scheme or wire field", () => {
   const source = readFileSync(new URL("./provider-suno.ts", import.meta.url), "utf8");
   assert.ok(!/http/i.test(source), "no http string");

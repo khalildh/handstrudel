@@ -2457,10 +2457,12 @@ it may be taken from unofficial resellers or wrappers):
    The adapter's only network access is `deps.fetch` and `deps.download` (built in
    `providers.ts`; `download` is `safeDownload` bound to `resultHosts`), so the tests inject
    a fetch that answers with the fixtures, the way `safe-fetch_test.ts` does. The shipped
-   `provider-suno_test.ts` asserts the unimplemented state (not ready, calls nothing, no
-   `http` string, `IMPLEMENTED = false`); in the same change, replace those assertions with
-   the fixture tests and keep the one that `providerFor("suno", …)` without `SUNO_API_KEY`
-   is not ready. Test files matching `_shared/ai-songs/*_test.ts` run in the "Function
+   `provider-suno_test.ts` asserts the unimplemented state in three tests marked "Shipped
+   state only" (not ready and calls nothing with a key, `providerFor("suno", …)` with
+   `SUNO_API_KEY` set is not ready, no `http` string and `IMPLEMENTED = false`); in the same
+   change, replace those three with the fixture tests (and a test that `providerFor("suno", …)`
+   with a key is now ready). Keep the test "suno: without SUNO_API_KEY it is not ready"
+   unchanged: it holds whether or not the adapter is implemented. Test files matching `_shared/ai-songs/*_test.ts` run in the "Function
    Tests" workflow without further wiring. `callbackUrl` is always null (6.9).
 10. Revisit the settings with the documented facts: `source_format`, `max_source_seconds`,
     `generation_timeout_minutes`, `allow_vocals`, `allow_save`, `allow_share`, the caps and the
@@ -3160,6 +3162,11 @@ Edits:
 - `app/AppServices.kt` (the one launch-hook line), `app/LinkHooks.kt` (the link)
 - `push/PushNotifications.kt` (keep the link)
 - `ui/store/StoreEntryPoints.kt` (the opener of 2.7)
+- `ui/studio/common/StudioComponents.kt`: `StudioSheet` gains two optional parameters,
+  `canDismiss` (the Android form of iOS `interactiveDismissDisabled`, asked before a swipe or a
+  tap outside hides the sheet) and `onBack` (Back handled by the caller, so a step of the flow
+  sheet can go back instead of closing it). Both default to null, which keeps every existing
+  caller exactly as it was; only the AI song sheets pass them.
 - `app/src/test/…/push/PushNotificationContentTest.kt`
 - `docs/android-play-release.md`
 
@@ -3263,7 +3270,7 @@ function, secret or Suno call was touched.
     switching on before step 10 shows the button to everyone and every attempt answers "AI
     songs aren't available right now."
 13. **Standing work while it is on**: read open reports at least every 48 hours and clear or
-    remove them (8.7); watch the queries in section 15.3, the credit balance at Suno and
+    remove them (8.7); watch the queries in section 15.4, the credit balance at Suno and
     `paused_reason` (a pause needs you to look and clear it; 15.5).
 14. **Switches for a bad day**: `enabled = false` stops new AI songs at once (jobs already sent
     finish; jobs not yet sent fail as `unavailable`); `library_enabled = false` stops serving
@@ -3318,7 +3325,9 @@ On `release/1.0.2-songs`:
   `source-audio.ts`, `safe-fetch.ts`, `plus.ts`, `provider-fake.ts`, `provider-suno.ts`
   (exactly 6.7: not ready, no wire details), `providers.ts`, `advance.ts` (6.5, the worker
   loop and the sweep), `api.ts` (section 4 actions, request parsing, errors), `store.ts` (the
-  only file that touches Supabase, R2 and RevenueCat), `contract-v1.json` (Appendix A, same
+  only file that touches Supabase and R2, and the one that wires the RevenueCat fetch and key
+  into `plus.ts`, which builds the RevenueCat subscriber request; the fetch is injected, so
+  `plus_test.ts` runs without a network), `contract-v1.json` (Appendix A, same
   bytes), `test-support.ts` (in-memory database, storage, clock and provider for tests), and
   one `*_test.ts` per module.
 - `supabase/functions/ai-songs/index.ts` and `supabase/functions/ai-songs-worker/index.ts`,
