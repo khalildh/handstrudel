@@ -8,8 +8,14 @@ import XCTest
 //
 // Social's numbers: 43-49 and 51-69. Methods up to 64 leave no account signed in; 65-69 sign in to the
 // fixture's profile (test80 does the same, so the state they leave behind is the one it expects).
+//
+// Feed screens launch with `--uitest-feed-loop`: a clip loops instead of advancing when it ends (the fixture
+// clip is 4 s), so the feed does not turn the page between finding a control and tapping it.
 
 extension ScreenshotSuite {
+    /// The feed's launch arguments for screenshots: clips loop instead of advancing.
+    var feedLoop: String { "--uitest-feed-loop" }
+
     /// Feed tab with the fixture's first clip on screen.
     @discardableResult
     func openFixtureFeed(file: StaticString = #filePath, line: UInt = #line) -> Bool {
@@ -44,7 +50,7 @@ extension ScreenshotSuite {
     }
 
     /// Waits (without failing) until the feed probe reads the same for a second: the window's first layout,
-    /// and in wide windows the comments column, have settled before a test taps the clip's controls.
+    /// the comments column in wide windows and the clip on screen have all settled before a test taps.
     func settleFeed(timeout: TimeInterval = 6) {
         let probe = element("feed-layout-probe")
         guard probe.waitForExistence(timeout: 2) else { return }
@@ -62,10 +68,39 @@ extension ScreenshotSuite {
         onScreen(app.descendants(matching: .any).matching(identifier: identifier), identifier, file: file, line: line)
     }
 
-    /// The sound page of the playing clip: a column beside the clip in wide windows, a sheet otherwise.
+    /// Taps the item `label` of the menu that `opener` has just opened. The opener often has the same label
+    /// (the rail's Share menu is "Share video"), so the item is the match that is not where the opener is.
+    @discardableResult
+    func tapMenuItem(_ label: String, openedFrom opener: XCUIElement, timeout: TimeInterval = 5,
+                     file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let openerFrame = opener.exists ? opener.frame : .null
+        let matches = app.buttons.matching(NSPredicate(format: "label == %@", label))
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let item = matches.allElementsBoundByIndex.first(where: {
+                $0.exists && $0.isHittable && !$0.frame.equalTo(openerFrame)
+            }) {
+                item.tap()
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.25)
+        } while Date() < deadline
+        XCTFail("the menu item \(label) did not appear", file: file, line: line)
+        return false
+    }
+
+    /// The system share sheet (a popover in regular width, a sheet on iPhone), once its content has loaded.
+    func expectShareSheet(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        let parts = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier IN %@ OR label IN %@",
+            ["ActivityListView", "UIActivityContentView"], ["Copy", "Copy Link", "AirDrop", "Messages"]))
+        return expect(parts.firstMatch, "the share sheet", timeout: 10, file: file, line: line)
+    }
+
+    /// The sound page of the playing clip: a column beside the clip in regular width, a sheet otherwise.
     func test43_FeedSound() throws {
         try requireFixture()
-        launch(fixture: true)
+        launch([feedLoop], fixture: true)
         guard openFixtureFeed() else { return }
         settleFeed()
         guard let sound = onScreen("feed-sound-options") else { return }
@@ -77,10 +112,10 @@ extension ScreenshotSuite {
         XCTAssertTrue(opened, "the sound page did not appear")
     }
 
-    /// The creator's profile from the clip's @name: a column beside the clip in wide windows, a sheet otherwise.
+    /// The creator's profile from the clip's @name: a column beside the clip in regular width, a sheet otherwise.
     func test44_FeedCreator() throws {
         try requireFixture()
-        launch(fixture: true)
+        launch([feedLoop], fixture: true)
         guard openFixtureFeed() else { return }
         settleFeed()
         let names = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "@"))
@@ -91,28 +126,42 @@ extension ScreenshotSuite {
         logFeedState("after opening the creator")
         shot("Feed-Creator", settle: 1.5)
         XCTAssertTrue(opened, "the creator profile did not appear")
+        // The column stays while the clip loops (it is not taken away when the clip ends).
+        XCTAssertTrue(app.navigationBars["Creator"].exists, "the creator column closed by itself")
     }
 
     /// The share sheet: a popover on the rail's Share button in regular width, today's sheet on iPhone.
     func test45_FeedShare() throws {
         try requireFixture()
-        launch(fixture: true)
+        launch([feedLoop], fixture: true)
         guard openFixtureFeed() else { return }
+        settleFeed()
         guard let share = onScreen("feed-share") else { return }
         share.tap()
-        if app.buttons["Challenge a friend"].waitForExistence(timeout: 1.5) {
-            // The Share button is a menu when the clip can be challenged; its item comes after the rail's button.
-            let items = app.buttons.matching(NSPredicate(format: "label == %@", "Share video"))
-            if items.count > 0 { items.element(boundBy: items.count - 1).tap() }
+        // The Share button is a menu when the clip can be challenged: Share video, Challenge a friend.
+        if app.buttons["Challenge a friend"].waitForExistence(timeout: 2) {
+            guard tapMenuItem("Share video", openedFrom: share) else { return }
         }
-        shot("Feed-Share", settle: 2.5)
+        let appeared = expectShareSheet()
+        shot("Feed-Share", settle: 1)
+        guard appeared else { return }
+        dismissPopoverOrSheet()
+    }
+
+    /// Closes a popover by tapping outside it, or a sheet with its Close button.
+    func dismissPopoverOrSheet() {
+        let region = app.otherElements["PopoverDismissRegion"]
+        if region.exists { region.tap(); return }
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel"])).firstMatch
+        if close.exists { close.tap() }
     }
 
     /// The rail's More menu, then theater mode (the clip fills the window; the inspector hides).
     func test46_FeedMoreAndTheater() throws {
         try requireFixture()
-        launch(fixture: true)
+        launch([feedLoop], fixture: true)
         guard openFixtureFeed() else { return }
+        settleFeed()
         guard let more = onScreen("feed-more") else { return }
         more.tap()
         shot("Feed-More", settle: 1)
@@ -122,21 +171,51 @@ extension ScreenshotSuite {
         shot("Feed-Theater", settle: 1.5)
     }
 
-    /// Wide windows: the comments column hidden with its toggle, then the clip's comments again from the rail.
+    /// The comments column hidden with its toggle. Wide windows open it by default; elsewhere there is nothing
+    /// to hide, and the shot shows the feed as it is (in regular width, with the header's toggle to open it).
     func test47_FeedInspectorCollapsed() throws {
         try requireFixture()
-        launch(fixture: true)
+        launch([feedLoop], fixture: true)
         guard openFixtureFeed() else { return }
-        let toggle = element("feed-inspector-toggle")
-        guard toggle.waitForExistence(timeout: 3), element("feed-inspector").exists else {
-            // No column at this size (iPhone, portrait iPad): nothing to collapse.
-            return
+        settleFeed()
+        let column = element("feed-inspector")
+        let collapses = column.waitForExistence(timeout: 3)
+        if collapses {
+            guard tap(element("feed-inspector-toggle"), "feed-inspector-toggle") else { return }
+            XCTAssertTrue(column.waitForNonExistence(timeout: 3), "the column did not close")
         }
-        toggle.tap()
-        _ = element("feed-inspector").waitForNonExistence(timeout: 3)
         shot("Feed-Inspector-Collapsed", settle: 1.5)
         // Leave it open for the next launch (the collapsed state is remembered).
-        if element("feed-inspector-toggle").waitForExistence(timeout: 3) { element("feed-inspector-toggle").tap() }
+        if collapses, element("feed-inspector-toggle").waitForExistence(timeout: 3) { element("feed-inspector-toggle").tap() }
+    }
+
+    /// A take's replies: "1 take in reply" on the first clip opens the post with its replies (a form sheet).
+    func test48_SourceDetail() throws {
+        try requireFixture()
+        launch([feedLoop], fixture: true)
+        guard openFixtureFeed() else { return }
+        settleFeed()
+        guard let replies = onScreen("feed-reply-count") else { return }
+        replies.tap()
+        guard expect(element("performance-video"), "the post with its replies", timeout: 10) else { return }
+        shot("Source-Detail", settle: 2)
+    }
+
+    /// A deep-linked performance (a form sheet in regular width), then its toolbar share as a popover.
+    func test49_PerformanceDetail() throws {
+        try requireFixture()
+        launch([feedLoop], environment: ["HANDSTRUDEL_TEST_OPEN_URL": "handstrudel://watch/30000000-0000-0000-0000-000000000001"],
+               fixture: true)
+        guard expect(element("performance-video"), "the linked performance", timeout: 15) else { return }
+        shot("Performance-Detail", settle: 2)
+        let share = app.navigationBars.buttons["Share video"].firstMatch
+        guard tap(share, "the toolbar's share control") else { return }
+        if app.buttons["Challenge a friend"].waitForExistence(timeout: 2) {
+            guard tapMenuItem("Share video", openedFrom: share) else { return }
+        }
+        guard expectShareSheet() else { return }
+        shot("Performance-Detail-Share", settle: 1)
+        dismissPopoverOrSheet()
     }
 
     /// Notification settings, reached from Account settings (the gear menu, or the list in regular width).
@@ -149,7 +228,7 @@ extension ScreenshotSuite {
         shot("Notification-Settings", settle: 1)
     }
 
-    /// Appearance from Account settings: a popover on the row in regular width, today's sheet on iPhone.
+    /// Appearance from Account settings: a popover beside the row in regular width, today's sheet on iPhone.
     func test52_AccountAppearance() throws {
         try requireFixture()
         launch(fixture: true)
@@ -157,6 +236,43 @@ extension ScreenshotSuite {
         XCTAssertTrue(app.openAccountSetting("Appearance", timeout: 10), "opened Appearance")
         guard expect(app.navigationBars["Appearance"], "the appearance picker") else { return }
         shot("Account-Appearance", settle: 1)
+    }
+
+    /// A deep link to a post's comments: a form sheet in regular width, today's sheet on iPhone.
+    func test53_DeepLinkComments() throws {
+        try requireFixture()
+        launch(environment: ["HANDSTRUDEL_TEST_OPEN_URL": "handstrudel://comments/30000000-0000-0000-0000-000000000001"],
+               fixture: true)
+        guard expect(app.staticTexts["Which octave?"], "the linked comments", timeout: 15) else { return }
+        shot("Deep-Link-Comments", settle: 1)
+    }
+
+    /// Username setup with the invite field (`--uitest-invite-setup`, no account needed).
+    func test54_InviteCard() throws {
+        try requireFixture()
+        launch(["--uitest-invite-setup"], fixture: true)
+        guard expect(app.navigationBars["Your profile"], "profile setup with the invite field", timeout: 10) else { return }
+        shot("Invite-Card", settle: 1)
+    }
+
+    /// The invite reward sheet (`--uitest-invite-reward=inviter`).
+    func test55_InviteReward() throws {
+        try requireFixture()
+        launch(["--uitest-invite-reward=inviter"], fixture: true)
+        guard expect(element("invite-reward-done"), "the invite reward", timeout: 10) else { return }
+        shot("Invite-Reward", settle: 1.5)
+    }
+
+    /// Signed in: Account's first clip opens the profile clip player (a full-screen cover).
+    func test65_ProfileClipPlayer() throws {
+        try requireFixture()
+        launch(fixture: true)
+        guard signInToFixtureProfile() else { return }
+        let tiles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Watch "))
+        guard let tile = onScreen(tiles, "a clip tile on Account", timeout: 10) else { return }
+        tile.tap()
+        guard expect(element("performance-video"), "the profile clip player", timeout: 10) else { return }
+        shot("Profile-Clip-Player", settle: 2)
     }
 
     /// Signed in: Account settings as the list (regular) or the open gear menu (compact), then Blocked users.
@@ -179,5 +295,33 @@ extension ScreenshotSuite {
         }
         _ = app.navigationBars.firstMatch.waitForExistence(timeout: 5)
         shot("Blocked-Users", settle: 1)
+    }
+
+    /// Signed in: the rail's More menu, Report: the dialog points at the More button in regular width.
+    func test67_FeedReportDialog() throws {
+        try requireFixture()
+        launch([feedLoop], fixture: true)
+        guard signInToFixtureProfile(), openFixtureFeed() else { return }
+        settleFeed()
+        guard let more = onScreen("feed-more") else { return }
+        more.tap()
+        guard tapMenuItem("Report", openedFrom: more) else { return }
+        guard expect(app.staticTexts["Report this post"], "the report dialog") else { return }
+        shot("Feed-Report-Dialog", settle: 1)
+    }
+
+    /// Signed in: Saved and the activity inbox from the feed header, both form sheets in regular width.
+    func test68_SavedAndActivity() throws {
+        try requireFixture()
+        launch([feedLoop], fixture: true)
+        guard signInToFixtureProfile(), openFixtureFeed() else { return }
+        guard tap(app.buttons["saved-performances"], "saved-performances") else { return }
+        guard expect(app.navigationBars["Saved performances"], "Saved") else { return }
+        shot("Saved", settle: 1.5)
+        guard tap(app.navigationBars["Saved performances"].buttons["Done"], "Done in Saved") else { return }
+        guard app.navigationBars["Saved performances"].waitForNonExistence(timeout: 5),
+              tap(app.buttons["activity-inbox"], "activity-inbox") else { return }
+        guard expect(app.navigationBars["Notifications"], "the activity inbox") else { return }
+        shot("Activity", settle: 1.5)
     }
 }
