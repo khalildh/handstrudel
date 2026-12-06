@@ -1,5 +1,5 @@
 begin;
-select plan(44);
+select plan(64);
 
 insert into auth.users (id, email) values
   ('a7000000-0000-0000-0000-000000000001', 'push-alice@test.dev'),
@@ -48,6 +48,31 @@ select throws_ok($$ select public.register_device_token('not-a-token', 'producti
                  'malformed tokens are rejected');
 select throws_ok($$ select public.register_device_token(repeat('b2', 32), 'staging') $$, '23514', null,
                  'unknown environments are rejected');
+
+-- Android devices register an FCM token: case-sensitive, not hex, and never 'sandbox'.
+select lives_ok($$ select public.register_device_token('fcmBob-AbC_123:APA91b' || repeat('Zz', 40), 'sandbox', 'android') $$,
+                'Bob registers an Android device');
+select is((select token from public.device_tokens where platform = 'android'),
+          'fcmBob-AbC_123:APA91b' || repeat('Zz', 40), 'FCM tokens keep their case');
+select is((select environment from public.device_tokens where platform = 'android'), 'production',
+          'Android devices are always stored as production');
+select throws_ok($$ select public.register_device_token('fcmBob-AbC_123:APA91b' || repeat('Zz', 40), 'production', 'ios') $$,
+                 '23514', null, 'an FCM token is rejected as an iOS token');
+select throws_ok($$ select public.register_device_token(repeat('b2', 10), 'production', 'android') $$, '23514', null,
+                 'an Android token that is too short is rejected');
+select throws_ok($$ select public.register_device_token(repeat('A', 2049), 'production', 'android') $$, '23514', null,
+                 'an Android token that is too long is rejected');
+select throws_ok($$ select public.register_device_token(repeat('b2', 20) || ' x', 'production', 'android') $$, '23514', null,
+                 'an Android token with other characters is rejected');
+select throws_ok($$ select public.register_device_token(repeat('d4', 32), 'production', 'windows') $$, '23514', null,
+                 'unknown platforms are rejected');
+select lives_ok($$ select public.register_device_token(p_token => upper(repeat('b2', 32)), p_environment => 'production') $$,
+                'the two-argument call that iOS 1.0.2 makes still works');
+select is((select platform from public.device_tokens where token = repeat('b2', 32)), 'ios',
+          'a call without a platform registers an iOS device');
+delete from public.device_tokens where platform = 'android';
+select is((select count(*) from public.device_tokens), 1::bigint,
+          'members can remove their own Android token on sign-out');
 delete from public.device_tokens where token = repeat('a1', 32);
 reset role;
 select is((select count(*) from public.device_tokens where token = repeat('a1', 32)), 1::bigint,
@@ -191,6 +216,53 @@ select is((select count(*) from claimed where kind = 'challenge'), 2::bigint,
           'a started challenge reaches devices except its creator and accounts they blocked');
 select is((select challenge_title from claimed where kind = 'challenge' limit 1), 'Lo-fi week', 'challenge pushes carry the title');
 select is((select count(*) from public.claim_push_notifications(100, 'production')), 0::bigint, 'challenges are announced once');
+
+-- ------------------------------------------------------------ Android devices
+update public.notifications set status = 'sent' where status = 'sending';
+-- Dan's only device is an Android phone; Eve has one next to her iPhone. Eve follows Bob again.
+insert into public.device_tokens (token, user_id, environment, platform) values
+  ('fcmDan-AbC_123:APA91b' || repeat('Dd', 40), 'a7000000-0000-0000-0000-000000000004', 'production', 'android'),
+  ('fcmEve-AbC_123:APA91b' || repeat('Ee', 40), 'a7000000-0000-0000-0000-000000000005', 'production', 'android');
+insert into public.follows (follower_id, followee_id) values
+  ('a7000000-0000-0000-0000-000000000005', 'a7000000-0000-0000-0000-000000000002');
+insert into public.videos (id, user_id, video_key, thumb_key) values
+  ('a7100000-0000-0000-0000-000000000004', 'a7000000-0000-0000-0000-000000000002',
+   'videos/a7000000-0000-0000-0000-000000000002/v4', 'thumbs/a7000000-0000-0000-0000-000000000002/t4');
+truncate claimed;
+insert into claimed select * from public.claim_push_notifications(100, 'production');
+select is((select count(*) from claimed where kind = 'following_post'), 3::bigint,
+          'a recipient whose only device is an Android phone is claimed, not skipped');
+select is((select c.tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000004'), '{}'::text[],
+          'Android tokens are not returned as APNs tokens');
+select is((select c.android_tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000004'),
+          array['fcmDan-AbC_123:APA91b' || repeat('Dd', 40)], 'Android tokens are returned in android_tokens');
+select is((select c.tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000005'), array[repeat('e5', 32)],
+          'a recipient with both platforms keeps their APNs tokens in tokens');
+select is((select c.android_tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000005'),
+          array['fcmEve-AbC_123:APA91b' || repeat('Ee', 40)], 'and gets their Android tokens next to them');
+select is((select c.android_tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000001'), '{}'::text[],
+          'a recipient without an Android device gets an empty list');
+
+-- FCM has no sandbox: the APNs environment only filters iOS tokens.
+update public.notifications set status = 'sent' where status = 'sending';
+insert into public.videos (id, user_id, video_key, thumb_key) values
+  ('a7100000-0000-0000-0000-000000000005', 'a7000000-0000-0000-0000-000000000002',
+   'videos/a7000000-0000-0000-0000-000000000002/v5', 'thumbs/a7000000-0000-0000-0000-000000000002/t5');
+truncate claimed;
+insert into claimed select * from public.claim_push_notifications(100, 'sandbox');
+select is((select count(*) from claimed), 2::bigint,
+          'in the sandbox environment only recipients with an Android device or a sandbox iOS token are claimed');
+select is((select c.tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000005'), '{}'::text[],
+          'production iOS tokens are left out of a sandbox claim');
+select is((select c.android_tokens from claimed c join public.notifications n on n.id = c.id
+           where n.recipient_id = 'a7000000-0000-0000-0000-000000000005'),
+          array['fcmEve-AbC_123:APA91b' || repeat('Ee', 40)], 'Android tokens are returned whatever the APNs environment');
 
 -- ------------------------------------------------------------ account deletion
 delete from auth.users where id = 'a7000000-0000-0000-0000-000000000005';

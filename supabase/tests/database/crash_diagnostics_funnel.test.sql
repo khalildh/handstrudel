@@ -1,6 +1,6 @@
 -- Crash diagnostics are insert-only for the app; funnel events follow one allow-list.
 begin;
-select plan(26);
+select plan(29);
 truncate public.app_usage_daily;
 truncate public.app_diagnostics;
 
@@ -91,6 +91,26 @@ select results_eq(
   $$select kind, app_version, summary from public.app_diagnostics order by id$$,
   $$values ('crash', '1.0.2', 'EXC_BAD_ACCESS / SIGSEGV'), ('hang', '1.0.2', null)$$,
   'the service role reads every upload');
+reset role;
+
+-- Android uploads (an uncaught-exception handler and ApplicationExitInfo) use the same table.
+set local role anon;
+select lives_ok($$insert into public.app_diagnostics (kind, platform, app_version, build, os_version, device_model, summary, truncated, payload)
+  values ('crash', 'android', '1.0.2', '3', 'Android 16 (API 36)', 'Google Pixel 9',
+          'java.lang.IllegalStateException at com.handstrudel.ui.MainActivity.onCreate(MainActivity.kt:50)', false,
+          '{"source": "uncaught_exception", "exception": {"type": "java.lang.IllegalStateException", "causes": []},
+            "thread": "main", "frames": ["com.handstrudel.ui.MainActivity.onCreate(MainActivity.kt:50)"]}')$$,
+  'the Android app can upload a crash');
+select throws_ok($$insert into public.app_diagnostics (kind, platform, app_version, build, os_version, device_model, payload)
+  values ('crash', 'windows', '1.0.2', '3', 'Windows 11', 'PC', '{}')$$, '23514',
+  null, 'unknown platforms are rejected');
+reset role;
+
+set local role service_role;
+select results_eq(
+  $$select platform, count(*)::int from public.app_diagnostics group by platform order by platform$$,
+  $$values ('android', 1), ('ios', 2)$$,
+  'Android uploads keep their platform, and uploads that name none are iOS');
 reset role;
 
 select is(

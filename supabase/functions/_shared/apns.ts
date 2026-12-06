@@ -76,7 +76,11 @@ export type ClaimedPush = {
   comment_body: string | null;
   video_caption: string | null;
   challenge_title: string | null;
+  /** The recipient's APNs tokens for the claimed environment. */
   tokens: string[];
+  /** The recipient's FCM tokens. Missing when the function runs against a database from before
+   *  `20261201000000_android_push_tokens.sql`; treated as none. */
+  android_tokens?: string[] | null;
 };
 
 export type PushMessage = {
