@@ -2,8 +2,10 @@ package com.handstrudel.app
 
 /**
  * Hooks into link opening that live outside the navigator (1.0.2 seam S7; 1.0.3 seam F).
- * The navigator's `openLink` asks [instrumentFile], then [inviteCapture], then looks for a
- * performance link: the order of iOS `openSocialLink`. Each hook has one owner; the file is frozen.
+ * The navigator's `openLink` asks [instrumentFile], then [inviteCapture] (whose getter tries the
+ * AI songs hook, [aiSongs], before growth's invite hook), then looks for a performance link: the
+ * order of iOS `openSocialLink` (instrument file, `handstrudel://ai-songs`, invites, posts).
+ * Each hook has one owner; the file is frozen.
  */
 object LinkHooks {
     /**
