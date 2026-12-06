@@ -430,15 +430,22 @@ final class HandStrudelUITests: XCTestCase {
         save.tap()
 
         // The export either opens the Files picker or reports why it couldn't.
-        // The editor has no Cancel, Move or Save button of its own; once the picker's sheet is up,
-        // the editor's bar is covered even if the picker's own controls aren't visible to the test.
+        // The editor has no Cancel, Move or Save button of its own, so any of them is the picker.
+        // The picker runs out of process and its controls aren't always visible to the test; then
+        // the only sign is the editor being covered, which counts only once the export has
+        // finished (no progress indicator) and the editor itself is still there underneath.
         let picker = [app.buttons["Cancel"], app.buttons["Move"], app.buttons["Save"]]
         let failure = app.alerts["Couldn't save audio"]
+        let progress = element("draft-export-progress")
         let deadline = Date().addingTimeInterval(30)
         var pickerShown = false
         while Date() < deadline {
             if failure.exists { break }
-            if picker.contains(where: \.exists) || !(editorBar.exists && editorBar.isHittable) {
+            if picker.contains(where: \.exists) {
+                pickerShown = true
+                break
+            }
+            if !progress.exists, editorBar.exists, !editorBar.isHittable, app.alerts.count == 0 {
                 pickerShown = true
                 break
             }

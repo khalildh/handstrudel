@@ -807,7 +807,6 @@ private struct RecordingDraftEditor: View {
         }
         .buttonStyle(.bordered)
         .disabled(!canExport)
-        .accessibilityLabel("Save audio")
         .accessibilityHint("Saves the trimmed take's sound as an M4A file in Files.")
         .accessibilityIdentifier("draft.saveAudio")
     }

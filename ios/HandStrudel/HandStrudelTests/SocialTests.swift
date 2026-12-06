@@ -2394,6 +2394,35 @@ final class SocialTests: XCTestCase {
         XCTAssertTrue(video.isEmpty)
     }
 
+    /// A half-speed take saved through "Save audio" plays back at normal tempo, like every other export.
+    @MainActor
+    func testSaveAudioExportsAHalfSpeedTakeAtNormalTempo() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let drafts = RecordingDrafts(directory: directory)
+        var draft = try drafts.begin(instrument: "Violin", mode: "Scale", halfSpeed: true)
+        let sample = try AISongUITestScenario.makeSampleTake(seconds: 4)
+        try FileManager.default.moveItem(at: sample, to: drafts.videoURL(for: draft.id))
+        try drafts.complete(draft)
+        draft.trimStart = 1
+        draft.trimEnd = 3
+        try drafts.saveTrim(draft)
+        XCTAssertEqual(draft.outputScale, 0.5)
+
+        let saved = try await drafts.makeExport(for: draft, audioOnly: true, fileName: draft.audioFileName)
+        defer { saved.remove() }
+        XCTAssertEqual(saved.url.pathExtension, "m4a")
+        XCTAssertTrue(saved.url.lastPathComponent.hasPrefix("Violin take "))
+        let asset = AVURLAsset(url: saved.url)
+        let duration = try await asset.load(.duration).seconds
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        // Two seconds of half-speed recording are one second at normal tempo.
+        XCTAssertEqual(duration, 1, accuracy: 0.1)
+        XCTAssertFalse(audio.isEmpty)
+        XCTAssertTrue(video.isEmpty)
+    }
+
     @MainActor
     func testPrivateDraftRenamePersistsWithoutChangingTrimOrVideo() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
