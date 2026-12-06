@@ -3108,6 +3108,7 @@ struct PagedFeed<Cell: View>: UIViewRepresentable {
         private var pendingBoundary: (videoID: UUID, step: Int)?
         private var renderedIDs: [UUID] = []
         private var renderedPage = 0
+        private var scrolledSize: CGSize = .zero
         private var pendingUpdate: Task<Void, Never>?
         init(_ parent: PagedFeed) {
             self.parent = parent
@@ -3248,6 +3249,19 @@ struct PagedFeed<Cell: View>: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ sv: UIScrollView) {
+            // A change of the feed's size (iPad: the inspector opening beside the clip, a split view resizing)
+            // moves the offset while a tap is still tracking; that is not the user paging.
+            let resized = sv.bounds.size != scrolledSize
+            scrolledSize = sv.bounds.size
+            guard !resized || sv.isDragging else {
+                if let cv = sv as? UICollectionView, !sv.isDecelerating {
+                    DispatchQueue.main.async { [weak self, weak cv] in
+                        guard let self, let cv, !cv.isDragging, !cv.isDecelerating else { return }
+                        self.align(cv)
+                    }
+                }
+                return
+            }
             guard sv.isTracking || sv.isDragging || sv.isDecelerating else { return }
             selectVisiblePage(in: sv)
         }

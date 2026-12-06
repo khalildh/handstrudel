@@ -43,6 +43,21 @@ extension ScreenshotSuite {
         print("SOCIAL-FEED-STATE \(moment): \(value) bars=\(bars)")
     }
 
+    /// Waits (without failing) until the feed probe reads the same for a second: the window's first layout,
+    /// and in wide windows the comments column, have settled before a test taps the clip's controls.
+    func settleFeed(timeout: TimeInterval = 6) {
+        let probe = element("feed-layout-probe")
+        guard probe.waitForExistence(timeout: 2) else { return }
+        let deadline = Date().addingTimeInterval(timeout)
+        var last = probe.value as? String
+        var since = Date()
+        while Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.25)
+            let now = probe.value as? String
+            if now != last { last = now; since = Date() } else if Date().timeIntervalSince(since) >= 1 { return }
+        }
+    }
+
     func onScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
         onScreen(app.descendants(matching: .any).matching(identifier: identifier), identifier, file: file, line: line)
     }
@@ -52,6 +67,7 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
+        settleFeed()
         guard let sound = onScreen("feed-sound-options") else { return }
         logFeedState("before the tap")
         sound.tap()
@@ -66,6 +82,7 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
+        settleFeed()
         let names = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "@"))
         guard let name = onScreen(names, "the creator's name") else { return }
         logFeedState("before the tap")
