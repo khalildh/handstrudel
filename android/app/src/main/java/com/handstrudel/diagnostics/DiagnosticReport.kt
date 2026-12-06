@@ -29,7 +29,8 @@ data class ExitScan(val rows: List<JsonObject>, val lastSeen: Long)
  *
  * Privacy: a row carries class names and stack frames only. It never carries an exception
  * message (messages can contain user text such as a custom scale name), an account id or a
- * device id.
+ * device id. An ANR's trace is stored without the per-install parts of its file paths
+ * ([scrubTrace]), which would otherwise be the same in every report of one install.
  */
 object DiagnosticReport {
     /**
@@ -79,7 +80,7 @@ object DiagnosticReport {
      */
     fun exitRow(exit: ExitRecord, device: DiagnosticsDevice): JsonObject? = when (exit.reason) {
         ApplicationExitInfo.REASON_ANR -> {
-            val section = exit.trace?.let(::mainThreadSection)
+            val section = exit.trace?.let(::mainThreadSection)?.let(::scrubTrace)
             val frames = section?.let(::framesFromTrace).orEmpty().take(MAX_FRAMES)
             val payload = buildJsonObject {
                 put("source", SOURCE_EXIT)
@@ -217,6 +218,31 @@ object DiagnosticReport {
         val end = (start + 1 until lines.size).firstOrNull { lines[it].isBlank() } ?: lines.size
         return lines.subList(start, end).joinToString("\n")
     }
+
+    /**
+     * A trace section without what ties it to one install or one phone. Native frames name the
+     * file their code is in, and for anything installed that path has parts the system made up
+     * for this install and keeps for its lifetime:
+     *
+     * * `/data/app/~~<random>==/<package>-<random>==/…` (one directory, `<package>-<random>`,
+     *   before Android 11) becomes `/data/app/<package>/…`;
+     * * an app moved to adopted storage sits under `/mnt/expand/<volume id>/`, which is laid
+     *   out like `/data/` and becomes that;
+     * * `/data/user/<user number>/…` and `/data/user_de/<user number>/…` become `/data/data/…`.
+     *
+     * The same values in every report of an install would link its rows together, which a row
+     * must not do (no device id). Package and library names stay; they are what a reader needs.
+     */
+    fun scrubTrace(section: String): String = section
+        .replace(ADOPTED_VOLUME, "/data/")
+        .replace(INSTALL_DIR, "/data/app/\$1/")
+        .replace(USER_DATA_DIR, "/data/data/")
+
+    private val ADOPTED_VOLUME = Regex("""/mnt/expand/[^/\s]+/""")
+    // The package is what comes before the first '-': a package name has none, and the random
+    // part after it (URL-safe base64) may.
+    private val INSTALL_DIR = Regex("""/data/app/(?:~~[^/\s]+/)?([^/\s-]+)-[^/\s]+/""")
+    private val USER_DATA_DIR = Regex("""/data/user(?:_de)?/\d+/""")
 
     /** The JVM frames (`  at class.method(File.kt:12)`) of a trace section, top of stack first. */
     fun framesFromTrace(section: String): List<String> =

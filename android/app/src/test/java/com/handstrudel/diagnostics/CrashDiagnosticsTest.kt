@@ -1,5 +1,8 @@
 package com.handstrudel.diagnostics
 
+import com.handstrudel.app.DefaultAppAnalytics
+import com.handstrudel.app.InMemoryPrefsStore
+import com.handstrudel.app.StoreBackedAppPrefs
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -255,6 +258,65 @@ class CrashDiagnosticsTest {
         assertFalse("anrTrace" in unreadable.payload())
     }
 
+    @Test fun anAnrTraceCarriesNothingThatIsTheSameForEveryReportOfOneInstall() {
+        // The main thread was in native code: the system's trace names each library by its path,
+        // and for installed code that path has random parts that stay for the life of the install.
+        val row = DiagnosticReport.exitRow(ExitRecord(reasonAnr, 1_000, NATIVE_ANR_TRACE), device)!!
+        val trace = row.payload().string("anrTrace")
+        for (identifying in listOf("~~", "==", "Zx8Qk1", "9aBcD", "Qq7", "Rr8", "Aa1", "Bb2", "2f1c9a3e", "/user/10/", "/mnt/expand")) {
+            assertFalse(identifying, row.toString().contains(identifying))
+        }
+        // What a reader needs is still there: which library, in which package.
+        val native = trace.lines().filter { it.trim().startsWith("native:") }.map { it.substringAfter("  /").substringBefore(" (") }
+        assertEquals(
+            listOf(
+                "apex/com.android.runtime/lib64/bionic/libc.so",
+                "data/app/com.handstrudel.app/lib/arm64/libhandstrudel_core.so",
+                "data/app/com.handstrudel.app/oat/arm64/base.odex",
+                "data/app/com.google.android.webview/base.apk!libwebviewchromium.so",
+                "data/data/com.handstrudel.app/code_cache/startup.so",
+                "data/app/com.handstrudel.app/lib/arm64/libsynth.so",
+            ),
+            native,
+        )
+        assertTrue(trace, trace.contains("(hs_engine_render+128) (BuildId: 77aa)"))
+        assertEquals(
+            listOf(
+                "com.handstrudel.engine.NativeBridge.render(Native method)",
+                "com.handstrudel.engine.HandStrudelEngine.tick(HandStrudelEngine.kt:412)",
+                "android.os.Looper.loop(Looper.java:294)",
+            ),
+            row.frames(),
+        )
+        assertEquals("ANR at com.handstrudel.engine.NativeBridge.render(Native method)", row.string("summary"))
+    }
+
+    @Test fun scrubbingATrace() {
+        // Android 11+: two random directories. Before that: one, or a counter.
+        assertEquals("/data/app/com.handstrudel.app/base.apk", DiagnosticReport.scrubTrace("/data/app/~~a_B-c==/com.handstrudel.app-d-E_f==/base.apk"))
+        assertEquals("/data/app/com.handstrudel.app/lib/arm/libx.so", DiagnosticReport.scrubTrace("/data/app/com.handstrudel.app-Xy_z-AbC==/lib/arm/libx.so"))
+        assertEquals("/data/app/com.handstrudel.app/base.apk", DiagnosticReport.scrubTrace("/data/app/com.handstrudel.app-1/base.apk"))
+        // The app's data directory, for any Android user and on adopted storage.
+        assertEquals("/data/data/com.handstrudel.app/x.so", DiagnosticReport.scrubTrace("/data/user/0/com.handstrudel.app/x.so"))
+        assertEquals("/data/data/com.handstrudel.app/x.so", DiagnosticReport.scrubTrace("/data/user_de/11/com.handstrudel.app/x.so"))
+        assertEquals("/data/data/com.handstrudel.app/x.so", DiagnosticReport.scrubTrace("/mnt/expand/2f1c9a3e-7b44/user/0/com.handstrudel.app/x.so"))
+        // System code has no per-install path and is left as it is.
+        for (system in listOf(
+            "/apex/com.android.art/lib64/libart.so (art::DumpNativeStack+108)",
+            "/system/lib64/libutils.so (android::Looper::pollInner(int)+184)",
+            "/system/framework/arm64/boot-framework.oat (android.os.MessageQueue.nativePollOnce+140)",
+            "/product/app/webview-stub/webview-stub.apk",
+            "/memfd:jit-cache (deleted) (com.handstrudel.Loop.run+12)",
+            "at com.handstrudel.data.app.Foo-Bar.baz(Foo.kt:1)",
+        )) {
+            assertEquals(system, DiagnosticReport.scrubTrace(system))
+        }
+        // Once is enough, and a trace without native frames comes through untouched.
+        val scrubbed = DiagnosticReport.scrubTrace(NATIVE_ANR_TRACE)
+        assertEquals(scrubbed, DiagnosticReport.scrubTrace(scrubbed))
+        assertEquals(ANR_TRACE, DiagnosticReport.scrubTrace(ANR_TRACE))
+    }
+
     @Test fun aNativeCrashBecomesACrash() {
         val row = DiagnosticReport.exitRow(ExitRecord(reasonCrashNative, 1_000), device)!!
         assertEquals("crash", row.string("kind"))
@@ -492,6 +554,157 @@ class CrashDiagnosticsTest {
         }
     }
 
+    // ---- a launch -----------------------------------------------------------------------
+
+    private fun sentRows(network: Network) = network.requests.flatMap { Json.parseToJsonElement(it.body).jsonArray.map { row -> row.jsonObject } }
+
+    @Test fun theFirstLaunchRemembersTheBuildAndReportsNothingOlder() {
+        val (store, _) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore()
+        val asked = mutableListOf<Long?>()
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 9_000) { since ->
+            asked += since
+            listOf(ExitRecord(reasonCrashNative, 3_000), ExitRecord(reasonAnr, 2_000, ANR_TRACE))
+        }
+        assertEquals("no earlier launch to count from", listOf<Long?>(null), asked)
+        assertTrue("exits of builds that did not record their version are not reported", network.requests.isEmpty())
+        assertEquals("9000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+        assertEquals("1.0.2", state.getString(CrashDiagnostics.LAST_VERSION_KEY))
+        assertEquals("3", state.getString(CrashDiagnostics.LAST_BUILD_KEY))
+    }
+
+    @Test fun anExitSinceTheLastLaunchIsReportedWithTheBuildThatDied() {
+        val (store, _) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore()
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 2_000) { emptyList() }
+        assertEquals("2000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+
+        // 1.0.2 (3) crashed twice, then the app was updated; 1.0.3 (4) is what starts now.
+        val updated = device.copy(appVersion = "1.0.3", build = "4")
+        val exits = listOf(
+            ExitRecord(reasonCrashNative, 5_000),
+            ExitRecord(reasonAnr, 4_000, ANR_TRACE),
+            ExitRecord(reasonUserRequested, 3_000),
+            ExitRecord(reasonCrashNative, 1_000), // before the launch that started counting
+        )
+        val asked = mutableListOf<Long?>()
+        CrashDiagnostics.onLaunch(state, updated, uploader(store, network), now = 9_000) { since ->
+            asked += since
+            exits
+        }
+        assertEquals(listOf<Long?>(2_000), asked)
+        val rows = sentRows(network)
+        assertEquals("oldest first", listOf("hang", "crash"), rows.map { it.string("kind") })
+        assertEquals(listOf("1.0.2", "1.0.2"), rows.map { it.string("app_version") })
+        assertEquals(listOf("3", "3"), rows.map { it.string("build") })
+        assertEquals("the newest exit", "5000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+        assertEquals("1.0.3", state.getString(CrashDiagnostics.LAST_VERSION_KEY))
+        assertEquals("4", state.getString(CrashDiagnostics.LAST_BUILD_KEY))
+
+        // The system still lists the same exits at the next launch: nothing is reported twice.
+        CrashDiagnostics.onLaunch(state, updated, uploader(store, network), now = 10_000) { exits }
+        assertEquals(1, network.requests.size)
+        assertEquals("5000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+    }
+
+    @Test fun aLaunchWithoutNewExitsStillUploadsWhatACrashLeftBehind() {
+        val (store, _) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore().apply { putString(CrashDiagnostics.LAST_EXIT_KEY, "2000") }
+        store.append(row(1)) // written by the uncaught-exception handler as the last process died
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 9_000) { listOf(ExitRecord(reasonCrash, 5_000)) }
+        assertEquals(listOf(row(1)), sentRows(network))
+        assertEquals(0, store.count())
+        assertEquals("the JVM crash's exit record is seen, not reported again", "5000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+    }
+
+    @Test fun beforeAndroid11ThereAreNoExitRecords() {
+        val (store, _) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore()
+        store.append(row(1))
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 9_000, exits = null)
+        assertEquals("the handler's row is still uploaded", listOf(row(1)), sentRows(network))
+        assertNull(state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+        assertEquals("1.0.2", state.getString(CrashDiagnostics.LAST_VERSION_KEY))
+        assertEquals("3", state.getString(CrashDiagnostics.LAST_BUILD_KEY))
+    }
+
+    @Test fun optedOutALaunchSendsNothingAndKeepsNothing() {
+        val (store, file) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore().apply { putString(CrashDiagnostics.LAST_EXIT_KEY, "2000") }
+        store.append(row(1))
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network, optedIn = false), now = 9_000) {
+            listOf(ExitRecord(reasonCrashNative, 5_000))
+        }
+        assertTrue(network.requests.isEmpty())
+        assertFalse(file.exists())
+        // Opting in later does not bring back what happened while opted out.
+        assertEquals("5000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 10_000) { listOf(ExitRecord(reasonCrashNative, 5_000)) }
+        assertTrue(network.requests.isEmpty())
+    }
+
+    @Test fun aDamagedTimestampCountsAsAFirstLaunch() {
+        val (store, _) = store()
+        val network = Network()
+        val state = InMemoryPrefsStore().apply { putString(CrashDiagnostics.LAST_EXIT_KEY, "yesterday") }
+        CrashDiagnostics.onLaunch(state, device, uploader(store, network), now = 9_000) { listOf(ExitRecord(reasonCrashNative, 5_000)) }
+        assertTrue(network.requests.isEmpty())
+        assertEquals("9000", state.getString(CrashDiagnostics.LAST_EXIT_KEY))
+    }
+
+    // ---- the opt-in ---------------------------------------------------------------------
+
+    @Test fun theOptInIsReadTheWayTheUsageAnalyticsSwitchWritesIt() {
+        // Diagnostics read the switch straight from the app's preferences (they start before
+        // `AppServices`, and run in the crash handler). The key and the encoding must be the
+        // ones `StoreBackedAppPrefs` uses, or reporting silently stops, or starts unasked.
+        val store = InMemoryPrefsStore()
+        assertFalse("never switched on: off", CrashDiagnostics.optedIn(store))
+        val prefs = StoreBackedAppPrefs(store)
+        assertFalse(prefs.appUsageAnalyticsEnabled.value)
+
+        prefs.setAppUsageAnalyticsEnabled(true)
+        assertTrue(CrashDiagnostics.optedIn(store))
+        assertEquals("true", store.getString("appUsageAnalyticsEnabled"))
+        assertEquals("appUsageAnalyticsEnabled", DefaultAppAnalytics.OPT_IN_KEY)
+
+        prefs.setAppUsageAnalyticsEnabled(false)
+        assertFalse(CrashDiagnostics.optedIn(store))
+    }
+
+    @Test fun whateverIsStoredDiagnosticsAndTheSwitchAgree() {
+        for (raw in listOf(null, "true", "false", "TRUE", "True", "1", "yes", "", " true")) {
+            val store = InMemoryPrefsStore()
+            store.putString(DefaultAppAnalytics.OPT_IN_KEY, raw)
+            val shown = StoreBackedAppPrefs(store).appUsageAnalyticsEnabled.value
+            assertEquals("stored: $raw", shown, CrashDiagnostics.optedIn(store))
+            assertEquals("stored: $raw", raw == "true", shown)
+        }
+    }
+
+    @Test fun theUploaderFollowsTheSwitchThroughTheSamePreferences() {
+        val (store, file) = store()
+        val network = Network()
+        val appPrefs = InMemoryPrefsStore()
+        val prefs = StoreBackedAppPrefs(appPrefs)
+        val uploader = DiagnosticsUploader({ backend }, { CrashDiagnostics.optedIn(appPrefs) }, store, network::send)
+
+        store.append(row(1))
+        uploader.flushPending()
+        assertTrue("off by default: nothing is sent", network.requests.isEmpty())
+        assertFalse("and what was waiting is deleted", file.exists())
+
+        prefs.setAppUsageAnalyticsEnabled(true)
+        store.append(row(2))
+        uploader.flushPending()
+        assertEquals(listOf(row(2)), sentRows(network))
+    }
+
     // ---- the handler --------------------------------------------------------------------
 
     @Test fun theHandlerRecordsThenHandsOverToThePreviousHandler() {
@@ -553,6 +766,33 @@ class CrashDiagnosticsTest {
             |"Signal Catcher" daemon prio=10 tid=6 Runnable
             |  | group="system" sCount=0 ucsCount=0 flags=0 obj=0x12c401a8 self=0xb400007a2d
             |  native: #00 pc 000000000053a6e0  /apex/com.android.art/lib64/libart.so (art::DumpNativeStack+108)
+            |
+        """.trimMargin()
+
+        /** The same, with the main thread blocked in native code: its block lists library paths. */
+        val NATIVE_ANR_TRACE = """
+            |----- pid 12345 at 2026-12-01 10:00:00.000000000+0000 -----
+            |Cmd line: com.handstrudel.app
+            |
+            |DALVIK THREADS (25):
+            |"main" prio=5 tid=1 Native
+            |  | group="main" sCount=1 ucsCount=0 flags=1 obj=0x72a3b0e8 self=0xb400007a2c
+            |  | sysTid=12345 nice=-10 cgrp=top-app sched=0/0 handle=0x7b5e9f84f8
+            |  | state=S schedstat=( 1 2 3 ) utm=1 stm=1 core=2 HZ=100
+            |  | stack=0x7fd1c3a000-0x7fd1c3c000 stackSize=8188KB
+            |  | held mutexes=
+            |  native: #00 pc 000000000009c5a8  /apex/com.android.runtime/lib64/bionic/libc.so (__futex_wait_ex+8) (BuildId: 5a1b)
+            |  native: #01 pc 00000000000d1234  /data/app/~~Zx8Qk1_abc-DEFgh==/com.handstrudel.app-9aBcD_eF-gHiJ==/lib/arm64/libhandstrudel_core.so (hs_engine_render+128) (BuildId: 77aa)
+            |  native: #02 pc 0000000000001234  /data/app/~~Zx8Qk1_abc-DEFgh==/com.handstrudel.app-9aBcD_eF-gHiJ==/oat/arm64/base.odex (com.handstrudel.engine.NativeBridge.render+84)
+            |  native: #03 pc 0000000000005678  /data/app/~~Qq7==/com.google.android.webview-Rr8==/base.apk!libwebviewchromium.so (offset 0x1000)
+            |  native: #04 pc 0000000000009abc  /data/user/10/com.handstrudel.app/code_cache/startup.so (fn+4)
+            |  native: #05 pc 000000000000def0  /mnt/expand/2f1c9a3e-7b44-4c0d-9e1a-5d6f7a8b9c0d/app/~~Aa1==/com.handstrudel.app-Bb2==/lib/arm64/libsynth.so (render+8)
+            |  at com.handstrudel.engine.NativeBridge.render(Native method)
+            |  at com.handstrudel.engine.HandStrudelEngine.tick(HandStrudelEngine.kt:412)
+            |  at android.os.Looper.loop(Looper.java:294)
+            |
+            |"Signal Catcher" daemon prio=10 tid=6 Runnable
+            |  | group="system" sCount=0 ucsCount=0 flags=0 obj=0x12c401a8 self=0xb400007a2d
             |
         """.trimMargin()
     }

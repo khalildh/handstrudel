@@ -37,10 +37,9 @@ import kotlin.system.exitProcess
  * to Usage Analytics, and nothing carries an exception message, an account id or a device id.
  */
 object CrashDiagnostics {
-    private const val APP_PREFS = "app"
-    private const val LAST_EXIT_KEY = "diagnosticsLastExitTimestamp"
-    private const val LAST_VERSION_KEY = "diagnosticsLastAppVersion"
-    private const val LAST_BUILD_KEY = "diagnosticsLastBuild"
+    internal const val LAST_EXIT_KEY = "diagnosticsLastExitTimestamp"
+    internal const val LAST_VERSION_KEY = "diagnosticsLastAppVersion"
+    internal const val LAST_BUILD_KEY = "diagnosticsLastBuild"
     private const val MAX_EXITS = 16
     private const val MAX_TRACE_BYTES = 1_000_000
 
@@ -99,18 +98,36 @@ object CrashDiagnostics {
     }
 
     private fun onLaunch(app: Application, uploader: DiagnosticsUploader, isOptedIn: () -> Boolean) {
+        // Process exits are recorded by the system from Android 11 on.
+        val exits: ((Long?) -> List<ExitRecord>)? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            { since -> recentExits(app, since, readTraces = isOptedIn()) }
+        } else {
+            null
+        }
         // Our own keys in the app's preferences file (`AppPrefs` is frozen and does not know them).
-        val state: PrefsStore = SharedPrefsStore(app, APP_PREFS)
-        val current = device()
-        val rows = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        onLaunch(SharedPrefsStore(app), device(), uploader, System.currentTimeMillis(), exits)
+    }
+
+    /**
+     * What every launch does, without the framework: report the exits the system recorded since
+     * the last launch ([exits] gets the timestamp seen then; null before Android 11), remember
+     * where that list ends and which build is running now, and upload.
+     */
+    internal fun onLaunch(
+        state: PrefsStore,
+        current: DiagnosticsDevice,
+        uploader: DiagnosticsUploader,
+        now: Long,
+        exits: ((since: Long?) -> List<ExitRecord>)?,
+    ) {
+        val rows = if (exits != null) {
             // The process that ended ran the build saved at the previous launch.
             val previous = current.copy(
                 appVersion = state.getString(LAST_VERSION_KEY) ?: current.appVersion,
                 build = state.getString(LAST_BUILD_KEY) ?: current.build,
             )
             val lastSeen = state.getString(LAST_EXIT_KEY)?.toLongOrNull()
-            val exits = recentExits(app, since = lastSeen, readTraces = isOptedIn())
-            val scan = DiagnosticReport.exitRows(exits, lastSeen, System.currentTimeMillis(), previous)
+            val scan = DiagnosticReport.exitRows(exits(lastSeen), lastSeen, now, previous)
             state.putString(LAST_EXIT_KEY, scan.lastSeen.toString())
             scan.rows
         } else {
@@ -163,10 +180,16 @@ object CrashDiagnostics {
 
     /**
      * The Usage Analytics switch, read from the app's preferences file directly: this runs before
-     * `AppServices` exists, and in the crash handler. Same file and key as `StoreBackedAppPrefs`.
+     * `AppServices` exists, and in the crash handler. `SharedPrefsStore(context)` is the file
+     * `AppServices` gives `StoreBackedAppPrefs`.
      */
-    private fun optedIn(context: Context): Boolean =
-        context.getSharedPreferences(APP_PREFS, Context.MODE_PRIVATE).getString(DefaultAppAnalytics.OPT_IN_KEY, null) == "true"
+    private fun optedIn(context: Context): Boolean = optedIn(SharedPrefsStore(context))
+
+    /**
+     * On only for the exact value `StoreBackedAppPrefs` writes for "on" under the key the
+     * Usage Analytics switch uses. Unset (never asked) and anything else are off.
+     */
+    internal fun optedIn(appPrefs: PrefsStore): Boolean = appPrefs.getString(DefaultAppAnalytics.OPT_IN_KEY) == "true"
 }
 
 /**
