@@ -5,8 +5,8 @@ import { sameSecret } from "../apns.ts";
 import { sniffAudio } from "./media-sniff.ts";
 import { readWav } from "./source-audio.ts";
 import {
-  type AISongProvider, type AISongRequest, type AISongStorage, type ClaimedJob, type Logger, type ProviderState,
-  AISongError, jobPrefix, sourceKey, versionKey, withTimeout,
+  type AISongProvider, type AISongRequest, type AISongStorage, type ClaimedJob, type EmbedMeta, type Logger,
+  type ProviderResult, type ProviderState, AISongError, ProviderCallError, jobPrefix, sourceKey, versionKey, withTimeout,
 } from "./types.ts";
 
 /** The time limit of one provider call, unless the adapter declares its own for submit (6.4). */
@@ -27,6 +27,7 @@ export const RECOVER_GIVE_UP_SECONDS = 5 * 60;
 /** Lifetime of a link a provider may fetch the source from. */
 export const SOURCE_LINK_SECONDS = 15 * 60;
 
+export type UnpublishItem = { provider: "fake" | "suno"; clip_id: string; reason: "deleted" | "reported" };
 export type ReleaseOutcome = "wait" | "not_accepted" | "continue" | "unknown" | "copy_failed";
 export type GateAnswer = "go" | "stop" | "unavailable" | "canceled";
 
@@ -38,7 +39,12 @@ export type WorkerDb = {
   release(jobId: string, claim: string, delaySeconds: number, outcome: ReleaseOutcome, state?: ProviderState | null): Promise<boolean>;
   reserveResult(jobId: string, claim: string, providerResultId: string): Promise<number | null>;
   recordResult(jobId: string, claim: string, n: number, contentType: string, bytes: number, seconds: number | null): Promise<boolean>;
+  /** An embed version (15.10): the provider's metadata instead of a stored file. */
+  recordEmbedResult(jobId: string, claim: string, n: number, seconds: number | null, embed: EmbedMeta): Promise<boolean>;
   finish(jobId: string, claim: string, status: "ready" | "failed", failure: string | null, nothingStarted?: boolean): Promise<boolean>;
+  /** Due unpublish work (delete, report), leased for two minutes; one job's only when `jobId` is set. */
+  unpublishClaim(jobId: string | null, limit: number): Promise<UnpublishItem[]>;
+  unpublishDone(provider: string, clipId: string, ok: boolean, error: string | null): Promise<void>;
   pause(reason: string): Promise<void>;
   sweep(limit: number): Promise<{ sources: { job: string; key: string }[]; prefixes: { job: string; prefix: string }[] }>;
   swept(jobIds: string[], what: "source" | "all"): Promise<void>;
@@ -106,7 +112,7 @@ const errorKind = (error: unknown) => (error instanceof Error ? error.name : "un
 async function stepFor(deps: AdvanceDeps, job: ClaimedJob): Promise<string> {
   const provider = deps.provider(job.provider);
   if (job.status === "queued" && !job.submit_started) {
-    if (!provider || !provider.ready()) {
+    if (!provider || !(await isReady(provider))) {
       await finish(deps, job, "failed", "unavailable", true);
       return "unavailable";
     }
@@ -124,6 +130,15 @@ async function stepFor(deps: AdvanceDeps, job: ClaimedJob): Promise<string> {
     return "poll_no_provider";
   }
   return await poll(deps, job, provider, job.provider_job_id);
+}
+
+/** `ready()` may ask the database (Suno's sign-in): an error or a hang counts as not ready. */
+export async function isReady(provider: AISongProvider): Promise<boolean> {
+  try {
+    return await withTimeout(Promise.resolve(provider.ready()), PROVIDER_TIMEOUT_MS, "provider ready");
+  } catch {
+    return false;
+  }
 }
 
 async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider): Promise<string> {
@@ -150,6 +165,7 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
     instrumental: job.instrumental,
     callbackUrl: null,
     signal: AbortSignal.timeout(submitTimeoutFor(provider)),
+    attempt: attempts,
   };
 
   let outcome;
@@ -177,6 +193,17 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
         deps.log({ event: "ai_song.provider_no_credit", job: job.id, provider: provider.name });
         await finish(deps, job, "failed", "provider_error", true);
         return "no_credit";
+      }
+      if (outcome.reason === "quota") {
+        // The provider's own daily quota: the same answer as our daily cap, uncharged.
+        await finish(deps, job, "failed", "daily_cap", true);
+        return "provider_quota";
+      }
+      if (outcome.reason === "unavailable") {
+        // The provider sign-in is gone or the plan refuses: nothing was started, uncharged.
+        deps.log({ event: "ai_song.provider_unavailable", job: job.id, provider: provider.name });
+        await finish(deps, job, "failed", "unavailable", true);
+        return "provider_unavailable";
       }
       if (attempts >= MAX_NOT_ACCEPTED) {
         await finish(deps, job, "failed", "provider_error", true);
@@ -214,7 +241,10 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
 async function recover(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider): Promise<string> {
   let found: { providerJobId: string } | null;
   try {
-    found = await withTimeout(provider.recover(job.id), PROVIDER_TIMEOUT_MS, "provider recover");
+    found = await withTimeout(provider.recover(job.id, {
+      state: job.provider_state, attempt: Math.max(1, job.submit_attempts), stylePrompt: job.style_prompt ?? "",
+      instrumental: job.instrumental,
+    }), PROVIDER_TIMEOUT_MS, "provider recover");
   } catch {
     if ((job.submit_age_seconds ?? 0) > RECOVER_GIVE_UP_SECONDS) {
       await finish(deps, job, "failed", "provider_error");
@@ -263,6 +293,7 @@ async function poll(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider
 
   let key: string | null = null;
   try {
+    if (next.embed) return await publish(deps, job, provider, providerJobId, next, next.embed);
     const n = await deps.db.reserveResult(job.id, job.claim, next.id);
     if (n === null) throw new Error("no version slot");
     const bytes = await withTimeout(
@@ -303,6 +334,31 @@ async function poll(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider
   }
 }
 
+/** An embed result (15.10): made playable at the provider, then recorded with its metadata. Nothing
+ *  is downloaded. A failure throws into the copy-failure path of `poll`. */
+async function publish(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider, providerJobId: string,
+                       result: ProviderResult, embed: EmbedMeta): Promise<string> {
+  const n = await deps.db.reserveResult(job.id, job.claim, result.id);
+  if (n === null) throw new Error("no version slot");
+  const published = provider.publishResult
+    ? await withTimeout(provider.publishResult(providerJobId, result), PROVIDER_TIMEOUT_MS, "provider publish")
+    : { kind: "published" as const };
+  if (published.kind === "pending") {
+    await deps.db.release(job.id, job.claim, Math.min(3600, Math.max(1, Math.round(published.retryAfterSeconds))), "wait");
+    return "publish_pending";
+  }
+  const recorded = await deps.db.recordEmbedResult(job.id, job.claim, n, result.seconds, embed);
+  if (!recorded) {
+    // The job was deleted, finished or timed out meanwhile: the song must not stay public.
+    if (provider.unpublish) {
+      await withTimeout(provider.unpublish(result.id), PROVIDER_TIMEOUT_MS, "provider unpublish").catch(() => {});
+    }
+    return "publish_discarded";
+  }
+  await deps.db.release(job.id, job.claim, 0, "wait");
+  return "published";
+}
+
 async function finish(deps: AdvanceDeps, job: ClaimedJob, status: "ready" | "failed", failure: string | null,
                       nothingStarted = false): Promise<boolean> {
   const done = await deps.db.finish(job.id, job.claim, status, failure, nothingStarted);
@@ -339,11 +395,39 @@ export async function runWorker(deps: AdvanceDeps, budgetMs = 40_000): Promise<{
     if (!result.job) break;
     steps++;
   }
+  await unpublishDue(deps, null).catch((error) => {
+    deps.log({ event: "ai_song.unpublish_failed", step: errorKind(error) });
+  });
   const swept = await sweep(deps).catch((error) => {
     deps.log({ event: "ai_song.sweep_failed", step: errorKind(error) });
     return 0;
   });
   return { steps, swept };
+}
+
+/** Makes deleted and reported embed songs private again at their provider (15.10): the queue of
+ *  `ai_song_unpublish`, best effort, retried with backoff by SQL. */
+export async function unpublishDue(deps: AdvanceDeps, jobId: string | null, limit = 10): Promise<number> {
+  const due = await deps.db.unpublishClaim(jobId, limit);
+  let done = 0;
+  for (const item of due) {
+    const provider = deps.provider(item.provider);
+    let ok = false;
+    let error: string | null = null;
+    try {
+      if (!provider) throw new Error("no provider");
+      if (provider.unpublish) {
+        await withTimeout(provider.unpublish(item.clip_id), PROVIDER_TIMEOUT_MS, "provider unpublish");
+      }
+      ok = true;
+      done++;
+    } catch (e) {
+      error = (e instanceof ProviderCallError ? e.code : errorKind(e)).slice(0, 60);
+    }
+    await deps.db.unpublishDone(item.provider, item.clip_id, ok, error);
+    deps.log({ event: "ai_song.unpublish", provider: item.provider, status: ok ? "done" : "retry", step: item.reason });
+  }
+  return done;
 }
 
 /** Deletes what `ai_song_sweep` lists and reports it back; a deletion is final only once SQL accepts it. */

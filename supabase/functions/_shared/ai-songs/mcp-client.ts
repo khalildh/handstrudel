@@ -296,7 +296,10 @@ export class McpClient {
       }
       if (message.error !== undefined) {
         const rpcCode = isObject(message.error) && typeof message.error.code === "number" ? message.error.code : null;
-        throw fail("rpc_error", { transient: false, rpcCode, notExecuted: rpcCode !== null && NOT_EXECUTED_RPC.has(rpcCode) });
+        const detail = isObject(message.error) ? errorHint(message.error.message) : null;
+        throw fail("rpc_error", {
+          transient: false, rpcCode, notExecuted: rpcCode !== null && NOT_EXECUTED_RPC.has(rpcCode), detail,
+        });
       }
       return { result: message.result, response };
     } catch (error) {
@@ -321,6 +324,22 @@ export class McpClient {
       throw fail("network", { transient: true });
     }
   }
+}
+
+/** Words an error message may name, kept as `ProviderCallError.detail` instead of the message. */
+export const ERROR_HINTS = [
+  "quota_exceeded", "insufficient_credits", "rate_limited", "feature_not_on_plan", "requires_credit",
+  "invalid_grant", "forbidden", "not_found", "conflict",
+] as const;
+
+/** The first hint word in `text`, else `status_<NNN>` for an HTTP-like status in it, else null.
+ *  Only this fixed vocabulary ever leaves a message. */
+export function errorHint(text: unknown): string | null {
+  if (typeof text !== "string" || text === "") return null;
+  const lower = text.slice(0, 4_096).toLowerCase();
+  for (const hint of ERROR_HINTS) if (lower.includes(hint)) return hint;
+  const status = /(?:^|[^0-9])([45][0-9]{2})(?![0-9])/.exec(lower);
+  return status ? `status_${status[1]}` : null;
 }
 
 function statusError(response: Response, hadSession: boolean): ProviderCallError {

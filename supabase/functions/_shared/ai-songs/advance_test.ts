@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import {
   advance, type AdvanceDeps, type GateAnswer, handleWorkerRequest, MAX_SUBMIT_TIMEOUT_MS, MIN_SUBMIT_TIMEOUT_MS,
-  PROVIDER_TIMEOUT_MS, providerStateBytes, runWorker, submitTimeoutFor, sweep, type WorkerDb,
+  PROVIDER_TIMEOUT_MS, providerStateBytes, runWorker, submitTimeoutFor, sweep, type UnpublishItem, unpublishDue,
+  type WorkerDb,
 } from "./advance.ts";
-import { fakeProvider, sineWav } from "./provider-fake.ts";
+import { FAKE_EMBED_CLIPS, fakeProvider, sineWav } from "./provider-fake.ts";
 import { sunoProvider } from "./provider-suno.ts";
-import { safeDownload } from "./safe-fetch.ts";
+import { apiKeyAuth } from "./suno-auth.ts";
 import {
-  Clock, FAKE_MCP_KEY, MemoryStorage, type ProviderScript, scriptedProvider, TEST_MCP_HOST, testGenerationServer,
-  testSunoBindings,
+  Clock, fakeSunoServer, MemoryStorage, type ProviderScript, scriptedProvider, SUNO_SONGS_PLAYLIST, SUNO_TEST_TOKEN,
+  SUNO_UPLOAD_HOST, SUNO_UPLOADS_PLAYLIST,
 } from "./test-support.ts";
 import { type AISongProvider, AISongError, type ClaimedJob, type LogEvent } from "./types.ts";
 
@@ -27,7 +28,10 @@ function claimed(overrides: Partial<ClaimedJob> = {}): ClaimedJob {
   };
 }
 
-type Db = WorkerDb & { calls: string[]; gate: GateAnswer; finishAnswer: boolean; recordAnswer: boolean; slot: (id: string) => number | null };
+type Db = WorkerDb & {
+  calls: string[]; gate: GateAnswer; finishAnswer: boolean; recordAnswer: boolean; slot: (id: string) => number | null;
+  unpublishQueue: UnpublishItem[];
+};
 
 function memoryDb(job: ClaimedJob | null): Db {
   const calls: string[] = [];
@@ -78,6 +82,20 @@ function memoryDb(job: ClaimedJob | null): Db {
     async swept(ids, what) {
       calls.push(`swept ${what} ${ids.join(",")}`);
     },
+    async recordEmbedResult(id, claim, n, seconds, embed) {
+      calls.push(`recordEmbedResult ${n} ${seconds} ${JSON.stringify(embed)}`);
+      return db.recordAnswer;
+    },
+    async unpublishClaim(jobId, limit) {
+      calls.push(`unpublishClaim ${jobId} ${limit}`);
+      const out = db.unpublishQueue;
+      db.unpublishQueue = [];
+      return out;
+    },
+    async unpublishDone(provider, clipId, ok, error) {
+      calls.push(`unpublishDone ${provider} ${clipId} ${ok} ${error}`);
+    },
+    unpublishQueue: [],
   };
   return db;
 }
@@ -541,42 +559,196 @@ Deno.test("sweep: deletes what SQL lists and reports back only what was deleted"
 
 // ------------------------------------------------------------------ the Suno MCP adapter, end to end
 
-Deno.test("advance: the Suno MCP adapter with a test binding table runs a job from submit to ready", async () => {
-  // Invented test bindings and server (test-support.ts), not Suno's. `ready` is forced because the
-  // shipped adapter stays not ready until IMPLEMENTED is set (docs/ai-songs.md 6.8).
-  const gen = testGenerationServer();
-  const adapter = (): AISongProvider => {
-    let hosts: readonly string[] = [];
-    const provider = sunoProvider(FAKE_MCP_KEY, {
-      fetch: gen.server.fetch, now: () => 0,
-      download: (url, limits) => safeDownload(gen.cdnFetch, url, hosts, limits),
-    }, { mcpUrl: `https://${TEST_MCP_HOST}/mcp`, bindings: testSunoBindings() });
-    hosts = provider.resultHosts;
-    return { ...provider, ready: () => true };
-  };
-  const step = async (job: ClaimedJob) => {
-    const r = setup(job, adapter());
-    const result = await advance(r.deps, JOB);
-    noLeaks(r.logs);
-    assert.ok(!JSON.stringify(r.logs).includes(FAKE_MCP_KEY));
-    return { step: result.step, calls: r.db.calls.slice(1) };
-  };
+/**
+ * Runs a job through `advance` step after step, applying to the claimed row what the database
+ * functions would do (continue keeps the state and gives the attempt back, recordSubmission moves
+ * it to generating, a recorded result is stored, finish ends it).
+ */
+async function runJob(provider: AISongProvider, start: ClaimedJob, onStep?: (step: string, n: number) => void) {
+  let job: ClaimedJob | null = start;
+  const storage = new MemoryStorage();
+  storage.upload(SOURCE, new Uint8Array(2048), "audio/wav");
+  const steps: string[] = [];
+  const allCalls: string[] = [];
+  const logs: LogEvent[] = [];
+  for (let i = 0; i < 30 && job; i++) {
+    const db = memoryDb(job);
+    db.slot = (id) => {
+      const known = job?.results.find((r) => r.id === id);
+      return known ? known.n : (job?.results.length ?? 0) + 1;
+    };
+    const deps: AdvanceDeps = { db, storage, provider: () => provider, log: (e) => logs.push(e), now: () => 0 };
+    const result = await advance(deps, JOB);
+    steps.push(result.step);
+    onStep?.(result.step, i);
+    allCalls.push(...db.calls);
+    const next: ClaimedJob = { ...job, claim: CLAIM };
+    for (const call of db.calls) {
+      const words = call.split(" ");
+      if (call.startsWith("gate")) Object.assign(next, { submit_started: true, submit_attempts: next.submit_attempts + 1 });
+      if (call.startsWith("release") && words[2] === "continue") {
+        Object.assign(next, { provider_state: JSON.parse(words.slice(3).join(" ")), submit_started: false,
+                              submit_attempts: next.submit_attempts - 1 });
+      }
+      if (call.startsWith("release") && words[2] === "not_accepted") next.submit_started = false;
+      if (call.startsWith("recordSubmission")) Object.assign(next, { status: "generating", provider_job_id: words[1] });
+      if (call.startsWith("reserveResult")) {
+        const id = words[1];
+        if (!next.results.some((r) => r.id === id)) next.results = [...next.results, { n: next.results.length + 1, id, stored: false }];
+      }
+      if (call.startsWith("recordEmbedResult") || call.startsWith("recordResult")) {
+        const n = Number(words[1]);
+        next.results = next.results.map((r) => (r.n === n ? { ...r, stored: true } : r));
+      }
+      if (call.startsWith("finish")) job = null;
+    }
+    if (job) job = next;
+  }
+  return { steps, calls: allCalls, logs, storage };
+}
 
-  const submitted = await step(claimed());
-  assert.equal(submitted.step, "accepted");
-  assert.deepEqual(submitted.calls, [`gate ${CLAIM}`, "recordSubmission gen-1 10"]);
-  assert.equal(gen.jobs.get("gen-1")?.args.reference, JOB);
+Deno.test("advance: a Suno job end to end against a fake Suno: upload, cover, publish, embed versions, nothing downloaded", async () => {
+  const suno = fakeSunoServer();
+  const provider = sunoProvider({
+    fetch: suno.fetch, now: () => 0, auth: apiKeyAuth(SUNO_TEST_TOKEN),
+    config: async () => ({ songsPlaylistId: SUNO_SONGS_PLAYLIST, uploadsPlaylistId: SUNO_UPLOADS_PLAYLIST, uploadHosts: [SUNO_UPLOAD_HOST] }),
+  });
+  const { steps, calls, logs, storage } = await runJob(provider, claimed({ style_prompt: "lo-fi, warm keys" }));
+  assert.deepEqual(steps, [
+    "continue", "continue", "continue", "accepted", // upload, still processing, filed, the cover
+    "pending", "published", "published", "ready",
+  ]);
+  const [a, b] = [...suno.clips.keys()];
+  assert.ok(calls.includes(`recordSubmission ${a},${b} 10`));
+  const embeds = calls.filter((c) => c.startsWith("recordEmbedResult"));
+  assert.equal(embeds.length, 2);
+  assert.ok(embeds[0].startsWith("recordEmbedResult 1 55.16 "));
+  assert.deepEqual(JSON.parse(embeds[0].split(" ").slice(3).join(" ")), {
+    title: "HandStrudel AI song", style: "lo-fi, warm keys", songUrl: `https://suno.com/song/${a}`,
+    coverImageUrl: `https://cdn2.suno.ai/image_${a}.jpeg`,
+  });
+  assert.ok(!calls.some((c) => c.startsWith("recordResult")), "no file is stored");
+  assert.deepEqual([...storage.objects.keys()], [], "the source is removed once ready; nothing else was written");
+  assert.equal(suno.clips.get(a)?.visibility, "public");
+  assert.equal(suno.clips.get(b)?.canRemix, false);
+  assert.deepEqual(suno.playlists.get(SUNO_SONGS_PLAYLIST)?.clips, [a, b]);
+  assert.equal(suno.credits(), 10, "one cover call");
+  assert.deepEqual(suno.invalid, []);
+  noLeaks(logs);
+  assert.ok(!JSON.stringify(logs).includes(SUNO_TEST_TOKEN));
+});
 
-  const generating = { status: "generating" as const, provider_job_id: "gen-1", submit_started: true, submit_age_seconds: 10 };
-  assert.equal((await step(claimed(generating))).step, "pending");
-  const first = await step(claimed(generating));
-  assert.equal(first.step, "copied");
-  assert.deepEqual(first.calls.slice(0, 2), ["reserveResult a", "recordResult 1 audio/mpeg 13 120"]);
-  const second = await step(claimed({ ...generating, results: [{ n: 1, id: "a", stored: true }] }));
-  assert.equal(second.step, "copied");
-  assert.deepEqual(second.calls.slice(0, 2), ["reserveResult b", "recordResult 2 audio/mpeg 13 118"]);
-  const done = await step(claimed({ ...generating, results: [{ n: 1, id: "a", stored: true }, { n: 2, id: "b", stored: true }] }));
-  assert.equal(done.step, "ready");
-  assert.equal(gen.downloads.length, 2);
-  assert.ok(gen.downloads.every((d) => d.headers["authorization"] === undefined));
+Deno.test("advance: a Suno cover whose answer was lost is recovered with the same key, not made twice", async () => {
+  const suno = fakeSunoServer();
+  suno.behaviour.cover.push("lost");
+  const provider = sunoProvider({ fetch: suno.fetch, now: () => 0, auth: apiKeyAuth(SUNO_TEST_TOKEN) });
+  const { steps } = await runJob(provider, claimed());
+  assert.deepEqual(steps.slice(0, 5), ["continue", "continue", "continue", "submit_unknown", "recovered"]);
+  assert.equal(steps[steps.length - 1], "ready");
+  assert.equal(suno.credits(), 10);
+  const keys = suno.calls.filter((c) => c.tool === "audio-covers-create").map((c) => c.args.idempotency_key);
+  assert.deepEqual(keys, [`handstrudel-${JOB}-1`, `handstrudel-${JOB}-1`]);
+});
+
+Deno.test("advance: Suno's daily quota ends the job as daily_cap and a lost sign-in as unavailable, both uncharged", async () => {
+  let r = setup(claimed(), { submit: async () => ({ kind: "not_accepted", reason: "quota" }) });
+  assert.equal((await advance(r.deps, JOB)).step, "provider_quota");
+  assert.deepEqual(r.db.calls.slice(2), ["finish failed daily_cap nothing_started", `swept all ${JOB}`]);
+  r = setup(claimed(), { submit: async () => ({ kind: "not_accepted", reason: "unavailable" }) });
+  assert.equal((await advance(r.deps, JOB)).step, "provider_unavailable");
+  assert.deepEqual(r.db.calls.slice(2), ["finish failed unavailable nothing_started", `swept all ${JOB}`]);
+  assert.ok(!r.db.calls.some((c) => c.startsWith("pause")), "the feature is not paused");
+});
+
+Deno.test("advance: ready() may be async; a ready() that throws counts as not ready", async () => {
+  let r = setup(claimed(), { readyValue: Promise.resolve(false) });
+  assert.equal((await advance(r.deps, JOB)).step, "unavailable");
+  r = setup(claimed(), { readyValue: Promise.reject(new Error("database down")), submit: async () => ({ kind: "accepted", providerJobId: "p" }) });
+  assert.equal((await advance(r.deps, JOB)).step, "unavailable");
+});
+
+Deno.test("advance: submit is told its attempt, recover gets the state and attempt to repeat the same call", async () => {
+  let seen: number | undefined;
+  let r = setup(claimed({ submit_attempts: 1, provider_state: { phase: "ready" } }), {
+    submit: async (request) => {
+      seen = request.attempt;
+      return { kind: "accepted", providerJobId: "p" };
+    },
+  });
+  await advance(r.deps, JOB);
+  assert.equal(seen, 2);
+  r = setup(claimed({ submit_started: true, submit_attempts: 2, submit_age_seconds: 30, provider_state: { phase: "ready", upload_id: "u" } }),
+    { recover: async () => ({ providerJobId: "p" }) });
+  await advance(r.deps, JOB);
+  assert.deepEqual(r.provider?.calls, [
+    `recover ${JOB} {"state":{"phase":"ready","upload_id":"u"},"attempt":2,"stylePrompt":"secret prompt words","instrumental":true}`,
+  ]);
+});
+
+Deno.test("advance: an embed result is published, then recorded; pending looks again later; a late record unpublishes", async () => {
+  const embed = { title: "t", style: "s", songUrl: null, coverImageUrl: null };
+  const script = (publish: () => Promise<{ kind: "published" } | { kind: "pending"; retryAfterSeconds: number }>): ProviderScript => ({
+    poll: async () => ({ kind: "succeeded", results: [{ id: "a", seconds: 55.16, embed }] }),
+    publishResult: publish,
+    unpublish: async () => {},
+  });
+  let r = setup(generating(), script(async () => ({ kind: "published" })));
+  assert.equal((await advance(r.deps, JOB)).step, "published");
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", `recordEmbedResult 1 55.16 ${JSON.stringify(embed)}`, "release 0 wait"]);
+  assert.deepEqual(r.provider?.calls, ["poll p-1", "publishResult p-1 a"], "never fetchResult");
+
+  r = setup(generating(), script(async () => ({ kind: "pending", retryAfterSeconds: 900 })));
+  assert.equal((await advance(r.deps, JOB)).step, "publish_pending");
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", "release 900 wait"]);
+
+  r = setup(generating(), script(async () => ({ kind: "published" })));
+  r.db.recordAnswer = false;
+  assert.equal((await advance(r.deps, JOB)).step, "publish_discarded");
+  assert.deepEqual(r.provider?.calls, ["poll p-1", "publishResult p-1 a", "unpublish a"]);
+
+  r = setup(generating(), script(async () => { throw new Error("403"); }));
+  assert.equal((await advance(r.deps, JOB)).step, "copy_failed");
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", "release 15 copy_failed"]);
+});
+
+Deno.test("advance: the fake-embed scenario runs to ready with two embed versions", async () => {
+  const clock = new Clock();
+  const fake = fakeProvider(clock);
+  const { steps, calls } = await runJob(fake, claimed({ provider: "fake", style_prompt: "fake-embed" }), () => clock.advance(16_000));
+  assert.equal(steps[0], "accepted");
+  assert.deepEqual(steps.slice(1), ["published", "published", "ready"]);
+  assert.equal(calls.filter((c) => c.startsWith("recordEmbedResult")).length, 2);
+  assert.ok(calls.some((c) => c.includes(`https://suno.com/song/${FAKE_EMBED_CLIPS[1]}`)));
+});
+
+Deno.test("unpublish: due work goes to each provider's unpublish and is reported back; failures are retried by SQL", async () => {
+  const db = memoryDb(null);
+  db.unpublishQueue = [
+    { provider: "suno", clip_id: "c-ok", reason: "deleted" },
+    { provider: "suno", clip_id: "c-down", reason: "reported" },
+  ];
+  const provider = scriptedProvider("suno", {
+    unpublish: async (id) => {
+      if (id === "c-down") throw new Error("socket hang up https://api.suno.com");
+    },
+  });
+  const logs: LogEvent[] = [];
+  const deps: AdvanceDeps = { db, storage: new MemoryStorage(), provider: () => provider, log: (e) => logs.push(e), now: () => 0 };
+  assert.equal(await unpublishDue(deps, JOB), 1);
+  assert.deepEqual(db.calls, [
+    `unpublishClaim ${JOB} 10`, "unpublishDone suno c-ok true null", "unpublishDone suno c-down false Error",
+  ]);
+  noLeaks(logs);
+
+  // No provider for the row: reported back as failed, never thrown.
+  db.calls.length = 0;
+  db.unpublishQueue = [{ provider: "suno", clip_id: "c-x", reason: "deleted" }];
+  assert.equal(await unpublishDue({ ...deps, provider: () => null }, null), 0);
+  assert.deepEqual(db.calls, ["unpublishClaim null 10", "unpublishDone suno c-x false Error"]);
+
+  // The worker drains the queue after its steps.
+  db.calls.length = 0;
+  db.unpublishQueue = [{ provider: "suno", clip_id: "c-ok", reason: "deleted" }];
+  await runWorker(deps, 1_000);
+  assert.ok(db.calls.includes("unpublishDone suno c-ok true null"));
 });

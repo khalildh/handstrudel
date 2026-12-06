@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { MCP_CLIENT_INFO, MCP_PROTOCOL_VERSIONS, McpClient, mcpEndpoint } from "./mcp-client.ts";
+import { errorHint, MCP_CLIENT_INFO, MCP_PROTOCOL_VERSIONS, McpClient, mcpEndpoint } from "./mcp-client.ts";
 import { FAKE_MCP_KEY, type FakeMcpTool, fakeMcpServer, hangUntilAborted } from "./test-support.ts";
 import { ProviderCallError } from "./types.ts";
 
@@ -120,6 +120,23 @@ Deno.test("mcp: JSON-RPC errors carry their code; unknown tool / invalid params 
   await rejectsWith(mcp.callTool("missing", {}), { code: "rpc_error", rpcCode: -32602, notExecuted: true, transient: false });
   await rejectsWith(mcp.callTool("boom", {}), { code: "rpc_error", rpcCode: -32603, notExecuted: false });
   await assert.rejects(mcp.callTool("boom", {}), (error: Error) => !error.message.includes(FAKE_MCP_KEY) && !error.message.includes("internal"));
+});
+
+Deno.test("mcp: a JSON-RPC error keeps only a word of a fixed vocabulary from its message", async () => {
+  const server = fakeMcpServer({
+    tools: [
+      { name: "quota", handler: () => { throw { rpc: { code: -32000, message: `429 quota_exceeded for ${FAKE_MCP_KEY}` } }; } },
+      { name: "status", handler: () => { throw { rpc: { code: -32000, message: "upstream said 402" } }; } },
+      { name: "prose", handler: () => { throw { rpc: { code: -32000, message: "something else entirely" } }; } },
+    ],
+  });
+  const mcp = client(server);
+  await rejectsWith(mcp.callTool("quota", {}), { code: "rpc_error", detail: "quota_exceeded" });
+  await rejectsWith(mcp.callTool("status", {}), { code: "rpc_error", detail: "status_402" });
+  await rejectsWith(mcp.callTool("prose", {}), { code: "rpc_error", detail: null });
+  assert.equal(errorHint("Error: invalid_grant"), "invalid_grant");
+  assert.equal(errorHint("HTTP 1234"), null);
+  assert.equal(errorHint(null), null);
 });
 
 Deno.test("mcp: an expired session (404) is re-initialized once and the request repeated", async () => {

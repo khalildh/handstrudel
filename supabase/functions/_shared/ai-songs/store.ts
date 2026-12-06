@@ -6,8 +6,10 @@ import {
 } from "../r2.ts";
 import { revenueCatBaseURL } from "../invite-rewards.ts";
 import type { ApiDb, ApiDeps, ReserveAnswer, User } from "./api.ts";
-import type { AdvanceDeps, GateAnswer, WorkerDb } from "./advance.ts";
-import { providerFor } from "./providers.ts";
+import { type AdvanceDeps, type GateAnswer, type UnpublishItem, unpublishDue, type WorkerDb } from "./advance.ts";
+import { SUNO_MCP_BINDINGS, type SunoConfig } from "./provider-suno.ts";
+import { providerFor, type SunoStoreDeps } from "./providers.ts";
+import type { RefreshLease, SunoCredential, SunoCredentialStore } from "./suno-auth.ts";
 import {
   type AISongStorage, AISongError, type ClaimedJob, type Logger, logLine, refusalFromDatabase, withTimeout,
 } from "./types.ts";
@@ -164,6 +166,80 @@ function workerDb(call: Rpc): WorkerDb {
     swept: async (jobs, what) => {
       await call("ai_song_swept", { p_jobs: jobs, p_what: what });
     },
+    recordEmbedResult: (job, claim, n, seconds, embed) => call("ai_song_record_embed_result", {
+      p_job: job, p_claim: claim, p_n: n, p_seconds: seconds, p_title: embed.title, p_style: embed.style,
+      p_song_url: embed.songUrl, p_cover_image_url: embed.coverImageUrl,
+    }),
+    unpublishClaim: async (job, limit) =>
+      (await call<UnpublishItem[] | null>("ai_song_unpublish_claim", { p_job: job, p_limit: limit })) ?? [],
+    unpublishDone: async (provider, clipId, ok, error) => {
+      await call("ai_song_unpublish_done", { p_provider: provider, p_clip_id: clipId, p_ok: ok, p_error: error });
+    },
+  };
+}
+
+// ------------------------------------------------------------------ the Suno sign-in (6.7)
+
+/**
+ * The owner's Suno sign-in in `ai_song_suno_credential`. The tokens are read straight from the
+ * table with the service role (no function returns them) and are never logged; every change goes
+ * through the `ai_song_suno_*` functions, which serialize refreshes with a lease.
+ */
+function sunoCredentialStore(call: Rpc): SunoCredentialStore {
+  const table = () => admin().from("ai_song_suno_credential");
+  const select = async <T>(columns: string): Promise<T | null> => {
+    const { data, error } = await table().select(columns).eq("id", true).maybeSingle();
+    if (error) throw new Error("database read of the Suno sign-in failed");
+    return (data as T | null) ?? null;
+  };
+  return {
+    async read(): Promise<SunoCredential | null> {
+      const row = await select<{ status: "ok" | "broken"; access_token: string | null; access_expires_at: string | null;
+                                 refresh_token: string | null }>("status, access_token, access_expires_at, refresh_token");
+      if (!row) return null;
+      const expires = row.access_expires_at ? Date.parse(row.access_expires_at) : NaN;
+      return {
+        status: row.status,
+        accessToken: row.access_token,
+        accessExpiresAt: Number.isFinite(expires) ? expires : null,
+        hasRefreshToken: typeof row.refresh_token === "string" && row.refresh_token !== "",
+      };
+    },
+    async beginRefresh(): Promise<RefreshLease> {
+      const answer = await call<{ state: string; lease?: string }>("ai_song_suno_begin_refresh", { p_lease_seconds: 60 });
+      if (answer.state !== "refresh" || typeof answer.lease !== "string") {
+        const state = answer.state === "fresh" || answer.state === "busy" || answer.state === "broken" ? answer.state : "missing";
+        return { state };
+      }
+      const row = await select<{ client_id: string; refresh_token: string | null }>("client_id, refresh_token");
+      if (!row?.refresh_token) {
+        await call("ai_song_suno_refresh_failed", { p_lease: answer.lease, p_error: "no_refresh_token", p_broken: true });
+        return { state: "broken" };
+      }
+      return { state: "refresh", lease: answer.lease, clientId: row.client_id, refreshToken: row.refresh_token };
+    },
+    finishRefresh: (lease, a) => call<boolean>("ai_song_suno_finish_refresh", {
+      p_lease: lease, p_access_token: a.accessToken, p_expires_in: a.expiresIn, p_refresh_token: a.refreshToken,
+      p_scope: a.scope,
+    }),
+    refreshFailed: async (lease, error, broken) => {
+      await call("ai_song_suno_refresh_failed", { p_lease: lease, p_error: error, p_broken: broken });
+    },
+    invalidate: async () => {
+      await call("ai_song_suno_invalidate_access", {});
+    },
+  };
+}
+
+function sunoConfig(call: Rpc): () => Promise<SunoConfig> {
+  return async () => {
+    const c = await call<{ songs_playlist_id: string | null; uploads_playlist_id: string | null;
+                           upload_hosts: string[] | null } | null>("ai_song_suno_config", {});
+    return {
+      songsPlaylistId: c?.songs_playlist_id ?? null,
+      uploadsPlaylistId: c?.uploads_playlist_id ?? null,
+      uploadHosts: c?.upload_hosts?.length ? c.upload_hosts : SUNO_MCP_BINDINGS.defaults.uploadHosts,
+    };
   };
 }
 
@@ -171,24 +247,34 @@ function workerDb(call: Rpc): WorkerDb {
 
 const env = { get: (name: string) => Deno.env.get(name) || undefined };
 const now = () => Date.now();
-const providerDeps = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init), now };
+const providerDeps = (call: Rpc) => {
+  const suno: SunoStoreDeps = { store: sunoCredentialStore(call), config: sunoConfig(call) };
+  return { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init), now, suno };
+};
 
 export function advanceDeps(): AdvanceDeps {
+  const call = rpc();
+  const deps = providerDeps(call);
   return {
-    db: workerDb(rpc()),
+    db: workerDb(call),
     storage: privateStorage(),
-    provider: (name) => providerFor(name, env, providerDeps),
+    provider: (name) => providerFor(name, env, deps),
     log,
     now,
   };
 }
 
-export function apiDeps(advanceLater: (jobId: string) => void): ApiDeps {
+/** Unpublishes one job's embed songs now (after a delete or report), in the background. */
+export const unpublishJob = (jobId: string) => unpublishDue(advanceDeps(), jobId);
+
+export function apiDeps(advanceLater: (jobId: string) => void, unpublishLater?: (jobId: string) => void): ApiDeps {
   const call = rpc();
+  const deps = providerDeps(call);
   return {
     db: apiDb(call),
     storage: privateStorage(),
-    provider: (name) => providerFor(name, env, providerDeps),
+    provider: (name) => providerFor(name, env, deps),
+    unpublishLater,
     plus: {
       begin: (user) => call<string>("ai_song_plus_begin", { p_user: user }),
       confirm: async (user) => {
