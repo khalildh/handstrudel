@@ -32,9 +32,48 @@ import com.handstrudel.social.replies.ReplyText
 import com.handstrudel.ui.social.StudioActionButton
 import com.handstrudel.ui.theme.StudioIcons
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * What to run when the share chooser reports a picked target. The chooser only reports a pick:
+ * a share sheet closed without one says nothing, so its callback could never be collected.
+ * Only the newest share is kept, which drops the callback of any earlier one (the viewer has
+ * to close a chooser before another share can start, so an earlier one was given up).
+ */
+internal class PendingShares {
+    private var pending: Pair<String, () -> Unit>? = null
+
+    /** Remembers [onShared] for a share that is about to start; returns the token to send along. */
+    @Synchronized fun begin(onShared: () -> Unit): String {
+        val token = UUID.randomUUID().toString()
+        pending = token to onShared
+        return token
+    }
+
+    /** The share with [token] did not start (no share target): forget it. */
+    @Synchronized fun cancel(token: String) {
+        if (pending?.first == token) pending = null
+    }
+
+    /**
+     * A target was picked for the share with [token]: runs its callback, once. False, and
+     * nothing runs, for a token that is not the newest share's or was already used.
+     */
+    fun complete(token: String?): Boolean {
+        val onShared = take(token) ?: return false
+        onShared()
+        return true
+    }
+
+    @Synchronized private fun take(token: String?): (() -> Unit)? {
+        val (expected, onShared) = pending ?: return null
+        if (token != expected) return null
+        pending = null
+        return onShared
+    }
+}
 
 /**
  * Shares a line of text through the system chooser and reports back only once the viewer picked
@@ -44,14 +83,13 @@ import java.util.concurrent.ConcurrentHashMap
 internal object ChallengeShare {
     private const val ACTION = "com.handstrudel.social.CHALLENGE_SHARE_CHOSEN"
     private const val EXTRA_TOKEN = "token"
-    private val pending = ConcurrentHashMap<String, () -> Unit>()
+    private val pending = PendingShares()
     @Volatile private var registered = false
 
     fun share(context: Context, text: String, onShared: () -> Unit) {
         val app = context.applicationContext
         register(app)
-        val token = UUID.randomUUID().toString()
-        pending[token] = onShared
+        val token = pending.begin(onShared)
         val callback = PendingIntent.getBroadcast(
             app, token.hashCode(),
             Intent(ACTION).setPackage(app.packageName).putExtra(EXTRA_TOKEN, token),
@@ -65,7 +103,7 @@ internal object ChallengeShare {
             context.startActivity(Intent.createChooser(send, null, callback.intentSender).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
             // No share target at all: nothing was shared, so nothing is recorded.
-            pending.remove(token)
+            pending.cancel(token)
         }
     }
 
@@ -75,7 +113,7 @@ internal object ChallengeShare {
             if (registered) return
             ContextCompat.registerReceiver(app, object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    intent.getStringExtra(EXTRA_TOKEN)?.let { pending.remove(it)?.invoke() }
+                    pending.complete(intent.getStringExtra(EXTRA_TOKEN))
                 }
             }, IntentFilter(ACTION), ContextCompat.RECEIVER_NOT_EXPORTED)
             registered = true
@@ -84,22 +122,30 @@ internal object ChallengeShare {
 }
 
 /**
+ * A challenge share of a post was completed: `challenge_link_shared`, and one more share on the
+ * post's counter (`record_video_share`; a failure is ignored, like iOS `try?`).
+ */
+internal fun challengeShared(videoId: UUID, scope: CoroutineScope, recordShare: suspend (UUID) -> Unit) {
+    Funnel.challengeLinkShared()
+    scope.launch {
+        try {
+            recordShare(videoId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+        }
+    }
+}
+
+/**
  * iOS `ChallengeShareSheet`: shares "I challenge you to answer this on <sound> with your own
  * take on HandStrudel" and the post's challenge link. A completed share counts as a share of
- * the post (`record_video_share`, failures ignored, like iOS `try?`).
+ * the post ([challengeShared]).
  */
 internal fun shareChallenge(context: Context, video: Video) {
     val growth = GrowthServices.current ?: return
     ChallengeShare.share(context, ChallengeLink.shareText(ChallengeLink.message(video), video.id)) {
-        Funnel.challengeLinkShared()
-        growth.social.scope.launch {
-            try {
-                growth.social.feed.recordShare(video.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-            }
-        }
+        challengeShared(video.id, growth.social.scope) { growth.social.feed.recordShare(it) }
     }
 }
 
