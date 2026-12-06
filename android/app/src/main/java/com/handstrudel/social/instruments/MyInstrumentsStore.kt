@@ -5,6 +5,7 @@ import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.instruments.InstrumentLoadException
 import com.handstrudel.instruments.KeptInstrument
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,6 +45,7 @@ class MyInstrumentsStore(
     private val clock: () -> Instant = Instant::now,
     private val publish: (List<KeptInstrument>) -> Unit = {},
     private val newId: () -> UUID = UUID::randomUUID,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
 ) : MyInstrumentsApi {
 
     private class Cache(
@@ -82,7 +84,7 @@ class MyInstrumentsStore(
     /** Reads the signed-out file off the main thread; does nothing if the store was already used. */
     fun loadInBackground(): Job = scope.launch {
         if (loaded) return@launch
-        val read = withContext(Dispatchers.IO) { read(null) }
+        val read = withContext(io) { read(null) }
         if (loaded) return@launch
         loaded = true
         cache = read
