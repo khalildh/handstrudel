@@ -117,15 +117,16 @@ class DiagnosticsUploader(
         /**
          * The backend's `app_diagnostics` table still only takes `ios`: the migration
          * `20261201010000_app_diagnostics_android.sql` is not applied yet. PostgREST then
-         * answers 400 with PostgreSQL's error, `{"code":"23514","message":"new row for relation
-         * … violates check constraint \"app_diagnostics_platform_check\"", …}`.
+         * refuses the insert (HTTP 400) with PostgreSQL's error, `{"code":"23514","message":"new
+         * row for relation … violates check constraint \"app_diagnostics_platform_check\"", …}`.
+         * The error code and the constraint decide, not which 4xx status carries them.
          *
          * An app released ahead of that migration would otherwise throw every report away.
          * Kept, they are accepted once it is applied; the pending file never holds more than
          * [DiagnosticsStore.MAX_PENDING_ROWS] rows, and opting out still deletes them.
          */
         fun backendLacksAndroid(response: DiagnosticsResponse): Boolean {
-            if (response.status != 400) return false
+            if (response.status !in 400..499) return false
             val error = try {
                 Json.parseToJsonElement(response.body) as? JsonObject
             } catch (_: Exception) {

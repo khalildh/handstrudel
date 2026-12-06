@@ -529,8 +529,9 @@ class CrashDiagnosticsTest {
 
         assertFalse("another check", lacksAndroid(400, checkViolation("app_diagnostics_kind_check")))
         assertFalse("another error with the same words", lacksAndroid(400, checkViolation("app_diagnostics_platform_check", code = "23502")))
-        assertFalse("another status", lacksAndroid(409, platformCheckViolation))
+        assertTrue("the error decides, not which 4xx carries it", lacksAndroid(409, platformCheckViolation))
         assertFalse("a server error is retried anyway", lacksAndroid(500, platformCheckViolation))
+        assertFalse("not a refusal", lacksAndroid(201, platformCheckViolation))
         assertFalse("no body", lacksAndroid(400, ""))
         assertFalse("not JSON", lacksAndroid(400, "<html>Bad Request app_diagnostics_platform_check 23514</html>"))
         assertFalse("a cut-off body", lacksAndroid(400, platformCheckViolation.dropLast(10)))
