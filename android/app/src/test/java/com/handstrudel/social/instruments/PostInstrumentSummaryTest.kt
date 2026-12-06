@@ -73,6 +73,50 @@ class PostInstrumentSummaryTest {
         assertEquals(Kind.COPY, Kind.from("OWN"))
     }
 
+    @Test fun aWrongTypedColumnDropsOnlyTheInstrumentLikeIos() {
+        // iOS: `postInstrument = try? PostInstrumentSummary(from: decoder)`; the post still shows.
+        val wrong = listOf(
+            """"has_instrument":"true"""",
+            """"has_instrument":1""",
+            """"has_instrument":true,"instrument_spec_name":42""",
+            """"has_instrument":true,"instrument_remixes_allowed":"yes"""",
+            """"has_instrument":true,"instrument_ai_generated":0""",
+            """"has_instrument":true,"instrument_source_id":"not-a-uuid"""",
+            """"has_instrument":true,"instrument_source_id":"1-2-3-4-5"""",
+            """"has_instrument":true,"instrument_source_id":7""",
+            """"has_instrument":true,"instrument_source_username":["maker"]""",
+            """"has_instrument":true,"instrument_remix_count":"7"""",
+            """"has_instrument":true,"instrument_remix_count":2.5""",
+            """"has_instrument":true,"instrument_spec_name":{"name":"Orbit"}""",
+        )
+        for (columns in wrong) {
+            val v = video(extra = ",$columns")
+            assertNull(columns, v.postInstrument)
+            assertNull(columns, v.hasInstrument)
+            assertNull(columns, v.instrumentSpecName)
+            assertNull(columns, v.instrumentRemixCount)
+        }
+        // Read from a JSON tree, as `DailySound` does.
+        val row = RestJson.encodeToString(Video.serializer(), video())
+            .dropLast(1) + ""","has_instrument":true,"instrument_remix_count":"lots"}"""
+        val tree = RestJson.decodeFromJsonElement(Video.serializer(), RestJson.parseToJsonElement(row))
+        assertNull(tree.postInstrument)
+        assertEquals("Take", tree.caption)
+    }
+
+    @Test fun aWrongTypedKindReadsAsACopy() {
+        // iOS: `kind = (try? row.decode(Kind.self, forKey: .kind)) ?? .copy`.
+        for (kind in listOf("1", "true", """["own"]""")) {
+            val summary = video(extra = ""","has_instrument":true,"instrument_spec_name":"Orbit","instrument_kind":$kind""").postInstrument
+            assertEquals(kind, PostInstrumentSummary("Orbit", Kind.COPY, remixesAllowed = false), summary)
+        }
+    }
+
+    @Test fun anUppercaseSourceIdIsReadable() {
+        val v = video(extra = ""","has_instrument":true,"instrument_source_id":"${source.toString().uppercase()}"""")
+        assertEquals(source, v.postInstrument!!.sourceVideoId)
+    }
+
     @Test fun theColumnsSurviveAnEncodeDecodeRoundTrip() {
         val v = video(extra = ""","has_instrument":true,"instrument_spec_name":"Orbit","instrument_kind":"own","instrument_source_id":"$source"""")
         val again = RestJson.decodeFromString(Video.serializer(), RestJson.encodeToString(Video.serializer(), v))

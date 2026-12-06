@@ -59,10 +59,9 @@ menu behind its key; the AI generator only makes wheels; the instrument editor o
 | Blocking screen button text | "Update on the App Store" | "Update on Google Play" (the only string that changes). |
 | Debug-only switches | `#if DEBUG`, launch arguments | `BuildConfig.DEBUG`, and a boolean in `SharedPrefsStore` (key `forceAIInstruments`). |
 | Opening an instrument file | Document type `com.handstrudel.instrument`, extension `.handstrudel-instrument`, from Files / AirDrop / Messages | `ACTION_VIEW` intent filters (section 3.10) plus the in-app "Import" button, which uses the system document picker and always works. Export goes through the share sheet with `FileProvider`. |
-| "Play this instrument" where a post sheet has no start handoff | Works everywhere (notification) | Shown only where the hosting screen passes an `onStart` handoff, the same rule Android 1.0.2 uses for "Play this sound" (`ClipPresetCard` in `AND/ui/social/feed/CreatorVideoSheet.kt`). Save and Remix always show. |
+| "Play this instrument" where a post sheet has no start handoff | Works everywhere (notification) | Shown only where the hosting screen passes an `onStart` handoff, the same rule Android 1.0.2 uses for "Play this sound" (`ClipPresetCard` in `AND/ui/social/feed/CreatorVideoSheet.kt`). Save and Remix always show. Every current host passes one, including the root `Sheet.Post` / `Sheet.Challenge` host of shared links (`SocialEntryPoints.CreatorVideoSheet` hands `{ onDismiss(); navigator.start(it) }`), so in practice the buttons show everywhere, as on iOS. |
 | UI-test probes `MIDIProbe`, `EngineNoteLog` | DEBUG, `--uitesting` only | Not ported. They exist only for XCUITest. Android has no UI test libraries; note counts are asserted in JVM tests through a fake sound sink instead. |
 | Stored draft whose instrument no longer loads | The draft's details file fails to decode as a whole. The draft is still listed, but bare: its title, mode, sound, notes, reply target and instrument are lost. | Only the instrument is dropped; the draft keeps every other detail (`LenientPostedInstrumentSerializer`, 3.6). Report this difference; do not change iOS. |
-| Feed row whose instrument columns have the wrong type | Only the instrument summary is dropped (`try?`); the post still shows. | The eight columns are typed nullable fields of `Video`, so such a row fails to decode like a row with any other wrong-typed column. The feed views always send the right types. Report this difference. |
 | Bundled library with no readable file (a broken build only), and before it is read at launch | `InstrumentLibrary.all` is empty; only `scaleWheel` / `splitWheel` fall back to the code wheels. | `InstrumentLibrary.all` (and so `InstalledInstruments.all` and every picker) is the two code-fallback wheels, "Scale Wheel" and "Split Wheel", as the seam (3.2) defines it. A working build always reads the 15 files at launch, so users never see this. |
 | Importing a file that is not JSON | The system's decoding error text. | "This isn't a HandStrudel instrument this app can play." (the loader's `malformed`, 3.2). |
 
@@ -2326,7 +2325,9 @@ data class PostInstrumentSummary(
 `instrumentKind: String?`, `instrumentRemixesAllowed`, `instrumentAiGenerated`,
 `instrumentSourceId`, `instrumentSourceUsername`, `instrumentRemixCount`) and
 `val postInstrument: PostInstrumentSummary?`, which is `PostInstrumentSummary.fromColumns(…)`.
-The columns are typed fields, so a column of the wrong type fails the row (0.2).
+`Video`'s serializer (`VideoSerializer`) first runs `PostInstrumentColumns.sanitize`, so a
+column of the wrong type drops only the instrument (a wrong `instrument_kind` reads as a copy),
+as iOS `try? PostInstrumentSummary(from:)` does; the post itself still decodes.
 
 `AND/ui/slots/SharingSlots.kt` (owner sharing):
 
@@ -2999,9 +3000,24 @@ Requests left by the workstreams and how they were settled:
 - format: `InstrumentLibrary.all` keeps the two code wheels when no bundled file loads, where
   iOS is empty (0.2). Owner decision.
 - The differences listed in 0.2 (play buttons only where a start handoff exists, lenient draft
-  decoding, typed feed columns, the import error text, the Play update target).
+  decoding, the import error text, the Play update target).
 - `instrument_generation_limit` ignores `android` rows; set the daily limits with platform
   `all` (0.3, `docs/android-play-release.md` section 11).
+
+### 6.2.1 Parity audit follow-up
+
+- audit-1 (shared links hide the post sheet's play buttons): not a defect. The root
+  `Sheet.Post` / `Sheet.Challenge` host calls `SocialEntryPoints.CreatorVideoSheet`, which
+  passes `onStart = { onDismiss(); navigator.start(it) }` to `CreatorVideoScreen`, and that
+  hands its `start` to `SharingSlots.PostInstrumentSheet`. Every other host passes `onStart`
+  too, so "Play this instrument" and "Play this exactly" show from every host.
+- audit-4, feed rows: aligned with iOS. A wrong-typed instrument column now drops only the
+  instrument (`VideoSerializer` / `PostInstrumentColumns.sanitize` in `social/model/Video.kt`),
+  where it used to fail the whole row. The lenient draft decoding stays as 0.2 describes:
+  iOS loses every detail of such a draft, which is an iOS defect to fix there.
+- audit-2 (`instrument_generation_limit` ignores `android` rows) and audit-3 (the update gate
+  opens the Play listing; `update.*` rows need `--platform android`) are owner decisions,
+  already recorded in 0.2, 0.3 and section 5; no code change.
 
 ### 6.3 Not verified (no device or emulator here)
 

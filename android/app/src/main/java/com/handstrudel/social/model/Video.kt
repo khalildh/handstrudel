@@ -4,7 +4,9 @@ import com.handstrudel.common.JsonPresenceSerializer
 import com.handstrudel.common.UuidSerializer
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupJson
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.KeepGeneratedSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.SerialDescriptor
@@ -12,8 +14,13 @@ import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.booleanOrNull
 import java.time.Instant
 import java.time.OffsetDateTime
 import java.util.UUID
@@ -25,9 +32,14 @@ import java.util.UUID
  * Decoding is lenient like iOS: an undecodable or invalid `sound_setup` becomes
  * null instead of failing the row. Timestamps are kept as the raw server strings
  * (iOS keeps `rawCreatedAt` for feed cursors); use [createdAtInstant] for math.
+ * The 1.0.3 instrument columns are lenient the same way: a wrong-typed one drops only the
+ * instrument summary, never the row (iOS `postInstrument = try? PostInstrumentSummary(from:)`;
+ * see [VideoSerializer]).
  * Decode with a `Json { ignoreUnknownKeys = true }` instance.
  */
-@Serializable
+@OptIn(ExperimentalSerializationApi::class)
+@KeepGeneratedSerializer
+@Serializable(with = VideoSerializer::class)
 data class Video(
     @Serializable(with = UuidSerializer::class) val id: UUID,
     @SerialName("user_id") @Serializable(with = UuidSerializer::class) val userId: UUID,
@@ -113,6 +125,57 @@ data class Video(
         fun parseTimestamp(raw: String): Instant? =
             runCatching { OffsetDateTime.parse(raw).toInstant() }.getOrNull()
                 ?: runCatching { Instant.parse(raw) }.getOrNull()
+    }
+}
+
+/**
+ * [Video]'s serializer: the generated one, after [PostInstrumentColumns.sanitize] has made a
+ * row with a wrong-typed instrument column read like a row without an instrument, as iOS does.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+object VideoSerializer : JsonTransformingSerializer<Video>(Video.generatedSerializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement = PostInstrumentColumns.sanitize(element)
+}
+
+/**
+ * The eight instrument columns of a feed row, checked the way iOS `PostInstrumentSummary.init(from:)`
+ * decodes them. iOS wraps that decode in `try?`, so a value of the wrong type in any column but
+ * `instrument_kind` leaves the post without an instrument; a wrong `instrument_kind` reads as a
+ * copy. On Android the columns are typed fields of [Video], where a wrong type would fail the
+ * whole row; this removes the offending columns first instead. Null and absent are always fine
+ * (`decodeIfPresent`).
+ */
+internal object PostInstrumentColumns {
+    const val HAS = "has_instrument"
+    const val NAME = "instrument_spec_name"
+    const val KIND = "instrument_kind"
+    const val REMIXES_ALLOWED = "instrument_remixes_allowed"
+    const val AI_GENERATED = "instrument_ai_generated"
+    const val SOURCE_ID = "instrument_source_id"
+    const val SOURCE_USERNAME = "instrument_source_username"
+    const val REMIX_COUNT = "instrument_remix_count"
+    val ALL = listOf(HAS, NAME, KIND, REMIXES_ALLOWED, AI_GENERATED, SOURCE_ID, SOURCE_USERNAME, REMIX_COUNT)
+
+    /** Swift's `UUID(uuidString:)` form: 8-4-4-4-12 hex digits, either case. */
+    private val UUID_FORM = Regex("^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$")
+
+    fun sanitize(element: JsonElement): JsonElement {
+        if (element !is JsonObject || ALL.none { it in element }) return element
+        fun ok(key: String, check: (JsonPrimitive) -> Boolean): Boolean {
+            val value = element[key] ?: return true
+            if (value is JsonNull) return true
+            return value is JsonPrimitive && check(value)
+        }
+        val isString = { p: JsonPrimitive -> p.isString }
+        val isBool = { p: JsonPrimitive -> !p.isString && p.booleanOrNull != null }
+        val readable = ok(HAS, isBool) && ok(NAME, isString) && ok(REMIXES_ALLOWED, isBool) &&
+            ok(AI_GENERATED, isBool) && ok(SOURCE_ID) { it.isString && UUID_FORM.matches(it.content) } &&
+            ok(SOURCE_USERNAME, isString) && ok(REMIX_COUNT) { !it.isString && it.content.toIntOrNull() != null }
+        return when {
+            !readable -> JsonObject(element - ALL.toSet())
+            !ok(KIND, isString) -> JsonObject(element - KIND)
+            else -> element
+        }
     }
 }
 
