@@ -42,20 +42,57 @@ class CameraPreviewView: UIView {
     var rotation: CameraImageRotation = .upright
     weak var tracker: HandTrackingManager?
 
+    /// The device-orientation observer while the preview is in a window (iPad only).
+    private var orientationObserver: NSObjectProtocol?
+
     override func layoutSubviews() {
         super.layoutSubviews()
         // A rotation or a new window size lays the preview out again: the capture follows the window (iPad).
-        if let orientation = window?.windowScene?.interfaceOrientation {
-            tracker?.followInterfaceOrientation(orientation)
-        }
+        // Mid-rotation the scene may still report the old orientation, so it is read again afterwards.
+        followWindowOrientation()
+        followWindowOrientationAfterRotation()
         layoutPreview()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window != nil { startObservingDeviceOrientation() } else { stopObservingDeviceOrientation() }
+        followWindowOrientation()
+    }
+
+    /// A 180 degree turn changes neither the window size nor the size class, so no layout pass is guaranteed.
+    /// The device-orientation notification is only a trigger: the window scene's interface orientation is
+    /// what the capture follows (docs/ipad-native.md, section 2.2, item 1).
+    private func startObservingDeviceOrientation() {
+        guard orientationObserver == nil, UIDevice.current.userInterfaceIdiom == .pad,
+              !ProcessInfo.processInfo.isiOSAppOnMac else { return }
+        UIDevice.current.beginGeneratingDeviceOrientationNotifications()
+        orientationObserver = NotificationCenter.default.addObserver(
+            forName: UIDevice.orientationDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.followWindowOrientationAfterRotation()
+        }
+    }
+
+    private func stopObservingDeviceOrientation() {
+        guard let orientationObserver else { return }
+        NotificationCenter.default.removeObserver(orientationObserver)
+        self.orientationObserver = nil
+        UIDevice.current.endGeneratingDeviceOrientationNotifications()
+    }
+
+    private func followWindowOrientation() {
         if let orientation = window?.windowScene?.interfaceOrientation {
             tracker?.followInterfaceOrientation(orientation)
         }
+    }
+
+    /// Reads the interface orientation on the next run-loop turn and once more 0.6 s later, after the
+    /// rotation animation.
+    private func followWindowOrientationAfterRotation() {
+        guard UIDevice.current.userInterfaceIdiom == .pad else { return }
+        DispatchQueue.main.async { [weak self] in self?.followWindowOrientation() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.followWindowOrientation() }
     }
 
     func layoutPreview() {

@@ -929,6 +929,9 @@ final class EngineController: ObservableObject {
         gridModeManager.lanePadding = padding
         drumModeManager.lanePadding = padding
         configureWheelManager()
+        #if DEBUG
+        DemoDirector.shared?.canvasSize = layout.canvas.size
+        #endif
     }
 
     /// The stage canvas in points; the screen until the root has measured the window.

@@ -129,6 +129,11 @@ final class HandTrackingManager: NSObject, ObservableObject {
     /// The window's interface orientation, which the capture connections follow on iPad (section 2.2).
     /// iPhone is portrait only, so it stays `.portrait` there.
     private(set) var interfaceOrientation: UIInterfaceOrientation = .portrait
+    /// iOS 17 and later on iPad: the `AVCaptureDevice.RotationCoordinator` the capture follows, and the
+    /// observation of its preview angle (section 2.2). nil on iPhone, on the Mac and on iOS 16.
+    private var rotationCoordinator: AnyObject?
+    private var rotationObservation: NSKeyValueObservation?
+    private var appliedRotationAngle: CGFloat?
 
     override init() {
         super.init()
@@ -263,6 +268,9 @@ final class HandTrackingManager: NSObject, ObservableObject {
                                      mirrored: outputConnection.isVideoMirrored)
         }
         self.previewLayer = layer
+        if !runsOnMac, UIDevice.current.userInterfaceIdiom == .pad, #available(iOS 17.0, *) {
+            followRotationCoordinator(device: device, previewLayer: layer)
+        }
 
         runCapture()
     }
@@ -285,20 +293,55 @@ final class HandTrackingManager: NSObject, ObservableObject {
         }
     }
 
-    /// Turn the captured picture and the preview with the window (iPad). Called by the preview view on
-    /// layout; does nothing on iPhone, on the Mac, or when the orientation has not changed.
+    /// iOS 17 and later, iPad: the preview and the data output both take the rotation coordinator's preview
+    /// angle, so the Vision buffers are upright exactly as the picture on screen is. The coordinator follows
+    /// every turn, including a 180 degree one, which changes neither the window size nor the size class.
+    @available(iOS 17.0, *)
+    private func followRotationCoordinator(device: AVCaptureDevice, previewLayer: AVCaptureVideoPreviewLayer) {
+        let coordinator = AVCaptureDevice.RotationCoordinator(device: device, previewLayer: previewLayer)
+        rotationCoordinator = coordinator
+        rotationObservation = coordinator.observe(\.videoRotationAngleForHorizonLevelPreview,
+                                                  options: [.initial, .new]) { [weak self] coordinator, _ in
+            let angle = coordinator.videoRotationAngleForHorizonLevelPreview
+            DispatchQueue.main.async { self?.applyVideoRotationAngle(angle) }
+        }
+    }
+
+    @available(iOS 17.0, *)
+    private func applyVideoRotationAngle(_ angle: CGFloat) {
+        guard angle != appliedRotationAngle else { return }
+        appliedRotationAngle = angle
+        let preview = previewLayer?.connection
+        // Both connections in one block on the capture queue, so the preview and the buffers never disagree.
+        captureQueue.async { [weak self] in
+            guard let self else { return }
+            for connection in [preview, self.videoOutput.connection(with: .video)].compactMap({ $0 })
+            where connection.isVideoRotationAngleSupported(angle) {
+                connection.videoRotationAngle = angle
+            }
+        }
+        // Landmarks from the old orientation no longer line up with the picture.
+        onHandsUpdate?(HandsState())
+    }
+
+    /// Turn the captured picture and the preview with the window (iPad, iOS 16). The preview view calls it on
+    /// layout, when it joins a window, and on every device-orientation notification (on the next run-loop turn
+    /// and again 0.6 s later). It does nothing on iPhone, on the Mac, under the iOS 17 rotation coordinator,
+    /// or when the orientation has not changed.
     func followInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
         guard UIDevice.current.userInterfaceIdiom == .pad, !ProcessInfo.processInfo.isiOSAppOnMac,
               orientation != .unknown, orientation != interfaceOrientation else { return }
         interfaceOrientation = orientation
+        guard rotationCoordinator == nil else { return }
         let video = CameraOrientation.videoOrientation(for: orientation)
-        if let connection = previewLayer?.connection, connection.isVideoOrientationSupported {
-            connection.videoOrientation = video
-        }
+        let preview = previewLayer?.connection
+        // Both connections in one block on the capture queue, so the preview and the buffers never disagree.
         captureQueue.async { [weak self] in
-            guard let connection = self?.videoOutput.connection(with: .video),
-                  connection.isVideoOrientationSupported else { return }
-            connection.videoOrientation = video
+            guard let self else { return }
+            for connection in [preview, self.videoOutput.connection(with: .video)].compactMap({ $0 })
+            where connection.isVideoOrientationSupported {
+                connection.videoOrientation = video
+            }
         }
         // Landmarks from the old orientation no longer line up with the picture.
         onHandsUpdate?(HandsState())
@@ -559,6 +602,10 @@ final class DemoDirector {
     private var startHost: CFTimeInterval = 0
     private var finished = false
 
+    /// The stage canvas in points, set by the engine with every stage layout (section 2.3). Scripted
+    /// positions are canvas fractions; until the first layout the screen stands in for the canvas.
+    var canvasSize: CGSize?
+
     /// Set by ContentView so the director can reach the audio engine.
     var onBeginCapture: ((URL) -> Void)?
     var onEndCapture: (() -> Void)?
@@ -635,14 +682,12 @@ final class DemoDirector {
             }
             return
         }
-        let videoAspect = tracker.videoWidth / tracker.videoHeight
-        let b = UIScreen.main.bounds
-        let screenAspect = b.width / b.height
+        let canvas = canvasSize.flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } ?? UIScreen.main.bounds.size
+        let projection = StageProjection(videoSize: CGSize(width: tracker.videoWidth, height: tracker.videoHeight),
+                                         canvasSize: canvas)
         var state = HandsState()
-        state.left = hand(at: t, frames: script.left, isLeft: true,
-                          videoAspect: videoAspect, screenAspect: screenAspect)
-        state.right = hand(at: t, frames: script.right, isLeft: false,
-                           videoAspect: videoAspect, screenAspect: screenAspect)
+        state.left = hand(at: t, frames: script.left, isLeft: true, projection: projection)
+        state.right = hand(at: t, frames: script.right, isLeft: false, projection: projection)
         tracker.onHandsUpdate?(state)
     }
 
@@ -684,17 +729,13 @@ final class DemoDirector {
         (-0.040, -0.078), (-0.047, -0.105), (-0.052, -0.122), (-0.055, -0.137), // pinky
     ]
 
-    private func hand(at t: Double, frames: [Keyframe], isLeft: Bool,
-                      videoAspect: CGFloat, screenAspect: CGFloat) -> HandData? {
+    private func hand(at t: Double, frames: [Keyframe], isLeft: Bool, projection: StageProjection) -> HandData? {
         guard let p = pose(at: t, frames: frames), p.visible else { return nil }
 
-        // Screen → camera x (undo aspect-fill horizontal crop).
-        var camX = p.x
-        if videoAspect > screenAspect {
-            let visible = Double(screenAspect / videoAspect)
-            camX = (1 - visible) / 2 + p.x * visible
-        }
-        let camY = p.y
+        // Canvas to camera, undoing the aspect-fill crop in x (every iPhone) or y (a landscape iPad canvas).
+        let camera = projection.camera(fromStage: CGPoint(x: p.x, y: p.y))
+        let camX = Double(camera.x)
+        let camY = Double(camera.y)
 
         let side: Double = isLeft ? 1 : -1
         let scale = 0.95
