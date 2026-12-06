@@ -153,6 +153,7 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
             StoreEntryPoints.LockedSoundPaywallHost(navigator)
             DiscoverySlots.RootEffects()
             GrowthSlots.RootHost()
+            com.handstrudel.ui.slots.AISongSlots.RootHost() // 1.0.2 AI songs
 
             ReviewPromptEffect(services, navigator)
 

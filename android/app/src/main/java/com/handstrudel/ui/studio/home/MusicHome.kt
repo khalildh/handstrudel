@@ -1,5 +1,7 @@
 package com.handstrudel.ui.studio.home
 
+import androidx.compose.material.icons.outlined.AutoAwesome
+import com.handstrudel.ui.slots.AISongSlots
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import com.handstrudel.ui.theme.StudioIcons
 import com.handstrudel.ui.theme.StudioFonts
@@ -228,7 +230,32 @@ fun MusicHome() {
 
                 // Library shortcuts.
                 // iOS: a row normally, a column at accessibility text sizes.
-                if (isAccessibilityTextSize()) {
+                // 1.0.2 AI songs: a fourth shortcut only when the server allows it; the four form a 2 × 2 grid.
+                val openAISongs = AISongSlots.libraryShortcut()
+                if (openAISongs != null) {
+                    val aiSongs: @Composable (Modifier) -> Unit = { m ->
+                        LibraryShortcut("AI songs", Icons.Outlined.AutoAwesome, "music-ai-songs", m) { openAISongs() }
+                    }
+                    if (isAccessibilityTextSize()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LibraryShortcut("Private drafts", StudioIcons.FilmStack, "private-drafts-button", Modifier.fillMaxWidth()) { showDrafts = true }
+                            LibraryShortcut("Presets", StudioIcons.SquareStack, "music-presets-button", Modifier.fillMaxWidth()) { showSetups = true }
+                            LibraryShortcut("Loops", StudioIcons.Repeat, "music-loop-shelf", Modifier.fillMaxWidth()) { showLoops = true }
+                            aiSongs(Modifier.fillMaxWidth())
+                        }
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LibraryShortcut("Private drafts", StudioIcons.FilmStack, "private-drafts-button", Modifier.weight(1f)) { showDrafts = true }
+                                LibraryShortcut("Presets", StudioIcons.SquareStack, "music-presets-button", Modifier.weight(1f)) { showSetups = true }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                LibraryShortcut("Loops", StudioIcons.Repeat, "music-loop-shelf", Modifier.weight(1f)) { showLoops = true }
+                                aiSongs(Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else if (isAccessibilityTextSize()) {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         LibraryShortcut("Private drafts", StudioIcons.FilmStack, "private-drafts-button", Modifier.fillMaxWidth()) { showDrafts = true }
                         LibraryShortcut("Presets", StudioIcons.SquareStack, "music-presets-button", Modifier.fillMaxWidth()) { showSetups = true }

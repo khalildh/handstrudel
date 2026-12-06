@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import com.handstrudel.store.StoreOffer
 import com.handstrudel.ui.nav.DefaultAppNavigator
 
 /**
@@ -46,6 +47,15 @@ object StoreEntryPoints {
         key(current) {
             Show(StorePresentation.lockedSound(current), onDismiss = navigator::onLockedSoundDismissed)
         }
+    }
+
+    /**
+     * 1.0.2 AI songs (docs/ai-songs.md 2.7): the store opened on HandStrudel+, from the AI songs
+     * HandStrudel+ page. The caller watches `store.hasPlusFeatures` and closes it once true.
+     */
+    @Composable
+    fun PlusStore(onDismiss: () -> Unit) {
+        Show(StorePresentation(highlight = StoreOffer.PLUS), onDismiss)
     }
 
     @Composable
