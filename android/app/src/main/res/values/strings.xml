@@ -2,6 +2,7 @@
 <resources>
     <!-- Draft editor: saving and exporting a recorded take. -->
     <string name="draft_save_audio">Save audio</string>
+    <string name="draft_save_audio_hint">Saves the trimmed take’s sound as an M4A file in Music/HandStrudel.</string>
     <string name="draft_saved_audio">Saved audio to Music/HandStrudel.</string>
     <string name="draft_save_audio_failed">Couldn’t save the audio. Check there’s free space and try again.</string>
     <string name="draft_preparing_video">Preparing video</string>

@@ -2,8 +2,10 @@ package com.handstrudel.capture
 
 import android.provider.MediaStore
 import com.handstrudel.capture.drafts.MediaStoreEntry
+import com.handstrudel.capture.drafts.RecordingDraft
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.TimeZone
@@ -13,38 +15,38 @@ class DraftSaveAudioTest {
     // 2026-12-06 14:05:09 UTC.
     private val createdAt = 1_796_565_909_000L
 
-    @Test fun unnamedTakeIsNamedByWhenItWasRecorded() {
-        assertEquals("HandStrudel 2026-12-06 14.05.09.m4a", MediaStoreEntry.audioFileName(null, createdAt, utc))
-        assertEquals("HandStrudel 2026-12-06 14.05.09.m4a", MediaStoreEntry.audioFileName("   ", createdAt, utc))
-        assertEquals("HandStrudel 2026-12-06 14.05.09.m4a", MediaStoreEntry.audioFileName("/:*?", createdAt, utc))
+    // Same expectations as iOS SocialTests.testDraftAudioFileNameUsesThePrivateNameOrTheRecordingTime.
+    @Test fun nameIsThePrivateNameOrTheInstrumentAndRecordingTime() {
+        assertEquals("Evening take.m4a", MediaStoreEntry.audioFileName("Evening take", "Piano", createdAt, utc))
+        assertEquals("Piano take 2026-12-06 14.05.m4a", MediaStoreEntry.audioFileName(null, "Piano", createdAt, utc))
+        assertEquals("HandStrudel take 2026-12-06 14.05.m4a", MediaStoreEntry.audioFileName(null, null, createdAt, utc))
+        assertEquals("HandStrudel take 2026-12-06 23.05.m4a",
+            MediaStoreEntry.audioFileName(null, null, createdAt, TimeZone.getTimeZone("GMT+09:00")))
     }
 
-    @Test fun dateUsesTheGivenZone() {
-        val tokyo = TimeZone.getTimeZone("Asia/Tokyo")
-        assertEquals("HandStrudel 2026-12-06 23.05.09.m4a", MediaStoreEntry.audioFileName(null, createdAt, tokyo))
+    @Test fun nameDropsWhatFilesCantHold() {
+        assertEquals("AC DC live set.m4a", MediaStoreEntry.audioFileName("../AC/DC: live\u0000\t set", null, createdAt, utc))
+        assertEquals("Bass Synth take 2026-12-06 14.05.m4a", MediaStoreEntry.audioFileName(" / : ", "Bass/Synth", createdAt, utc))
+        assertEquals("HandStrudel take 2026-12-06 14.05.m4a", MediaStoreEntry.audioFileName("   ", "\n", createdAt, utc))
+        assertNull(MediaStoreEntry.safeFileStem("..."))
+        assertNull(MediaStoreEntry.safeFileStem(null))
     }
 
-    @Test fun namedTakeUsesItsPrivateName() {
-        assertEquals("HandStrudel - Night groove.m4a", MediaStoreEntry.audioFileName("Night groove", createdAt, utc))
+    @Test fun androidAlsoDropsCharactersFatVolumesReject() {
+        assertEquals("riff v2.m4a", MediaStoreEntry.audioFileName("riff\t\"v2\"?<>|*", null, createdAt, utc))
+        assertEquals("a b.m4a", MediaStoreEntry.audioFileName("a\u00A0\n\nb", null, createdAt, utc))
     }
 
-    @Test fun nameDropsCharactersFileSystemsReject() {
-        assertEquals("HandStrudel - AC DC riff v2.m4a", MediaStoreEntry.audioFileName("AC/DC: riff\t\"v2\"?", createdAt, utc))
-        assertEquals("HandStrudel - take.m4a", MediaStoreEntry.audioFileName("  ..take..  ", createdAt, utc))
-        assertEquals("HandStrudel - a b.m4a", MediaStoreEntry.audioFileName("a\n\nb", createdAt, utc))
-    }
-
-    @Test fun longNameIsCutWithoutSplittingAnEmoji() {
-        val name = MediaStoreEntry.audioFileName("x".repeat(79) + "🎹🎹", createdAt, utc)
-        val stem = name.removePrefix("HandStrudel - ").removeSuffix(".m4a")
-        assertEquals("x".repeat(79), stem)
+    @Test fun longNameKeepsTheTitleLimitWithoutSplittingAnEmoji() {
+        assertEquals("a".repeat(RecordingDraft.TITLE_LIMIT) + ".m4a",
+            MediaStoreEntry.audioFileName("a".repeat(200), null, createdAt, utc))
+        val stem = MediaStoreEntry.audioFileName("x".repeat(59) + "🎹🎹", null, createdAt, utc).removeSuffix(".m4a")
+        assertEquals("x".repeat(59) + "🎹", stem)
         assertFalse(Character.isHighSurrogate(stem.last()))
-        val long = MediaStoreEntry.audioFileName("y".repeat(200), createdAt, utc)
-        assertEquals("HandStrudel - " + "y".repeat(MediaStoreEntry.TITLE_LIMIT) + ".m4a", long)
     }
 
     @Test fun audioGoesToMusicHandStrudelAsM4A() {
-        val entry = MediaStoreEntry.audio("HandStrudel - x.m4a")
+        val entry = MediaStoreEntry.audio("x.m4a")
         assertEquals(MediaStoreEntry.Collection.AUDIO, entry.collection)
         assertEquals("Music/HandStrudel", entry.relativePath)
         assertEquals("audio/mp4", entry.mimeType)
@@ -65,9 +67,9 @@ class DraftSaveAudioTest {
     }
 
     @Test fun rowIsInsertedPendingAndPublishedAfterwards() {
-        val values = MediaStoreEntry.audio("HandStrudel - x.m4a").pendingValues()
+        val values = MediaStoreEntry.audio("x.m4a").pendingValues()
         assertEquals("_display_name", MediaStore.MediaColumns.DISPLAY_NAME)
-        assertEquals("HandStrudel - x.m4a", values[MediaStore.MediaColumns.DISPLAY_NAME])
+        assertEquals("x.m4a", values[MediaStore.MediaColumns.DISPLAY_NAME])
         assertEquals("audio/mp4", values[MediaStore.MediaColumns.MIME_TYPE])
         assertEquals("Music/HandStrudel", values[MediaStore.MediaColumns.RELATIVE_PATH])
         assertEquals(1, values[MediaStore.MediaColumns.IS_PENDING])

@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -85,6 +87,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -123,6 +126,7 @@ import java.util.UUID
 private const val FRAME_COUNT = 7
 
 /** iOS `RecordingDraftEditor`. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun DraftEditor(
     controller: CaptureControllerImpl,
@@ -325,7 +329,9 @@ internal fun DraftEditor(
             busy = busy || !canExport,
             onWillPresent = { player.pause(); playUntil = null },
         )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        // iOS uses ViewThatFits with a stacked fallback; FlowRow drops "Save audio" to its own line
+        // when both labels don't fit (narrow phones, large font scale).
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             BorderedButton(
                 "Save to Gallery", Icons.Outlined.AddPhotoAlternate,
                 enabled = canExport && !busy,
@@ -343,8 +349,9 @@ internal fun DraftEditor(
                 modifier = Modifier.testTag("draft-save-gallery"),
             )
             // Same M4A as "Share audio (M4A)" (trimmed, half-speed takes at normal tempo), kept in Music/HandStrudel.
+            val saveAudioHint = stringResource(R.string.draft_save_audio_hint)
             BorderedButton(
-                stringResource(R.string.draft_save_audio), StudioIcons.Waveform,
+                stringResource(R.string.draft_save_audio), StudioIcons.WaveformBadgePlus,
                 enabled = canExport && !busy,
                 onClick = {
                     export(audioOnly = true) { copy ->
@@ -361,7 +368,8 @@ internal fun DraftEditor(
                         }
                     }
                 },
-                modifier = Modifier.testTag("draft.saveAudio"),
+                // iOS accessibilityHint: the label merges into the button's own click action.
+                modifier = Modifier.testTag("draft.saveAudio").semantics { onClick(label = saveAudioHint, action = null) },
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

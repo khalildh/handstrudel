@@ -23,6 +23,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.BreakIterator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -105,7 +106,7 @@ class DraftExport private constructor(val file: File, val audioOnly: Boolean) {
          */
         suspend fun saveAudio(context: Context, export: DraftExport, draft: RecordingDraft) {
             check(export.audioOnly) { "saveAudio needs an audio-only export" }
-            saveToMediaStore(context, export.file, MediaStoreEntry.audio(MediaStoreEntry.audioFileName(draft.title, draft.createdAt)))
+            saveToMediaStore(context, export.file, MediaStoreEntry.audio(MediaStoreEntry.audioFileName(draft.title, draft.instrument, draft.createdAt)))
         }
 
         private suspend fun saveToMediaStore(context: Context, file: File, entry: MediaStoreEntry) = withContext(Dispatchers.IO) {
@@ -153,7 +154,6 @@ data class MediaStoreEntry(val collection: Collection, val displayName: String, 
     companion object {
         const val VIDEO_PATH = "Movies/HandStrudel"
         const val AUDIO_PATH = "Music/HandStrudel"
-        const val TITLE_LIMIT = 80
 
         fun video(displayName: String) = MediaStoreEntry(Collection.VIDEO, displayName, "video/mp4", VIDEO_PATH)
         fun audio(displayName: String) = MediaStoreEntry(Collection.AUDIO, displayName, "audio/mp4", AUDIO_PATH)
@@ -161,27 +161,55 @@ data class MediaStoreEntry(val collection: Collection, val displayName: String, 
         /** Columns for the update once the file is written: the copy becomes visible. */
         fun publishedValues(): Map<String, Any> = mapOf(MediaStore.MediaColumns.IS_PENDING to 0)
 
-        private const val UNSAFE_CHARACTERS = "/\\:*?\"<>|"
+        /**
+         * iOS `RecordingDraft.audioFileName`: the private name if there is one, otherwise the
+         * instrument (or "HandStrudel") and the recording time in local time, e.g.
+         * `Piano take 2026-12-06 14.05.m4a`. MediaStore adds " (1)" itself when the name is taken.
+         */
+        fun audioFileName(title: String?, instrument: String?, createdAtMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
+            safeFileStem(title)?.let { return "$it.m4a" }
+            val format = SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.US).apply { timeZone = zone }
+            val lead = safeFileStem(instrument) ?: "HandStrudel"
+            return "$lead take ${format.format(Date(createdAtMs))}.m4a"
+        }
 
         /**
-         * "HandStrudel - <private name>.m4a", or "HandStrudel 2026-12-06 14.05.09.m4a" from the
-         * take's start (local time) when it has no usable name. Characters file systems reject become
-         * spaces; MediaStore adds " (1)" itself when the name is already taken.
+         * iOS `RecordingDraft.safeFileStem`: path separators, colons, control and whitespace
+         * characters become single spaces, leading dots go, and the stem keeps the first
+         * [RecordingDraft.TITLE_LIMIT] characters (grapheme clusters). null when nothing is left.
+         * Android also drops the other characters FAT volumes reject (`*?"<>|`), which MediaStore
+         * would otherwise turn into underscores.
          */
-        fun audioFileName(title: String?, createdAtMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
-            var name = title.orEmpty()
-                .map { if (it.isISOControl() || it in UNSAFE_CHARACTERS) ' ' else it }
-                .joinToString("")
-                .replace(Regex("\\s+"), " ")
-                .trim(' ', '.')
-            if (name.length > TITLE_LIMIT) {
-                name = name.take(TITLE_LIMIT)
-                if (Character.isHighSurrogate(name.last())) name = name.dropLast(1)
-                name = name.trimEnd(' ', '.')
+        fun safeFileStem(input: String?): String? {
+            input ?: return null
+            val replaced = buildString {
+                var i = 0
+                while (i < input.length) {
+                    val cp = input.codePointAt(i)
+                    val unsafe = cp < 0x10000 && cp.toChar() in UNSAFE_CHARACTERS ||
+                        Character.getType(cp) == Character.CONTROL.toInt() ||
+                        Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    if (unsafe) append(' ') else appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
             }
-            if (name.isNotEmpty()) return "HandStrudel - $name.m4a"
-            val format = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).apply { timeZone = zone }
-            return "HandStrudel ${format.format(Date(createdAtMs))}.m4a"
+            var stem = replaced.split(' ').filter { it.isNotEmpty() }.joinToString(" ").trimStart('.')
+            stem = graphemePrefix(stem, RecordingDraft.TITLE_LIMIT).trim(' ')
+            return stem.ifEmpty { null }
+        }
+
+        private const val UNSAFE_CHARACTERS = "/\\:*?\"<>|"
+
+        private fun graphemePrefix(s: String, limit: Int): String {
+            val breaks = BreakIterator.getCharacterInstance()
+            breaks.setText(s)
+            var end = breaks.first()
+            repeat(limit) {
+                val next = breaks.next()
+                if (next == BreakIterator.DONE) return s
+                end = next
+            }
+            return s.substring(0, end)
         }
     }
 }
