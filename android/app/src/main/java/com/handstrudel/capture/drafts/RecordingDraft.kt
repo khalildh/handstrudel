@@ -37,6 +37,12 @@ data class RecordingDraft(
      * or speed changes). iOS `capturedNotes`; omitted from draft.json when null.
      */
     val capturedNotes: List<NoteTrack.Note>? = null,
+    /**
+     * 1.0.2 AI songs (docs/ai-songs.md 2.4): the "Include microphone" setting when this take was
+     * recorded, written before capture starts. Null for takes recorded before the field existed,
+     * which cannot be turned into an AI song. Omitted from draft.json when null.
+     */
+    val includesMicrophone: Boolean? = null,
 ) {
     val displayTitle: String get() = title ?: instrument ?: "Performance"
     val outputScale: Double get() = if (recordedAtHalfSpeed == true) 0.5 else 1.0

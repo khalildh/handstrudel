@@ -59,12 +59,13 @@ class RecordingDrafts(private val directory: File, private val now: () -> Long =
         backingCredit: BackingCredit? = null,
         halfSpeed: Boolean = false,
         replyTo: ReplyTarget? = null,
+        includesMicrophone: Boolean? = null,
     ): RecordingDraft {
         prepareDirectory()
         val draft = RecordingDraft(
             id = UUID.randomUUID(), createdAt = now(), instrument = instrument, mode = mode,
             soundSetup = soundSetup, backingCredit = backingCredit, recordedAtHalfSpeed = if (halfSpeed) true else null,
-            replyTo = replyTo,
+            replyTo = replyTo, includesMicrophone = includesMicrophone,
         )
         if (!folder(draft.id).mkdir()) throw IOException("Couldn't create the draft folder.")
         try {
