@@ -1,0 +1,332 @@
+// The state machine of docs/ai-songs.md 6.5, one step per call, plus the worker loop and the
+// storage sweep (6.3, 5.10). Every database write passes the claim token back exactly as it was
+// received; a write whose claim is gone changes nothing, so every step is safe to repeat.
+import { sameSecret } from "../apns.ts";
+import { sniffAudio } from "./media-sniff.ts";
+import { readWav } from "./source-audio.ts";
+import {
+  type AISongProvider, type AISongRequest, type AISongStorage, type ClaimedJob, type Logger, type ProviderState,
+  jobPrefix, sourceKey, versionKey, withTimeout,
+} from "./types.ts";
+
+export const PROVIDER_TIMEOUT_MS = 20_000;
+export const DOWNLOAD_TIMEOUT_MS = 45_000;
+export const RESULT_MAX_BYTES = 26_214_400; // 25 MiB
+export const MAX_VERSIONS = 4;
+export const MAX_NOT_ACCEPTED = 3;
+export const MAX_COPY_FAILURES = 5;
+export const RECOVER_GIVE_UP_SECONDS = 5 * 60;
+/** Lifetime of a link a provider may fetch the source from. */
+export const SOURCE_LINK_SECONDS = 15 * 60;
+
+export type ReleaseOutcome = "wait" | "not_accepted" | "continue" | "unknown" | "copy_failed";
+export type GateAnswer = "go" | "stop" | "unavailable" | "canceled";
+
+/** The worker's database functions (5.5). The claim is always the string `ai_song_claim` returned. */
+export type WorkerDb = {
+  claim(jobId: string | null): Promise<ClaimedJob | null>;
+  beginSubmission(jobId: string, claim: string): Promise<GateAnswer>;
+  recordSubmission(jobId: string, claim: string, providerJobId: string, delaySeconds: number): Promise<boolean>;
+  release(jobId: string, claim: string, delaySeconds: number, outcome: ReleaseOutcome, state?: ProviderState | null): Promise<boolean>;
+  reserveResult(jobId: string, claim: string, providerResultId: string): Promise<number | null>;
+  recordResult(jobId: string, claim: string, n: number, contentType: string, bytes: number, seconds: number | null): Promise<boolean>;
+  finish(jobId: string, claim: string, status: "ready" | "failed", failure: string | null, nothingStarted?: boolean): Promise<boolean>;
+  pause(reason: string): Promise<void>;
+  sweep(limit: number): Promise<{ sources: { job: string; key: string }[]; prefixes: { job: string; prefix: string }[] }>;
+  swept(jobIds: string[], what: "source" | "all"): Promise<void>;
+};
+
+export type AdvanceDeps = {
+  db: WorkerDb;
+  storage: AISongStorage;
+  provider(name: string): AISongProvider | null;
+  log: Logger;
+  now(): number;
+};
+
+export type StepResult = { job: string | null; step: string };
+
+/** Claims one due job (or the given one), does one step and releases or finishes it. */
+export async function advance(deps: AdvanceDeps, jobId: string | null): Promise<StepResult> {
+  const job = await deps.db.claim(jobId);
+  if (!job) return { job: null, step: "nothing_due" };
+  const started = deps.now();
+  let step = "unknown";
+  try {
+    step = await stepFor(deps, job);
+  } catch (error) {
+    // A database or storage error outside the provider calls: the claim goes stale and the step
+    // is done again in a few minutes.
+    step = "error";
+    deps.log({ event: "ai_song.step_error", job: job.id, provider: job.provider, step: errorKind(error) });
+  }
+  deps.log({ event: "ai_song.step", job: job.id, status: job.status, provider: job.provider, step, ms: deps.now() - started });
+  return { job: job.id, step };
+}
+
+const errorKind = (error: unknown) => (error instanceof Error ? error.name : "unknown").slice(0, 40);
+
+async function stepFor(deps: AdvanceDeps, job: ClaimedJob): Promise<string> {
+  const provider = deps.provider(job.provider);
+  if (job.status === "queued" && !job.submit_started) {
+    if (!provider || !provider.ready()) {
+      await finish(deps, job, "failed", "unavailable", true);
+      return "unavailable";
+    }
+    return await submit(deps, job, provider);
+  }
+  if (job.status === "queued") {
+    if (!provider) {
+      await finish(deps, job, "failed", "provider_error");
+      return "recover_no_provider";
+    }
+    return await recover(deps, job, provider);
+  }
+  if (!provider || !job.provider_job_id) {
+    await finish(deps, job, "failed", "provider_error");
+    return "poll_no_provider";
+  }
+  return await poll(deps, job, provider, job.provider_job_id);
+}
+
+async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider): Promise<string> {
+  const gate = await deps.db.beginSubmission(job.id, job.claim);
+  if (gate === "stop") return "gate_stop";
+  if (gate !== "go") {
+    // The gate has finished the job itself (failed / unavailable or canceled).
+    await cleanUp(deps, job, "failed");
+    return `gate_${gate}`;
+  }
+  const attempts = job.submit_attempts + 1;
+  const key = sourceKey(job.id, job.source.format);
+  const request: AISongRequest = {
+    jobId: job.id,
+    source: {
+      format: job.source.format,
+      contentType: job.source.content_type,
+      bytes: job.source.bytes,
+      seconds: job.source.seconds,
+      read: () => deps.storage.read(key, job.source.bytes),
+      url: (seconds: number) => deps.storage.presignGet(key, Math.max(1, Math.min(seconds, SOURCE_LINK_SECONDS))),
+    },
+    stylePrompt: job.style_prompt ?? "",
+    instrumental: job.instrumental,
+    callbackUrl: null,
+  };
+
+  let outcome;
+  try {
+    outcome = await withTimeout(provider.submit(request, job.provider_state), PROVIDER_TIMEOUT_MS, "provider submit");
+  } catch {
+    // Unknown: the provider may have started a job. The stamp stays, so submit is never repeated.
+    await deps.db.release(job.id, job.claim, 20, "unknown");
+    return "submit_unknown";
+  }
+
+  switch (outcome.kind) {
+    case "accepted":
+      await deps.db.recordSubmission(job.id, job.claim, outcome.providerJobId, 10);
+      return "accepted";
+    case "rejected":
+      await finish(deps, job, "failed", "rejected");
+      return "rejected";
+    case "not_accepted":
+      if (outcome.reason === "no_credit" && provider.name === "suno") {
+        await deps.db.pause("no_credit");
+        deps.log({ event: "ai_song.provider_no_credit", job: job.id, provider: provider.name });
+        await finish(deps, job, "failed", "provider_error", true);
+        return "no_credit";
+      }
+      if (attempts >= MAX_NOT_ACCEPTED) {
+        await finish(deps, job, "failed", "provider_error", true);
+        return "not_accepted_final";
+      }
+      await deps.db.release(job.id, job.claim, Math.max(outcome.retryAfterSeconds ?? 0, 30 * attempts), "not_accepted");
+      return "not_accepted";
+    case "continue":
+      await deps.db.release(job.id, job.claim, Math.min(60, Math.max(1, Math.round(outcome.delaySeconds))),
+        "continue", outcome.state);
+      return "continue";
+    default:
+      await deps.db.release(job.id, job.claim, 20, "unknown");
+      return "submit_unknown";
+  }
+}
+
+/** An earlier submit's outcome is unknown. Never call submit again for this job. */
+async function recover(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider): Promise<string> {
+  let found: { providerJobId: string } | null;
+  try {
+    found = await withTimeout(provider.recover(job.id), PROVIDER_TIMEOUT_MS, "provider recover");
+  } catch {
+    if ((job.submit_age_seconds ?? 0) > RECOVER_GIVE_UP_SECONDS) {
+      await finish(deps, job, "failed", "provider_error");
+      return "recover_gave_up";
+    }
+    await deps.db.release(job.id, job.claim, 30, "unknown");
+    return "recover_unknown";
+  }
+  if (found) {
+    await deps.db.recordSubmission(job.id, job.claim, found.providerJobId, 10);
+    return "recovered";
+  }
+  await finish(deps, job, "failed", "provider_error");
+  return "recover_none";
+}
+
+async function poll(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider, providerJobId: string): Promise<string> {
+  const anyStored = job.results.some((r) => r.stored);
+  let outcome;
+  try {
+    outcome = await withTimeout(provider.poll(providerJobId), PROVIDER_TIMEOUT_MS, "provider poll");
+  } catch {
+    outcome = { kind: "pending" as const };
+  }
+  if (outcome.kind === "pending") {
+    await deps.db.release(job.id, job.claim, (job.submit_age_seconds ?? 0) < 120 ? 10 : 20, "wait");
+    return "pending";
+  }
+  if (outcome.kind === "failed" || outcome.results.length === 0) {
+    if (anyStored) {
+      await finish(deps, job, "ready", null);
+      return "ready_partial";
+    }
+    const failure = outcome.kind === "failed" && outcome.reason === "rejected" ? "rejected" : "provider_error";
+    await finish(deps, job, "failed", failure);
+    return failure;
+  }
+
+  const considered = outcome.results.slice(0, MAX_VERSIONS);
+  const storedIds = new Set(job.results.filter((r) => r.stored).map((r) => r.id));
+  const next = considered.find((r) => !storedIds.has(r.id));
+  if (!next) {
+    await finish(deps, job, "ready", null);
+    return "ready";
+  }
+
+  let key: string | null = null;
+  try {
+    const n = await deps.db.reserveResult(job.id, job.claim, next.id);
+    if (n === null) throw new Error("no version slot");
+    const bytes = await withTimeout(
+      provider.fetchResult(providerJobId, next.id, { maxBytes: RESULT_MAX_BYTES, timeoutMs: DOWNLOAD_TIMEOUT_MS }),
+      DOWNLOAD_TIMEOUT_MS + 1_000, "provider download");
+    if (bytes.byteLength === 0 || bytes.byteLength > RESULT_MAX_BYTES) throw new Error("result size");
+    const type = sniffAudio(bytes);
+    if (!type) throw new Error("result type");
+    key = versionKey(job.id, n, type.ext);
+    let size = bytes.byteLength;
+    const put = await deps.storage.put(key, bytes, type.contentType);
+    if (put === "exists") {
+      // An earlier attempt already stored this version (write-once key).
+      const info = await deps.storage.head(key);
+      if (!info) throw new Error("stored version missing");
+      size = info.bytes;
+    }
+    const seconds = next.seconds ?? (type.ext === "wav" ? readWav(bytes)?.seconds ?? null : null);
+    const recorded = await deps.db.recordResult(job.id, job.claim, n, type.contentType, size, seconds);
+    if (!recorded) {
+      // The job was deleted, finished or timed out meanwhile: the object must not stay.
+      await deps.storage.deleteKeys([key]).catch(() => {});
+      return "copy_discarded";
+    }
+    await deps.db.release(job.id, job.claim, 0, "wait");
+    return "copied";
+  } catch (error) {
+    // An object written before the failure stays under its write-once key: the next attempt
+    // finds it (412) and records it, or the job's end removes the whole prefix.
+    deps.log({ event: "ai_song.copy_failed", job: job.id, provider: job.provider, step: errorKind(error) });
+    if (job.copy_failures + 1 >= MAX_COPY_FAILURES) {
+      if (anyStored) await finish(deps, job, "ready", null);
+      else await finish(deps, job, "failed", "provider_error");
+      return "copy_gave_up";
+    }
+    await deps.db.release(job.id, job.claim, 15, "copy_failed");
+    return "copy_failed";
+  }
+}
+
+async function finish(deps: AdvanceDeps, job: ClaimedJob, status: "ready" | "failed", failure: string | null,
+                      nothingStarted = false): Promise<boolean> {
+  const done = await deps.db.finish(job.id, job.claim, status, failure, nothingStarted);
+  if (done) {
+    deps.log({ event: "ai_song.finished", job: job.id, status, failure, provider: job.provider });
+    await cleanUp(deps, job, status);
+  }
+  return done;
+}
+
+/** After a job ended: a ready job loses its source, a failed one everything. Repeated by the sweep. */
+async function cleanUp(deps: AdvanceDeps, job: ClaimedJob, status: "ready" | "failed") {
+  try {
+    if (status === "ready") {
+      await deps.storage.deleteKeys([sourceKey(job.id, job.source.format)]);
+      await deps.db.swept([job.id], "source");
+    } else {
+      await deps.storage.deletePrefix(jobPrefix(job.id));
+      await deps.db.swept([job.id], "all");
+    }
+  } catch (error) {
+    deps.log({ event: "ai_song.cleanup_failed", job: job.id, step: errorKind(error) });
+  }
+}
+
+// ------------------------------------------------------------------ the worker (6.3)
+
+/** Advances one due job at a time until nothing is due or the time is up, then sweeps storage. */
+export async function runWorker(deps: AdvanceDeps, budgetMs = 40_000): Promise<{ steps: number; swept: number }> {
+  const deadline = deps.now() + budgetMs;
+  let steps = 0;
+  while (deps.now() < deadline) {
+    const result = await advance(deps, null);
+    if (!result.job) break;
+    steps++;
+  }
+  const swept = await sweep(deps).catch((error) => {
+    deps.log({ event: "ai_song.sweep_failed", step: errorKind(error) });
+    return 0;
+  });
+  return { steps, swept };
+}
+
+/** Deletes what `ai_song_sweep` lists and reports it back; a deletion is final only once SQL accepts it. */
+export async function sweep(deps: AdvanceDeps, limit = 50): Promise<number> {
+  const due = await deps.db.sweep(limit);
+  const sources: string[] = [];
+  for (const item of due.sources) {
+    try {
+      await deps.storage.deleteKeys([item.key]);
+      sources.push(item.job);
+    } catch (error) {
+      deps.log({ event: "ai_song.sweep_delete_failed", job: item.job, step: errorKind(error) });
+    }
+  }
+  const all: string[] = [];
+  for (const item of due.prefixes) {
+    try {
+      await deps.storage.deletePrefix(item.prefix);
+      all.push(item.job);
+    } catch (error) {
+      deps.log({ event: "ai_song.sweep_delete_failed", job: item.job, step: errorKind(error) });
+    }
+  }
+  if (sources.length) await deps.db.swept(sources, "source");
+  if (all.length) await deps.db.swept(all, "all");
+  return sources.length + all.length;
+}
+
+/**
+ * The scheduler's call (5.8). Only a POST with `x-ai-song-worker-secret` equal to the function
+ * secret is served; without the secret configured nothing runs.
+ */
+export async function handleWorkerRequest(req: Request, secret: string | undefined,
+                                          run: () => Promise<unknown>): Promise<Response> {
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  if (!secret) return json({ error: "not configured" }, 503);
+  if (req.method !== "POST") return json({ error: "POST only" }, 405);
+  if (!sameSecret(req.headers.get("x-ai-song-worker-secret") ?? "", secret)) return json({ error: "unauthorized" }, 401);
+  await req.body?.cancel().catch(() => {});
+  const result = await run();
+  return json(result ?? {}, 200);
+}

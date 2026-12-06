@@ -1,0 +1,205 @@
+// The only AI songs file that touches Supabase and R2: it implements the dependencies of api.ts and
+// advance.ts. Not loadable under the Node test shim (r2.ts imports npm: packages); everything it
+// wires is tested through fakes.
+import {
+  admin, caller, deleteKeys, HttpError, listKeys, presignGet, presignPut, privateVideoBucketUrl, privateVideoR2,
+} from "../r2.ts";
+import { revenueCatBaseURL } from "../invite-rewards.ts";
+import type { ApiDb, ApiDeps, ReserveAnswer, User } from "./api.ts";
+import type { AdvanceDeps, GateAnswer, WorkerDb } from "./advance.ts";
+import { providerFor } from "./providers.ts";
+import {
+  type AISongStorage, AISongError, type ClaimedJob, type Logger, logLine, refusalFromDatabase, withTimeout,
+} from "./types.ts";
+
+const STORAGE_TIMEOUT_MS = 30_000;
+
+export const log: Logger = (event) => console.log(logLine(event));
+
+type Rpc = <T>(name: string, args: Record<string, unknown>) => Promise<T>;
+
+/** Calls a service function; a documented refusal becomes its AISongError, anything else a plain error. */
+function rpc(): Rpc {
+  const db = admin();
+  return async <T>(name: string, args: Record<string, unknown>) => {
+    const { data, error } = await db.rpc(name, args);
+    if (error) {
+      const refusal = refusalFromDatabase(error);
+      if (refusal) throw refusal;
+      throw new Error(`database call ${name} failed`);
+    }
+    return data as T;
+  };
+}
+
+/** The signed-in caller; any failure of the session is SIGNED_OUT. */
+export async function authenticate(req: Request): Promise<User> {
+  try {
+    const user = await caller(req);
+    return { id: user.id.toLowerCase() };
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) throw new AISongError("SIGNED_OUT");
+    throw error;
+  }
+}
+
+// ------------------------------------------------------------------ storage
+
+function bucketOrNull(): string | null {
+  try {
+    privateVideoR2();
+    return privateVideoBucketUrl();
+  } catch {
+    return null;
+  }
+}
+
+export function privateStorage(): AISongStorage {
+  const bucket = bucketOrNull();
+  const need = () => {
+    if (!bucket) throw new Error("private bucket is not configured");
+    return bucket;
+  };
+  const object = (key: string) => `${need()}/${key}`;
+  return {
+    configured: () => bucket !== null,
+    presignPut: (key, contentType, bytes) => presignPut(key, contentType, bytes, need()),
+    presignGet: (key, seconds) => presignGet(key, need(), seconds),
+    async head(key) {
+      const res = await privateVideoR2().fetch(object(key), { method: "HEAD", signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS) });
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`storage head: ${res.status}`);
+      return {
+        bytes: Number(res.headers.get("Content-Length")),
+        contentType: res.headers.get("Content-Type"),
+        contentEncoding: res.headers.get("Content-Encoding"),
+      };
+    },
+    async read(key, maxBytes) {
+      const res = await privateVideoR2().fetch(object(key), { signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS) });
+      if (!res.ok) {
+        await res.body?.cancel();
+        throw new Error(`storage read: ${res.status}`);
+      }
+      if (Number(res.headers.get("Content-Length")) > maxBytes) {
+        await res.body?.cancel();
+        throw new Error("storage read: too large");
+      }
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (bytes.byteLength > maxBytes) throw new Error("storage read: too large");
+      return bytes;
+    },
+    async put(key, bytes, contentType) {
+      const res = await privateVideoR2().fetch(object(key), {
+        method: "PUT",
+        headers: { "Content-Type": contentType, "Content-Length": String(bytes.byteLength), "If-None-Match": "*" },
+        body: bytes as Uint8Array<ArrayBuffer>,
+        signal: AbortSignal.timeout(STORAGE_TIMEOUT_MS),
+      });
+      await res.body?.cancel();
+      if (res.status === 412) return "exists";
+      if (!res.ok) throw new Error(`storage put: ${res.status}`);
+      return "stored";
+    },
+    deleteKeys: async (keys) => {
+      if (keys.length) await withTimeout(deleteKeys(keys, need()), STORAGE_TIMEOUT_MS, "storage delete");
+    },
+    async deletePrefix(prefix) {
+      if (!/^ai-songs\/[0-9a-f-]{36}\/$/.test(prefix)) throw new Error("refusing to delete outside one job");
+      const keys = await withTimeout(listKeys(prefix, need()), STORAGE_TIMEOUT_MS, "storage list");
+      if (keys.length) await withTimeout(deleteKeys(keys, need()), STORAGE_TIMEOUT_MS, "storage delete");
+    },
+  };
+}
+
+// ------------------------------------------------------------------ database
+
+function apiDb(call: Rpc): ApiDb {
+  return {
+    reserve: (a, dryRun) => call<ReserveAnswer>("ai_song_reserve", {
+      p_user: a.user, p_request: a.request, p_platform: a.platform, p_build: a.build, p_contract: a.contract,
+      p_region: a.region, p_preset: a.preset, p_text: a.text, p_instrumental: a.instrumental,
+      p_source_kind: a.sourceKind, p_source_id: a.sourceId, p_format: a.format, p_bytes: a.bytes,
+      p_seconds: a.seconds, p_dry_run: dryRun,
+    }),
+    markUploaded: (user, job, valid, seconds) =>
+      call("ai_song_mark_uploaded", { p_user: user, p_job: job, p_valid: valid, p_seconds: seconds }),
+    get: (user, job) => call("ai_song_get", { p_user: user, p_job: job }),
+    list: (user, limit, beforeTs, beforeId) =>
+      call("ai_song_list", { p_user: user, p_limit: limit, p_before_ts: beforeTs, p_before_id: beforeId }),
+    delete: (user, job) => call("ai_song_delete", { p_user: user, p_job: job }),
+    report: async (user, job, version, reason, note) => {
+      await call("ai_song_report", { p_user: user, p_job: job, p_version: version, p_reason: reason, p_note: note });
+    },
+    swept: async (jobs, what) => {
+      await call("ai_song_swept", { p_jobs: jobs, p_what: what });
+    },
+  };
+}
+
+function workerDb(call: Rpc): WorkerDb {
+  return {
+    async claim(jobId) {
+      const rows = await call<ClaimedJob[] | null>("ai_song_claim", { p_job: jobId, p_limit: 1 });
+      return rows?.[0] ?? null;
+    },
+    beginSubmission: (job, claim) => call<GateAnswer>("ai_song_begin_submission", { p_job: job, p_claim: claim }),
+    recordSubmission: (job, claim, providerJobId, delay) => call("ai_song_record_submission", {
+      p_job: job, p_claim: claim, p_provider_job_id: providerJobId, p_delay_seconds: delay,
+    }),
+    release: (job, claim, delay, outcome, state) => call("ai_song_release", {
+      p_job: job, p_claim: claim, p_delay_seconds: delay, p_outcome: outcome, p_state: state ?? null,
+    }),
+    reserveResult: (job, claim, id) => call("ai_song_reserve_result", { p_job: job, p_claim: claim, p_provider_result_id: id }),
+    recordResult: (job, claim, n, contentType, bytes, seconds) => call("ai_song_record_result", {
+      p_job: job, p_claim: claim, p_n: n, p_content_type: contentType, p_bytes: bytes, p_seconds: seconds,
+    }),
+    finish: (job, claim, status, failure, nothingStarted) => call("ai_song_finish", {
+      p_job: job, p_claim: claim, p_status: status, p_failure: failure, p_nothing_started: nothingStarted ?? false,
+    }),
+    pause: async (reason) => {
+      await call("ai_song_pause", { p_reason: reason });
+    },
+    sweep: (limit) => call("ai_song_sweep", { p_limit: limit }),
+    swept: async (jobs, what) => {
+      await call("ai_song_swept", { p_jobs: jobs, p_what: what });
+    },
+  };
+}
+
+// ------------------------------------------------------------------ wiring
+
+const env = { get: (name: string) => Deno.env.get(name) || undefined };
+const now = () => Date.now();
+const providerDeps = { fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init), now };
+
+export function advanceDeps(): AdvanceDeps {
+  return {
+    db: workerDb(rpc()),
+    storage: privateStorage(),
+    provider: (name) => providerFor(name, env, providerDeps),
+    log,
+    now,
+  };
+}
+
+export function apiDeps(advanceLater: (jobId: string) => void): ApiDeps {
+  const call = rpc();
+  return {
+    db: apiDb(call),
+    storage: privateStorage(),
+    provider: (name) => providerFor(name, env, providerDeps),
+    plus: {
+      begin: (user) => call<string>("ai_song_plus_begin", { p_user: user }),
+      confirm: async (user) => {
+        await call("ai_song_plus_confirm", { p_user: user });
+      },
+      fetch: (input, init) => fetch(input, init),
+      secretKey: env.get("REVENUECAT_SECRET_KEY"),
+      baseURL: revenueCatBaseURL(env.get("REVENUECAT_API_URL")),
+    },
+    advanceLater,
+    log,
+    now,
+  };
+}
