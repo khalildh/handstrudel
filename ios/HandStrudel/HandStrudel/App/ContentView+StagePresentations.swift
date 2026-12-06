@@ -52,9 +52,12 @@ extension ContentView {
         // Loops and Presets opened from the stage have their own flags, so no presentation has two owners.
         // Music home's are in `homePresentations`. Compact: sheets, as before. Regular: popovers anchored to
         // the button that opened them (bar or rail), with the stage left playing (section 2.6).
+        // `arrowEdge` is the edge of the popover that carries the arrow, so it names the side that faces the
+        // button: Presets (leading rail, top bar) opens to the right of the rail or below the bar; Loops
+        // (trailing rail, bottom bar) opens to the left of the rail or above the bar.
         .anchoredPresentation(to: StageAnchor.loops) { anchor in
             anchor.adaptivePopover(isPresented: $stageUI.showLoops, size: LayoutMetrics.pickerPopover,
-                                   arrowEdge: stage.chrome == .rails ? .leading : .top) {
+                                   arrowEdge: stage.chrome == .rails ? .trailing : .bottom) {
                 LoopShelfView(engine: engine)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
@@ -62,7 +65,7 @@ extension ContentView {
         }
         .anchoredPresentation(to: StageAnchor.presets) { anchor in
             anchor.adaptivePopover(isPresented: $stageUI.showPresets, size: LayoutMetrics.pickerPopover,
-                                   arrowEdge: stage.chrome == .rails ? .trailing : .bottom) {
+                                   arrowEdge: stage.chrome == .rails ? .leading : .top) {
                 SoundSetupsView(engine: engine, store: storeManager) { setup in
                     stageUI.showPresets = false
                     engine.applySoundSetup(setup, store: storeManager)

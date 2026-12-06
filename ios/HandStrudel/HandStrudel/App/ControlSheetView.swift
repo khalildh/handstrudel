@@ -6,6 +6,7 @@ struct ControlSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutContext) private var layout
     @ObservedObject var engine: EngineController
     @ObservedObject var storeManager: StoreManager
     @Binding var playInput: StudioPlayInput
@@ -100,6 +101,11 @@ struct ControlSheet: View {
 
     // MARK: - Helpers
 
+    /// Where the pickers' popovers point. The inline panel sits on the trailing edge of the window, so they
+    /// open to its left, over the stage (the arrow is on the popover's trailing edge). In a sheet that fills
+    /// the window there is no room beside a row, so they open below it.
+    private var pickerArrowEdge: Edge { onClose != nil ? .trailing : .top }
+
     /// Done, and starting a lesson: close the inline panel, or dismiss the sheet.
     private func close() {
         if let onClose { onClose() } else { dismiss() }
@@ -132,7 +138,7 @@ struct ControlSheet: View {
                     Button { showSetups = true } label: { StudioSettingRow("Presets", icon: "square.stack") }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-presets")
-                        .adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover) {
+                        .adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
                             SoundSetupsView(engine: engine, store: storeManager) { setup in
                                 engine.applySoundSetup(setup, store: storeManager)
                                 showSetups = false
@@ -821,10 +827,9 @@ struct ControlSheet: View {
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-instrument-picker")
                         .adaptivePopover(isPresented: $showInstrumentPicker, size: LayoutMetrics.pickerPopover,
-                                         arrowEdge: .leading) {
+                                         arrowEdge: pickerArrowEdge) {
                             InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
-                                .presentationDetents([.large])
-                                .presentationDragIndicator(.visible)
+                                .sheetDetents([.large], when: !layout.isRegular)
                         }
                         StudioSettingsDivider()
                     }
@@ -838,10 +843,9 @@ struct ControlSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("scale-picker")
-                    .adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: .leading) {
+                    .adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
                         ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
-                            .presentationDetents([.medium, .large])
-                            .presentationDragIndicator(.visible)
+                            .sheetDetents([.medium, .large], when: !layout.isRegular)
                     }
                     if isChordMelodyFamily {
                         StudioSettingsDivider()
@@ -850,10 +854,9 @@ struct ControlSheet: View {
                         }
                         .buttonStyle(.plain)
                         .adaptivePopover(isPresented: $showProgressionPicker, size: LayoutMetrics.pickerPopover,
-                                         arrowEdge: .leading) {
+                                         arrowEdge: pickerArrowEdge) {
                             ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
-                                .presentationDetents([.large])
-                                .presentationDragIndicator(.visible)
+                                .sheetDetents([.large], when: !layout.isRegular)
                         }
                         StudioSettingsDivider()
                         chordVoicingMenu
@@ -1491,6 +1494,19 @@ struct ControlSheet: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private extension View {
+    /// Detents and a drag indicator for the compact sheet; nothing for the popover of regular width, where
+    /// detents mean nothing.
+    @ViewBuilder
+    func sheetDetents(_ detents: Set<PresentationDetent>, when sheet: Bool) -> some View {
+        if sheet {
+            presentationDetents(detents).presentationDragIndicator(.visible)
+        } else {
+            self
         }
     }
 }

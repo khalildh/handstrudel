@@ -69,18 +69,48 @@ extension IPadSmokeTests {
     }
 
     /// Presets and Loops opened from the stage are popovers over the stage, not full-screen sheets.
+    /// They open on the side of their button where there is room: wholly inside the window, and usable.
     func testStagePresetsAndLoopsBelongToStage() {
         startStage()
-        rotate(.landscapeLeft)
-        tap("studio-presets-button")
-        XCTAssertTrue(app.navigationBars["Presets"].waitForExistence(timeout: 6), "Presets opens")
-        XCTAssertTrue(element("close-button").exists, "the stage is still there under the popover")
-        // A popover closes when tapped outside; tap the middle of the canvas.
-        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-        XCTAssertTrue(app.navigationBars["Presets"].waitForNonExistence(timeout: 5), "Presets closes")
-        tap("stage-loop-shelf")
-        Thread.sleep(forTimeInterval: 1)
-        XCTAssertTrue(element("close-button").exists, "the stage is still there under Loops")
+        for orientation in [UIDeviceOrientation.landscapeLeft, .portrait] {
+            rotate(orientation)
+            let context = orientation == .portrait ? "portrait" : "landscape"
+            tap("studio-presets-button")
+            let presets = app.navigationBars["Presets"]
+            XCTAssertTrue(presets.waitForExistence(timeout: 6), "Presets opens (\(context))")
+            assertInsideWindow(presets, "Presets (\(context))")
+            XCTAssertTrue(element("close-button").exists, "the stage is still there under the popover")
+            dismissPopover()
+            XCTAssertTrue(presets.waitForNonExistence(timeout: 5), "Presets closes (\(context))")
+            tap("stage-loop-shelf")
+            let loops = element("loop-recording-length")
+            XCTAssertTrue(loops.waitForExistence(timeout: 6), "Loops opens (\(context))")
+            assertInsideWindow(loops, "Loops (\(context))")
+            XCTAssertTrue(element("close-button").exists, "the stage is still there under Loops")
+            dismissPopover()
+            XCTAssertTrue(loops.waitForNonExistence(timeout: 5), "Loops closes (\(context))")
+        }
+    }
+
+    /// The element lies wholly inside the app's window and can be tapped.
+    func assertInsideWindow(_ element: XCUIElement, _ context: String,
+                            file: StaticString = #filePath, line: UInt = #line) {
+        let window = app.windows.firstMatch.frame
+        let frame = element.frame
+        XCTAssertTrue(window.insetBy(dx: -1, dy: -1).contains(frame),
+                      "\(context): \(frame) lies inside the window \(window)", file: file, line: line)
+        XCTAssertTrue(element.isHittable, "\(context) can be tapped", file: file, line: line)
+    }
+
+    /// Closes a popover the way a user does, by tapping outside it: on the dismiss region iOS lays behind a
+    /// popover, or else near the top centre of the window, which no stage popover covers.
+    func dismissPopover() {
+        let region = app.otherElements["PopoverDismissRegion"]
+        if region.exists {
+            region.tap()
+        } else {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.06)).tap()
+        }
     }
 
     /// A rotation with the panel open keeps the session; the panel closes where there is no room for it.
