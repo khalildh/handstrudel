@@ -1,5 +1,6 @@
 package com.handstrudel.social.data
 
+import com.handstrudel.remote.RemoteKeys
 import com.handstrudel.social.model.CommentReportReason
 import com.handstrudel.social.model.CreatorActivity
 import com.handstrudel.social.model.PostSearch
@@ -43,7 +44,12 @@ class UnavailableException(val kind: Kind) : Exception(kind.message) {
 class FeedService(private val rest: SupabaseRest) {
 
     companion object {
-        const val PAGE_SIZE = 10
+        /**
+         * iOS `FeedService.pageSize = RemoteConfig.launchFeedPageSize` (1.0.3): remote config's
+         * `feed.page_size` as cached when the process started, fixed for its life so paging
+         * stays consistent. 10 until remote says otherwise.
+         */
+        val PAGE_SIZE: Int get() = RemoteKeys.launchFeedPageSize
         const val COMMENT_PAGE_SIZE = 20
         const val ACTIVITY_PAGE_SIZE = 25
 
