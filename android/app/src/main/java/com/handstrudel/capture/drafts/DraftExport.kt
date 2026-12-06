@@ -23,6 +23,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.BreakIterator
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -91,23 +96,120 @@ class DraftExport private constructor(val file: File, val audioOnly: Boolean) {
         }
 
         /** Android "Save to Photos": `Movies/HandStrudel` through MediaStore (no storage permission on API 29+). */
-        suspend fun saveToGallery(context: Context, export: DraftExport) = withContext(Dispatchers.IO) {
+        suspend fun saveToGallery(context: Context, export: DraftExport) =
+            saveToMediaStore(context, export.file, MediaStoreEntry.video(export.file.name))
+
+        /**
+         * "Save audio": the M4A copy from [make] with `audioOnly` (the share-audio pipeline, so
+         * trimmed and at normal tempo) into `Music/HandStrudel` through MediaStore.Audio. minSdk is
+         * 29, so like [saveToGallery] this needs no storage permission and always uses IS_PENDING.
+         */
+        suspend fun saveAudio(context: Context, export: DraftExport, draft: RecordingDraft) {
+            check(export.audioOnly) { "saveAudio needs an audio-only export" }
+            saveToMediaStore(context, export.file, MediaStoreEntry.audio(MediaStoreEntry.audioFileName(draft.title, draft.instrument, draft.createdAt)))
+        }
+
+        private suspend fun saveToMediaStore(context: Context, file: File, entry: MediaStoreEntry) = withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, export.file.name)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HandStrudel")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+            val collection = when (entry.collection) {
+                MediaStoreEntry.Collection.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                MediaStoreEntry.Collection.AUDIO -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = resolver.insert(collection, values) ?: throw DraftException(DraftError.UNREADABLE)
+            val uri = resolver.insert(collection, entry.pendingValues().toContentValues()) ?: throw DraftException(DraftError.UNREADABLE)
             try {
-                resolver.openOutputStream(uri)!!.use { out -> export.file.inputStream().use { it.copyTo(out) } }
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                val out = resolver.openOutputStream(uri) ?: throw DraftException(DraftError.UNREADABLE)
+                out.use { stream -> file.inputStream().use { it.copyTo(stream) } }
+                resolver.update(uri, MediaStoreEntry.publishedValues().toContentValues(), null, null)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e
             }
+        }
+
+        private fun Map<String, Any>.toContentValues() = ContentValues().also { values ->
+            for ((key, value) in this) when (value) {
+                is String -> values.put(key, value)
+                is Int -> values.put(key, value)
+                else -> error("Unsupported MediaStore value for $key")
+            }
+        }
+    }
+}
+
+/**
+ * Where a saved copy goes in shared storage, and the MediaStore columns written for it. Plain
+ * values (no Android types) so naming and columns are unit-tested on the JVM.
+ */
+data class MediaStoreEntry(val collection: Collection, val displayName: String, val mimeType: String, val relativePath: String) {
+    enum class Collection { VIDEO, AUDIO }
+
+    /** Columns for the insert: the row stays hidden from other apps (IS_PENDING) until written. */
+    fun pendingValues(): Map<String, Any> = linkedMapOf(
+        MediaStore.MediaColumns.DISPLAY_NAME to displayName,
+        MediaStore.MediaColumns.MIME_TYPE to mimeType,
+        MediaStore.MediaColumns.RELATIVE_PATH to relativePath,
+        MediaStore.MediaColumns.IS_PENDING to 1,
+    )
+
+    companion object {
+        const val VIDEO_PATH = "Movies/HandStrudel"
+        const val AUDIO_PATH = "Music/HandStrudel"
+
+        fun video(displayName: String) = MediaStoreEntry(Collection.VIDEO, displayName, "video/mp4", VIDEO_PATH)
+        fun audio(displayName: String) = MediaStoreEntry(Collection.AUDIO, displayName, "audio/mp4", AUDIO_PATH)
+
+        /** Columns for the update once the file is written: the copy becomes visible. */
+        fun publishedValues(): Map<String, Any> = mapOf(MediaStore.MediaColumns.IS_PENDING to 0)
+
+        /**
+         * iOS `RecordingDraft.audioFileName`: the private name if there is one, otherwise the
+         * instrument (or "HandStrudel") and the recording time in local time, e.g.
+         * `Piano take 2026-12-06 14.05.m4a`. MediaStore adds " (1)" itself when the name is taken.
+         */
+        fun audioFileName(title: String?, instrument: String?, createdAtMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
+            safeFileStem(title)?.let { return "$it.m4a" }
+            val format = SimpleDateFormat("yyyy-MM-dd HH.mm", Locale.US).apply { timeZone = zone }
+            val lead = safeFileStem(instrument) ?: "HandStrudel"
+            return "$lead take ${format.format(Date(createdAtMs))}.m4a"
+        }
+
+        /**
+         * iOS `RecordingDraft.safeFileStem`: path separators, colons, control and whitespace
+         * characters become single spaces, leading dots go, and the stem keeps the first
+         * [RecordingDraft.TITLE_LIMIT] characters (grapheme clusters). null when nothing is left.
+         * Android also drops the other characters FAT volumes reject (`*?"<>|`), which MediaStore
+         * would otherwise turn into underscores.
+         */
+        fun safeFileStem(input: String?): String? {
+            input ?: return null
+            val replaced = buildString {
+                var i = 0
+                while (i < input.length) {
+                    val cp = input.codePointAt(i)
+                    val unsafe = cp < 0x10000 && cp.toChar() in UNSAFE_CHARACTERS ||
+                        Character.getType(cp) == Character.CONTROL.toInt() ||
+                        Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    if (unsafe) append(' ') else appendCodePoint(cp)
+                    i += Character.charCount(cp)
+                }
+            }
+            var stem = replaced.split(' ').filter { it.isNotEmpty() }.joinToString(" ").trimStart('.')
+            stem = graphemePrefix(stem, RecordingDraft.TITLE_LIMIT).trim(' ')
+            return stem.ifEmpty { null }
+        }
+
+        private const val UNSAFE_CHARACTERS = "/\\:*?\"<>|"
+
+        private fun graphemePrefix(s: String, limit: Int): String {
+            val breaks = BreakIterator.getCharacterInstance()
+            breaks.setText(s)
+            var end = breaks.first()
+            repeat(limit) {
+                val next = breaks.next()
+                if (next == BreakIterator.DONE) return s
+                end = next
+            }
+            return s.substring(0, end)
         }
     }
 }
