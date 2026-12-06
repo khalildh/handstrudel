@@ -97,16 +97,42 @@ jobs:
           path: ios/HandStrudel/TestResults.xcresult
           if-no-files-found: ignore
 
-  # The iPad smoke tests, then full-screen screenshots of the key screens on an iPhone and an iPad,
-  # published as images that people and agents can read without downloading an artifact.
+  # The iPad smoke tests and full-screen screenshots of the key screens on an iPhone and an iPad, as four
+  # passes that run side by side: one after the other they no longer fit in one job's time limit once the
+  # three iPad workstreams were merged. "Publish screenshots" then writes the index and publishes the images
+  # as a branch that people and agents can read without downloading an artifact.
   # See docs/ipad-native.md, "Screenshots".
   screenshots:
-    name: Screenshots
+    name: Screenshots (${{ matrix.label }})
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
     runs-on: macos-15
-    timeout-minutes: 90
-    permissions:
-      contents: write
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The gate for the iPad layouts: rotation, the navigation rail, and a window resized across the
+          # compact boundary. It takes no pictures.
+          - label: iPad smoke tests
+            key: ipad11
+            orientation: portrait
+            device: ipad
+            tests: IPadSmokeTests
+          - label: iPhone, portrait
+            key: iphone
+            orientation: portrait
+            device: iphone
+            tests: ScreenshotSuite
+          - label: iPad 11-inch, portrait
+            key: ipad11
+            orientation: portrait
+            device: ipad
+            tests: ScreenshotSuite
+          - label: iPad 11-inch, landscape
+            key: ipad11
+            orientation: landscape
+            device: ipad
+            tests: ScreenshotSuite
     defaults:
       run:
         working-directory: ios/HandStrudel
@@ -129,15 +155,13 @@ jobs:
           node --version
           echo "--- simulator device types ---"
           xcrun simctl list devicetypes | grep -E "iPad|iPhone 16" || true
-          echo "--- xcresulttool export attachments ---"
-          xcrun xcresulttool export attachments --help || true
           echo "DERIVED_DATA=$RUNNER_TEMP/DerivedData" >> "$GITHUB_ENV"
           echo "SHOTS_OUT=$RUNNER_TEMP/screens" >> "$GITHUB_ENV"
 
       - name: Resolve Swift Package dependencies
         run: xcodebuild -resolvePackageDependencies -project "$PROJECT" -scheme "$SCHEME" -derivedDataPath "$DERIVED_DATA"
 
-      - name: Build once for every simulator
+      - name: Build for testing
         run: |
           build_device="$(xcrun simctl create HandStrudelShots-build "$IPHONE_TYPE" "$SIMULATOR_RUNTIME")"
           xcodebuild build-for-testing \
@@ -149,28 +173,50 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
           xcrun simctl delete "$build_device" || true
 
-      # The gate for the iPad layouts: rotation, the navigation rail, and a window resized across the
-      # compact boundary. It takes no pictures.
-      - name: iPad smoke tests
-        if: ${{ !cancelled() }}
-        run: bash Tools/screenshot_pass.sh ipad11 portrait "$IPAD_TYPE" IPadSmokeTests
+      - name: Run the pass
+        env:
+          PASS_KEY: ${{ matrix.key }}
+          PASS_ORIENTATION: ${{ matrix.orientation }}
+          PASS_DEVICE: ${{ matrix.device }}
+          PASS_TESTS: ${{ matrix.tests }}
+        run: |
+          if [ "$PASS_DEVICE" = "iphone" ]; then type="$IPHONE_TYPE"; else type="$IPAD_TYPE"; fi
+          bash Tools/screenshot_pass.sh "$PASS_KEY" "$PASS_ORIENTATION" "$type" "$PASS_TESTS"
 
-      - name: Screenshots, iPhone, portrait
-        if: ${{ !cancelled() }}
-        run: bash Tools/screenshot_pass.sh iphone portrait "$IPHONE_TYPE"
+      - name: Upload the images of this pass
+        if: ${{ !cancelled() && matrix.tests == 'ScreenshotSuite' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: screens-${{ matrix.key }}-${{ matrix.orientation }}
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
 
-      - name: Screenshots, iPad 11-inch, portrait
-        if: ${{ !cancelled() }}
-        run: bash Tools/screenshot_pass.sh ipad11 portrait "$IPAD_TYPE"
+  # Runs once the passes have ended, failed or not, so the pictures that were taken are always published.
+  publish-screenshots:
+    name: Publish screenshots
+    needs: screenshots
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        working-directory: ios/HandStrudel
+    steps:
+      - uses: actions/checkout@v4
 
-      - name: Screenshots, iPad 11-inch, landscape
-        if: ${{ !cancelled() }}
-        run: bash Tools/screenshot_pass.sh ipad11 landscape "$IPAD_TYPE"
+      - name: Collect the images of every pass
+        uses: actions/download-artifact@v4
+        with:
+          pattern: screens-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/screens
 
       - name: Write the index and compare the iPhone images with the baseline
-        if: ${{ !cancelled() }}
         continue-on-error: true
         run: |
+          export SHOTS_OUT="$RUNNER_TEMP/screens"
           mkdir -p "$RUNNER_TEMP/baseline" "$SHOTS_OUT"
           if git fetch --depth 1 origin "refs/heads/ci-screens/iphone-baseline"; then
             # From the repository root: in a subfolder, git archive packs only that subfolder, which the
@@ -180,6 +226,7 @@ jobs:
             echo "No branch ci-screens/iphone-baseline yet."
           fi
           echo "Baseline images: $(find "$RUNNER_TEMP/baseline" -name '*.jpg' | wc -l | tr -d ' ')"
+          echo "Images of this run: $(find "$SHOTS_OUT" -name '*.jpg' | wc -l | tr -d ' ')"
           python_bin=python3
           if python3 -m venv "$RUNNER_TEMP/venv" && "$RUNNER_TEMP/venv/bin/pip" install --quiet pillow; then
             python_bin="$RUNNER_TEMP/venv/bin/python3"
@@ -191,14 +238,12 @@ jobs:
       # The branch ci-screens/<source branch, "/" as "-"> always holds exactly one parentless commit:
       # the images of the newest run. It is deleted and created again, so it never grows.
       - name: Publish the screenshots
-        if: ${{ !cancelled() }}
-        continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           target="ci-screens/${GITHUB_REF_NAME//\//-}"
-          cd "$SHOTS_OUT"
+          cd "$RUNNER_TEMP/screens"
           if ! ls ./*.jpg > /dev/null 2>&1; then
             echo "No screenshots to publish."
             exit 1
@@ -214,11 +259,3 @@ jobs:
           git push "$remote" --delete "refs/heads/$target" || echo "No previous $target to replace."
           git push "$remote" "HEAD:refs/heads/$target"
           echo "Published $(ls ./*.jpg | wc -l | tr -d ' ') images to the branch $target"
-
-      - name: Upload the screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: ios-screenshots
-          path: ${{ runner.temp }}/screens
-          if-no-files-found: ignore
