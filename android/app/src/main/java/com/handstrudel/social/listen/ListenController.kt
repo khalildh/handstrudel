@@ -2,6 +2,7 @@ package com.handstrudel.social.listen
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -28,8 +29,11 @@ interface ListenEngine {
     fun release()
 }
 
-/** What the app shows that would hide Listen (spec 3.6 close rules). */
-data class ListenCloseSignals(val sheet: Any?, val destination: Any?, val engineRunning: Boolean)
+/**
+ * What the app shows that would hide Listen (spec 3.6 close rules). [error] is the root error
+ * alert, which draws under the Listen dialog (a failed deep link, for one).
+ */
+data class ListenCloseSignals(val sheet: Any?, val destination: Any?, val engineRunning: Boolean, val error: Any? = null)
 
 /** A like made inside Listen, applied to the feed's loaded items when Listen closes. */
 data class ListenLikeChange(val liked: Boolean, val count: Int)
@@ -129,9 +133,21 @@ object ListenController {
         scope = null
     }
 
-    /** Spec 3.6: close when a root sheet appears, the destination changes or the engine starts. */
+    /**
+     * The host [hostKey] left composition (its screen was removed: a destination change, the
+     * engine starting). Listen cannot be seen without its host, so it closes and stops playback.
+     */
+    fun hostDisposed(hostKey: String) {
+        if (_hostToken.value == hostKey) close()
+    }
+
+    /**
+     * Spec 3.6: close when a root sheet or error alert appears, the destination changes or the
+     * engine starts.
+     */
     fun shouldClose(before: ListenCloseSignals, now: ListenCloseSignals): Boolean =
         (now.sheet != null && now.sheet != before.sheet) ||
+            (now.error != null && now.error != before.error) ||
             now.destination != before.destination ||
             (now.engineRunning && !before.engineRunning)
 
@@ -200,26 +216,36 @@ object ListenController {
         if (queueLoad?.isActive == true) return
         val current = _queue.value
         val source = current.source
-        val last = current.tracks.lastOrNull()
+        // The cursor saved when the page arrived, not one built from the (maybe edited) last row.
+        val cursor = current.nextCursor
         val service = service
-        if (source == null || last == null || service == null) {
+        if (source == null || cursor == null || service == null) {
             _queue.value = current.appendFailed()
             return
         }
         val limit = pageSize
-        queueLoad = scope().launch {
+        // Started after it is stored, so the body can tell whether it is still the current load.
+        val job = scope().launch(start = CoroutineStart.LAZY) {
+            val self = coroutineContext[Job]
+            // This load is done: a page of repeats may ask for the next one right away.
+            fun finished() { if (queueLoad === self) queueLoad = null }
             try {
-                val page = service.tracks(source, ListenCursor.after(source.mode, last), limit)
+                val page = service.tracks(source, cursor, limit)
+                finished()
                 if (_queue.value.source != source) return@launch
                 dispatch { it.appended(page, hasMore = page.size >= limit) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: ListenError.Off) {
+                finished()
                 markOff()
             } catch (e: Exception) {
+                finished()
                 if (_queue.value.source == source) dispatch { it.appendFailed() }
             }
         }
+        queueLoad = job
+        job.start()
     }
 
     /** Tests only. */
@@ -259,6 +285,14 @@ class ListenListModel internal constructor(
 
     private var generation = 0
 
+    /**
+     * Where the next page starts, from the last row of the last page as the server sent it
+     * (iOS `ListenPresence` does the same). Rows edited since (a like changes Top's like count)
+     * or removed (Report, Block, 404) must not move it, or pages would skip or repeat rows.
+     */
+    var nextCursor: ListenCursor? = null
+        private set
+
     /** First page (also pull to refresh). [viewer] is needed for the Following probe. */
     suspend fun refresh(viewer: UUID?) {
         val service = service() ?: return
@@ -269,6 +303,7 @@ class ListenListModel internal constructor(
             val page = service.tracks(source, null, limit)
             if (request != generation) return
             _tracks.value = mergeListenPages(emptyList(), page)
+            nextCursor = page.lastOrNull()?.let { ListenCursor.after(source.mode, it) }
             _hasMore.value = page.size >= limit
             _error.value = null
             _noFollows.value = source.mode == ListenMode.FOLLOWING && page.isEmpty() && viewer != null &&
@@ -291,15 +326,16 @@ class ListenListModel internal constructor(
     /** The next page, when there is one and nothing is loading. */
     suspend fun loadMore() {
         val service = service() ?: return
-        val last = _tracks.value.lastOrNull() ?: return
+        val cursor = nextCursor ?: return
         if (_loading.value || !_hasMore.value) return
         val request = generation
         _loading.value = true
         try {
             val limit = pageSize()
-            val page = service.tracks(source, ListenCursor.after(source.mode, last), limit)
+            val page = service.tracks(source, cursor, limit)
             if (request != generation) return
             _tracks.value = mergeListenPages(_tracks.value, page)
+            page.lastOrNull()?.let { nextCursor = ListenCursor.after(source.mode, it) }
             _hasMore.value = page.size >= limit
         } catch (e: CancellationException) {
             throw e

@@ -313,6 +313,7 @@ When ipad/native and ipad/native-social merge:
   - `engine.isRunning` becomes true
 
   This keeps root sheets (deep links, push taps, `openPerformance`, `prepareBacking` → Music) from opening invisibly under the Dialog.
+  - As built, three more hooks cover what the host cannot observe: `ListenSlots.Host` closes Listen when it leaves composition (`AccountTab` is removed when the destination changes or the engine starts), `DefaultAppNavigator.openLink` calls `ListenController.close()` first (instrument files, invites and post links), and a root error alert appearing (`navigator.error`) is a close signal.
 - **Hosted inside the Listen dialog:** the full player (`ModalBottomSheet`, `skipPartiallyExpanded = true`), a standalone `CreatorVideoSheet` for "View post" (never `navigator.openPerformance`), the report sheet and the block confirm.
 - **Back.** Back closes the post, then the full player, then Listen.
 - **Feed playback.** `allowsFeedPlayback` in `FeedTab` gains `&& !listenOpen`.

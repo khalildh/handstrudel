@@ -30,17 +30,33 @@ data class ListenQueue(
     val pausedByInterruption: Boolean = false,
     /** [wantsMore] was set by reaching the end: playback continues when the page arrives. */
     val waitingAtEnd: Boolean = false,
+    /**
+     * Where [source]'s next page starts: built from the last row of the last page as the server
+     * sent it, never from a row edited since (a local like moves Top's like count, and a cursor
+     * built from it would skip or repeat rows). Null when nothing more was ever listed.
+     */
+    val nextCursor: ListenCursor? = null,
 ) {
     val current: ListenTrack? get() = index?.let(tracks::getOrNull)
     val isEmpty: Boolean get() = tracks.isEmpty()
 
-    /** Tapping row [at] of [list] (spec: the queue becomes a snapshot of that list). */
-    fun play(list: List<ListenTrack>, at: Int, source: ListenSource, hasMore: Boolean): ListenQueue {
+    /**
+     * Tapping row [at] of [list] (spec: the queue becomes a snapshot of that list). [cursor] is
+     * the list's own next-page cursor ([ListenListModel.nextCursor]); it defaults to one built from
+     * the last row, which is only right while no row has been edited locally.
+     */
+    fun play(
+        list: List<ListenTrack>,
+        at: Int,
+        source: ListenSource,
+        hasMore: Boolean,
+        cursor: ListenCursor? = list.lastOrNull()?.let { ListenCursor.after(source.mode, it) },
+    ): ListenQueue {
         if (list.isEmpty()) return ListenQueue()
         val start = at.coerceIn(list.indices)
         return ListenQueue(
             tracks = list, index = start, playing = true, source = source, hasMore = hasMore,
-            restartToken = restartToken + 1,
+            restartToken = restartToken + 1, nextCursor = cursor,
         )
     }
 
@@ -98,7 +114,9 @@ data class ListenQueue(
     fun appended(page: List<ListenTrack>, hasMore: Boolean): ListenQueue {
         val merged = mergeListenPages(tracks, page)
         val grew = merged.size > tracks.size
-        val next = copy(tracks = merged, hasMore = hasMore, wantsMore = false, waitingAtEnd = false)
+        // The cursor moves past the page as received, even when every row was a repeat.
+        val cursor = page.lastOrNull()?.let { last -> source?.let { ListenCursor.after(it.mode, last) } } ?: nextCursor
+        val next = copy(tracks = merged, hasMore = hasMore, wantsMore = false, waitingAtEnd = false, nextCursor = cursor)
         val i = index
         return when {
             !waitingAtEnd || i == null -> next
@@ -152,7 +170,7 @@ data class ListenQueue(
         val i = index
         val currentRemoved = current?.let(match) == true
         val kept = tracks.filterNot(match)
-        if (kept.isEmpty()) return ListenQueue(source = source, hasMore = hasMore, restartToken = restartToken + 1)
+        if (kept.isEmpty()) return ListenQueue(source = source, hasMore = hasMore, restartToken = restartToken + 1, nextCursor = nextCursor)
         val newIndex = when {
             i == null -> null
             // The next surviving track takes the removed one's place.

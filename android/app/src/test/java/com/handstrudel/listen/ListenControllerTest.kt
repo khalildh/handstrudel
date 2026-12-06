@@ -104,6 +104,9 @@ class ListenControllerTest {
         // The engine starts running; stopping is not a reason.
         assertTrue(ListenController.shouldClose(base, base.copy(engineRunning = true)))
         assertFalse(ListenController.shouldClose(base.copy(engineRunning = true), base))
+        // A root error alert appears (a deep link that failed); one going away is not a reason.
+        assertTrue(ListenController.shouldClose(base, base.copy(error = "link failed")))
+        assertFalse(ListenController.shouldClose(base.copy(error = "link failed"), base))
     }
 
     @Test fun theEngineIsCreatedOnFirstPlayAndReleasedOnClose() {

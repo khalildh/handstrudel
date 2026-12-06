@@ -11,6 +11,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -18,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -86,7 +88,7 @@ object ListenSlots {
         if (!enabled()) return
         val context = LocalContext.current
         Box(
-            Modifier.size(44.dp).clickable { onOpen(); open(context, FEED_HOST) }
+            Modifier.size(48.dp).clickable(role = Role.Button) { onOpen(); open(context, FEED_HOST) }
                 .semantics { contentDescription = ListenStrings.OPEN_BUTTON_LABEL }.testTag(ListenTags.OPEN),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Outlined.Headphones, null, tint = tint, modifier = Modifier.size(22.dp)) }
@@ -125,6 +127,10 @@ object ListenSlots {
     fun Host(hostKey: String, onStart: ((PerformanceStart) -> Unit)? = null) {
         val token by ListenController.hostToken.collectAsState()
         if (token != hostKey) return
+        // The close rules in ListenScreen only run while this host is composed. A host can be
+        // removed with Listen still open (Account → Music, the engine starting over Account),
+        // so leaving composition closes Listen and stops playback.
+        DisposableEffect(hostKey) { onDispose { ListenController.hostDisposed(hostKey) } }
         ListenScreen(onStart = onStart)
     }
 

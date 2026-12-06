@@ -18,8 +18,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.MoreHoriz
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -79,6 +77,8 @@ import com.handstrudel.ui.theme.LocalStudioPalette
 internal fun ListenPlayerSheet(
     track: ListenTrack,
     playing: Boolean,
+    /** The queue is waiting at its end for the next page ([MiniPlayer]). */
+    waiting: Boolean,
     position: Pair<Double, Double?>,
     canGoBack: Boolean,
     failed: Boolean,
@@ -119,8 +119,7 @@ internal fun ListenPlayerSheet(
                     onClick = { ListenController.dispatch { it.toggle() } },
                     modifier = Modifier.size(72.dp).clip(RoundedCornerShape(36.dp)).background(p.accent).testTag(ListenTags.PLAYER_PLAY),
                 ) {
-                    Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) ListenStrings.PAUSE else ListenStrings.PLAY,
-                        tint = p.onAccent, modifier = Modifier.size(40.dp))
+                    PlayPauseIcon(playing, waiting, p.onAccent, iconSize = 40.dp)
                 }
                 IconButton(onClick = { ListenController.dispatch { it.next() } }, modifier = Modifier.size(56.dp).testTag(ListenTags.PLAYER_NEXT)) {
                     Icon(Icons.Filled.SkipNext, ListenStrings.NEXT, tint = p.ink, modifier = Modifier.size(32.dp))
@@ -175,7 +174,18 @@ private fun Scrubber(track: ListenTrack, position: Pair<Double, Double?>) {
                 stateDescription = if (total != null) "${formatListenTime(elapsed)} of ${formatListenTime(total)}" else formatListenTime(elapsed)
                 if (total != null) {
                     progressBarRangeInfo = ProgressBarRangeInfo(elapsed.toFloat(), 0f..total.toFloat(), steps = 0)
-                    setProgress { target -> ListenController.seekTo(target.toDouble().coerceIn(0.0, total)); true }
+                    // TalkBack's adjust (swipe up/down, volume keys) asks for a percentage step;
+                    // spec 3.7 wants ±5 s, so the request only gives the direction.
+                    setProgress { target ->
+                        val delta = target.toDouble() - elapsed
+                        val seconds = when {
+                            delta > 0 -> (elapsed + step).coerceAtMost(total)
+                            delta < 0 -> (elapsed - step).coerceAtLeast(0.0)
+                            else -> elapsed
+                        }
+                        ListenController.seekTo(seconds)
+                        true
+                    }
                     customActions = listOf(
                         CustomAccessibilityAction("Forward 5 seconds") { ListenController.seekTo((elapsed + step).coerceAtMost(total)); true },
                         CustomAccessibilityAction("Back 5 seconds") { ListenController.seekTo((elapsed - step).coerceAtLeast(0.0)); true },

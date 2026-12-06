@@ -301,6 +301,10 @@ class DefaultAppNavigator(
     }
 
     override fun openLink(url: String): Boolean {
+        // Listen (docs/listen.md 3.1): a deep link or push tap closes it first, so nothing the
+        // link shows (sheets, notices, alerts, instrument and invite flows) opens under it.
+        // Does nothing unless Listen is open.
+        com.handstrudel.social.listen.ListenController.close()
         // 1.0.3: an instrument file first (iOS `openSocialLink` order), then invites, then posts.
         if (LinkHooks.instrumentFile(url)) return true
         if (LinkHooks.inviteCapture(url)) return true

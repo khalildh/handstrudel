@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -138,10 +138,12 @@ internal fun ListenScreen(onStart: ((PerformanceStart) -> Unit)?) {
     val route = stack.lastOrNull() ?: ListenRoute.Home
 
     // ---- Close rules (spec 3.6) -------------------------------------------------------------
+    // Leaving the host's composition also closes Listen (ListenSlots.Host).
     val sheet = (navigator as? DefaultAppNavigator)?.sheet?.collectAsState()?.value
+    val rootError = (navigator as? DefaultAppNavigator)?.error?.collectAsState()?.value
     val destination by navigator.destination.collectAsState()
     val running by services.engine.isRunning.collectAsState()
-    val signals = ListenCloseSignals(sheet, destination, running)
+    val signals = ListenCloseSignals(sheet, destination, running, rootError)
     var baseline by remember { mutableStateOf(signals) }
     LaunchedEffect(signals) {
         if (ListenController.shouldClose(baseline, signals)) ListenController.close() else baseline = signals
@@ -287,7 +289,7 @@ internal fun ListenScreen(onStart: ((PerformanceStart) -> Unit)?) {
                     }
                     queue.current?.let { track ->
                         MiniPlayer(
-                            track = track, playing = queue.playing, progress = position,
+                            track = track, playing = queue.playing, waiting = queue.waitingAtEnd, progress = position,
                             onOpen = { showPlayer = true },
                             onToggle = { ListenController.dispatch { it.toggle() } },
                             onNext = { ListenController.dispatch { it.next() } },
@@ -302,7 +304,7 @@ internal fun ListenScreen(onStart: ((PerformanceStart) -> Unit)?) {
         val current = queue.current
         if (showPlayer && current != null && !off) {
             ListenPlayerSheet(
-                track = current, playing = queue.playing, position = position, canGoBack = (queue.index ?: 0) > 0,
+                track = current, playing = queue.playing, waiting = queue.waitingAtEnd, position = position, canGoBack = (queue.index ?: 0) > 0,
                 failed = current.id in queue.failedIds, actions = actions,
                 onDismiss = { showPlayer = false },
             )
@@ -396,7 +398,7 @@ private fun HomeLists(context: Context, currentId: UUID?, failedIds: Set<UUID>, 
         ListenMode.segments.forEach { m ->
             val selected = m == mode
             Box(
-                Modifier.weight(1f).heightIn(min = 44.dp).clip(RoundedCornerShape(8.dp))
+                Modifier.weight(1f).heightIn(min = 48.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (selected) p.background else Color.Transparent)
                     .clickable(role = Role.Tab) { select(m) }
                     .semantics { this.selected = selected }
@@ -514,8 +516,9 @@ private fun TrackList(
     val noFollows by model.confirmedNoFollows.collectAsState()
     LaunchedEffect(model, viewer) { if (!loaded || model.source.mode == ListenMode.FOLLOWING) model.refresh(viewer) }
 
-    val listState = rememberLazyListState()
-    val nearEnd by remember(model) {
+    // One scroll position per list: switching Top → Latest must not open Latest scrolled down.
+    val listState = remember(model) { LazyListState() }
+    val nearEnd by remember(model, listState) {
         derivedStateOf {
             val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
             val total = listState.layoutInfo.totalItemsCount
@@ -538,7 +541,9 @@ private fun TrackList(
                     TrackRow(
                         track, playing = track.id == currentId, noSound = track.id in failedIds,
                         onClick = {
-                            ListenController.dispatch { it.play(model.tracks.value, index, model.source, model.hasMore.value) }
+                            ListenController.dispatch {
+                                it.play(model.tracks.value, index, model.source, model.hasMore.value, model.nextCursor)
+                            }
                         },
                     )
                 }

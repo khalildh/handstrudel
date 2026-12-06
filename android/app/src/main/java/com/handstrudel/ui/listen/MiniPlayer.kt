@@ -15,18 +15,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.social.listen.ListenStrings
@@ -42,6 +45,8 @@ import com.handstrudel.ui.theme.LocalStudioPalette
 internal fun MiniPlayer(
     track: ListenTrack,
     playing: Boolean,
+    /** The queue is waiting at its end for the next page: nothing is audible yet. */
+    waiting: Boolean,
     progress: Pair<Double, Double?>,
     onOpen: () -> Unit,
     onToggle: () -> Unit,
@@ -69,11 +74,28 @@ internal fun MiniPlayer(
                 }
             }
             IconButton(onClick = onToggle, modifier = Modifier.size(48.dp).testTag(ListenTags.MINI_PLAY)) {
-                Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, if (playing) ListenStrings.PAUSE else ListenStrings.PLAY, tint = p.ink)
+                PlayPauseIcon(playing, waiting, p.ink, iconSize = 24.dp)
             }
             IconButton(onClick = onNext, modifier = Modifier.size(48.dp).testTag(ListenTags.MINI_NEXT)) {
                 Icon(Icons.Filled.SkipNext, ListenStrings.NEXT, tint = p.ink)
             }
         }
+    }
+}
+
+/**
+ * Play/pause glyph. While a playing queue waits for its next page nothing is audible, so a
+ * spinner shows instead of the Pause glyph; the control still pauses and keeps its label.
+ */
+@Composable
+internal fun PlayPauseIcon(playing: Boolean, waiting: Boolean, tint: Color, iconSize: Dp) {
+    val label = if (playing) ListenStrings.PAUSE else ListenStrings.PLAY
+    if (playing && waiting) {
+        CircularProgressIndicator(
+            color = tint, strokeWidth = 2.dp,
+            modifier = Modifier.size(iconSize * 0.8f).semantics { contentDescription = label },
+        )
+    } else {
+        Icon(if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow, label, tint = tint, modifier = Modifier.size(iconSize))
     }
 }

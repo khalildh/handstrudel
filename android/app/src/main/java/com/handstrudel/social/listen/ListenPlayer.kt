@@ -118,19 +118,15 @@ class ListenPlayer(
     /** Makes the playlist equal the queue, appending or removing in place when it can. */
     private fun syncItems(tracks: List<ListenTrack>, index: Int) {
         val have = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }
-        val want = tracks.map { it.id.toString() }
-        if (have == want) return
-        if (have.isNotEmpty() && want.size > have.size && want.subList(0, have.size) == have) {
-            player.addMediaItems(tracks.drop(have.size).map(::item))
-            return
+        when (val plan = syncPlan(have, tracks.map { it.id.toString() })) {
+            SyncPlan.Unchanged -> Unit
+            is SyncPlan.Append -> player.addMediaItems(tracks.drop(plan.from).map(::item))
+            is SyncPlan.Remove -> plan.indices.forEach(player::removeMediaItem)
+            SyncPlan.Replace -> {
+                player.setMediaItems(tracks.map(::item), index, 0)
+                player.prepare()
+            }
         }
-        if (have.isNotEmpty() && isSubsequence(want, have)) {
-            val keep = want.toHashSet()
-            for (i in have.indices.reversed()) if (have[i] !in keep) player.removeMediaItem(i)
-            return
-        }
-        player.setMediaItems(tracks.map(::item), index, 0)
-        player.prepare()
     }
 
     override fun position(): Pair<Double, Double?> {
@@ -151,8 +147,30 @@ class ListenPlayer(
         player.release()
     }
 
+    /** How [syncItems] turns the playlist into the queue (pure, so it is JVM-tested). */
+    sealed interface SyncPlan {
+        data object Unchanged : SyncPlan
+        /** The queue grew by a page: add the items from [from] on, the current one keeps playing. */
+        data class Append(val from: Int) : SyncPlan
+        /** Rows left the queue (Report, Block, 404): remove these indices, highest first. */
+        data class Remove(val indices: List<Int>) : SyncPlan
+        /** Anything else (a new list was tapped): replace the playlist. */
+        data object Replace : SyncPlan
+    }
+
     companion object {
         private const val NEAR_START_MS = 500L
+
+        /** The smallest change that makes playlist ids [have] equal queue ids [want]. */
+        fun syncPlan(have: List<String>, want: List<String>): SyncPlan {
+            if (have == want) return SyncPlan.Unchanged
+            if (have.isNotEmpty() && want.size > have.size && want.subList(0, have.size) == have) return SyncPlan.Append(have.size)
+            if (have.isNotEmpty() && isSubsequence(want, have)) {
+                val keep = want.toHashSet()
+                return SyncPlan.Remove(have.indices.reversed().filter { have[it] !in keep })
+            }
+            return SyncPlan.Replace
+        }
 
         /** True when [sub] is [all] with some items removed, order kept. */
         fun isSubsequence(sub: List<String>, all: List<String>): Boolean {
