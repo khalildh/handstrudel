@@ -21,12 +21,15 @@
 //   unpublish (delete, report)  audio-settings {visibility: private}; off the songs playlist
 //   recover (unknown create)    audio-covers-create again with the SAME idempotency key and the same
 //                               arguments, which answers the first call's result instead of making
-//                               (and charging for) a second one
+//                               (and charging for) a second one; a definite refusal, or an unknown
+//                               answer at any earlier phase, is "nothing started"
 //
 // Non-blocking by design: audio-wait would hold a worker step for up to ~50 s, so the adapter asks
 // audio-retrieve and lets the worker's own polling do the waiting. The idempotency key is
-// `handstrudel-<job id>-<attempt>`: a retry after a definite refusal is a new attempt (new key), a
-// recovery after an unknown answer repeats the same attempt (same key). The upload links are
+// `handstrudel-<job id>-<upload id>-<attempt>`: a retry after a definite refusal is a new attempt
+// (new key), a recovery after an unknown answer repeats the same attempt (same key), and a take
+// uploaded again (Suno lost the first, 404) has a new upload id, so a key is never reused with
+// different arguments (Suno refuses that). The upload links are
 // one-hour credentials: never stored, logged or returned. Nothing here logs.
 //
 // Authentication (suno-auth.ts): SUNO_API_KEY if set, else the owner's Suno sign-in stored by
@@ -37,7 +40,8 @@ import { checkLink, safeRequest } from "./safe-fetch.ts";
 import type { SunoAuth } from "./suno-auth.ts";
 import {
   type AISongProvider, type AISongRequest, type DownloadLimits, type EmbedMeta, type PollOutcome, ProviderCallError,
-  type ProviderResult, type ProviderState, type PublishOutcome, type RecoverContext, type SubmitOutcome,
+  type ProviderResult, type ProviderState, type PublishOutcome, type RecoverContext, type RecoverOutcome,
+  type SubmitOutcome,
 } from "./types.ts";
 
 export const IMPLEMENTED = true;
@@ -80,8 +84,9 @@ export const SUNO_MCP_BINDINGS = {
   delays: { uploaded: 5, processing: 5, ready: 1, publishPending: 15, conflict: 10, rateLimited: 60, later: 30, quota: 900 },
 } as const;
 
-export const idempotencyKey = (jobId: string, attempt: number) =>
-  `handstrudel-${jobId.toLowerCase()}-${Math.max(1, Math.trunc(attempt))}`;
+/** At most 12 + 36 + 1 + 64 + 1 + 16 characters: well inside the tool's 255. */
+export const idempotencyKey = (jobId: string, uploadId: string, attempt: number) =>
+  `handstrudel-${jobId.toLowerCase()}-${uploadId}-${Math.max(1, Math.trunc(attempt))}`;
 
 /** The Suno settings the adapter reads (`ai_song_suno_config()`); null playlist: find or create by name. */
 export type SunoConfig = { songsPlaylistId: string | null; uploadsPlaylistId: string | null; uploadHosts: readonly string[] };
@@ -141,11 +146,14 @@ export function toolJson(result: McpToolResult): Record<string, unknown> | null 
 }
 
 export type SunoErrorKind =
-  | "invalid" | "no_credit" | "forbidden" | "not_found" | "conflict" | "quota" | "rate_limited" | "later" | "unknown";
+  | "invalid" | "no_credit" | "forbidden" | "not_found" | "conflict" | "quota" | "rate_limited" | "busy" | "later"
+  | "unknown";
 
 const STATUS_KIND: Record<number, SunoErrorKind> = {
   400: "invalid", 402: "no_credit", 403: "forbidden", 404: "not_found", 409: "conflict", 429: "rate_limited",
-  500: "later", 502: "later", 503: "later", 504: "later",
+  // 503 is Suno's documented "not yet" (covers-create: the source is still finishing; nothing was
+  // made). Other 5xx may come from anywhere on the way and say nothing about what happened.
+  500: "later", 502: "later", 503: "busy", 504: "later",
 };
 const CODE_KIND: Record<string, SunoErrorKind> = {
   quota_exceeded: "quota", insufficient_credits: "no_credit", rate_limited: "rate_limited",
@@ -372,7 +380,7 @@ export function sunoProvider(deps: SunoProviderDeps, settings: SunoSettings = {}
 
   const coverArguments = (uploadId: string, jobId: string, attempt: number, stylePrompt: string) => ({
     id: uploadId,
-    idempotency_key: idempotencyKey(jobId, attempt),
+    idempotency_key: idempotencyKey(jobId, uploadId, attempt),
     style: stylePrompt.slice(0, 1000),
     title: B.coverTitle,
     // No lyrics: the cover is an instrumental (allow_vocals stays false for Suno, 6.7).
@@ -388,7 +396,10 @@ export function sunoProvider(deps: SunoProviderDeps, settings: SunoSettings = {}
         case "forbidden": return { kind: "not_accepted", reason: "unavailable" };
         case "rate_limited": return { kind: "not_accepted", retryAfterSeconds: B.delays.rateLimited };
         case "conflict": return { kind: "not_accepted", retryAfterSeconds: B.delays.conflict };
-        // The take is gone at Suno: start again from the upload (nothing was made).
+        // 503: the source is still finishing (the tool's description); nothing was made.
+        case "busy": return { kind: "not_accepted", retryAfterSeconds: B.delays.later };
+        // The take is gone at Suno: start again from the upload (nothing was made). The new
+        // upload has a new id, so the next cover call has a new idempotency key.
         case "not_found": return { kind: "continue", state: {}, delaySeconds: 1 };
         default: throw fail("cover_unknown_error"); // 5xx and anything else: maybe made; recover
       }
@@ -495,6 +506,7 @@ export function sunoProvider(deps: SunoProviderDeps, settings: SunoSettings = {}
           if (kind === "invalid") return { kind: "rejected" };
           if (kind === "no_credit") return { kind: "not_accepted", reason: "no_credit" };
           if (kind === "quota") return { kind: "not_accepted", reason: "quota" };
+          if (kind === "busy") return { kind: "not_accepted", retryAfterSeconds: B.delays.later };
         }
         throw error; // unknown: the cover may have been made; recover asks again with the same key
       }
@@ -560,6 +572,7 @@ export function sunoProvider(deps: SunoProviderDeps, settings: SunoSettings = {}
             case "conflict": return { kind: "pending", retryAfterSeconds: B.delays.conflict }; // not streaming yet
             case "rate_limited": return { kind: "pending", retryAfterSeconds: B.delays.rateLimited };
             case "quota": return { kind: "pending", retryAfterSeconds: B.delays.quota }; // 100 a UTC day
+            case "busy":
             case "later": return { kind: "pending", retryAfterSeconds: B.delays.later };
             default: throw fail("publish_refused", false);
           }
@@ -592,17 +605,20 @@ export function sunoProvider(deps: SunoProviderDeps, settings: SunoSettings = {}
       throw fail("suno_results_are_embedded", false);
     },
 
-    async recover(jobId: string, context?: RecoverContext) {
-      // Only the "ready" step makes the costly call; any other unknown step started nothing.
-      const uploadId = uploadIdOf(context?.state);
-      if (!context || context.state?.phase !== "ready" || !uploadId) return null;
-      return await step(async (mcp, signal) => {
+    async recover(jobId: string, context?: RecoverContext): Promise<RecoverOutcome> {
+      if (!context) return null;
+      // Only the "ready" step makes the costly call; an unknown answer at any other step (upload,
+      // retrieve, playlist) started nothing that costs.
+      const uploadId = uploadIdOf(context.state);
+      if (context.state?.phase !== "ready" || !uploadId) return { nothingStarted: true };
+      return await step(async (mcp, signal): Promise<RecoverOutcome> => {
         // The same key and arguments: Suno answers the first call's result (24 h memory).
         const result = await mcp.callTool(B.tools.cover,
           coverArguments(uploadId, jobId, context.attempt, context.stylePrompt), signal);
         const outcome = coverOutcome(result);
         if (outcome.kind === "accepted") return { providerJobId: outcome.providerJobId };
-        return null; // definitely refused: nothing was made
+        // Definitely refused: the first call made nothing either (it would be answered instead).
+        return { nothingStarted: true };
       });
     },
   };

@@ -6,7 +6,7 @@ import { sniffAudio } from "./media-sniff.ts";
 import { readWav } from "./source-audio.ts";
 import {
   type AISongProvider, type AISongRequest, type AISongStorage, type ClaimedJob, type EmbedMeta, type Logger,
-  type ProviderResult, type ProviderState, AISongError, ProviderCallError, jobPrefix, sourceKey, versionKey, withTimeout,
+  type ProviderResult, type ProviderState, type RecoverOutcome, AISongError, ProviderCallError, jobPrefix, sourceKey, versionKey, withTimeout,
 } from "./types.ts";
 
 /** The time limit of one provider call, unless the adapter declares its own for submit (6.4). */
@@ -27,7 +27,9 @@ export const RECOVER_GIVE_UP_SECONDS = 5 * 60;
 /** Lifetime of a link a provider may fetch the source from. */
 export const SOURCE_LINK_SECONDS = 15 * 60;
 
-export type UnpublishItem = { provider: "fake" | "suno"; clip_id: string; reason: "deleted" | "reported" };
+export type UnpublishItem = {
+  provider: "fake" | "suno"; clip_id: string; reason: "deleted" | "reported" | "failed" | "discarded";
+};
 export type ReleaseOutcome = "wait" | "not_accepted" | "continue" | "unknown" | "copy_failed";
 export type GateAnswer = "go" | "stop" | "unavailable" | "canceled";
 
@@ -37,7 +39,9 @@ export type WorkerDb = {
   beginSubmission(jobId: string, claim: string): Promise<GateAnswer>;
   recordSubmission(jobId: string, claim: string, providerJobId: string, delaySeconds: number): Promise<boolean>;
   release(jobId: string, claim: string, delaySeconds: number, outcome: ReleaseOutcome, state?: ProviderState | null): Promise<boolean>;
-  reserveResult(jobId: string, claim: string, providerResultId: string): Promise<number | null>;
+  /** `playback` "embed": reserved before the provider is asked to publish it, so SQL unpublishes it
+   *  however the job ends (15.10). */
+  reserveResult(jobId: string, claim: string, providerResultId: string, playback?: "audio" | "embed"): Promise<number | null>;
   recordResult(jobId: string, claim: string, n: number, contentType: string, bytes: number, seconds: number | null): Promise<boolean>;
   /** An embed version (15.10): the provider's metadata instead of a stored file. */
   recordEmbedResult(jobId: string, claim: string, n: number, seconds: number | null, embed: EmbedMeta): Promise<boolean>;
@@ -239,7 +243,7 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
 
 /** An earlier submit's outcome is unknown. Never call submit again for this job. */
 async function recover(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider): Promise<string> {
-  let found: { providerJobId: string } | null;
+  let found: RecoverOutcome;
   try {
     found = await withTimeout(provider.recover(job.id, {
       state: job.provider_state, attempt: Math.max(1, job.submit_attempts), stylePrompt: job.style_prompt ?? "",
@@ -253,9 +257,19 @@ async function recover(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvi
     await deps.db.release(job.id, job.claim, 30, "unknown");
     return "recover_unknown";
   }
-  if (found) {
+  if (found && "providerJobId" in found) {
     await deps.db.recordSubmission(job.id, job.claim, found.providerJobId, 10);
     return "recovered";
+  }
+  if (found?.nothingStarted) {
+    // Nothing costly started: the try counts like a refusal (the stamp is cleared, so it holds no
+    // place in the day cap and is not a breaker failure), and submit may run again.
+    if (job.submit_attempts >= MAX_NOT_ACCEPTED) {
+      await finish(deps, job, "failed", "provider_error", true);
+      return "recover_nothing_final";
+    }
+    await deps.db.release(job.id, job.claim, 30 * Math.max(1, job.submit_attempts), "not_accepted");
+    return "recover_nothing";
   }
   await finish(deps, job, "failed", "provider_error");
   return "recover_none";
@@ -338,7 +352,7 @@ async function poll(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider
  *  is downloaded. A failure throws into the copy-failure path of `poll`. */
 async function publish(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvider, providerJobId: string,
                        result: ProviderResult, embed: EmbedMeta): Promise<string> {
-  const n = await deps.db.reserveResult(job.id, job.claim, result.id);
+  const n = await deps.db.reserveResult(job.id, job.claim, result.id, "embed");
   if (n === null) throw new Error("no version slot");
   const published = provider.publishResult
     ? await withTimeout(provider.publishResult(providerJobId, result), PROVIDER_TIMEOUT_MS, "provider publish")
@@ -349,10 +363,11 @@ async function publish(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvi
   }
   const recorded = await deps.db.recordEmbedResult(job.id, job.claim, n, result.seconds, embed);
   if (!recorded) {
-    // The job was deleted, finished or timed out meanwhile: the song must not stay public.
-    if (provider.unpublish) {
-      await withTimeout(provider.unpublish(result.id), PROVIDER_TIMEOUT_MS, "provider unpublish").catch(() => {});
-    }
+    // The job was deleted, finished or timed out meanwhile: the song must not stay public. SQL has
+    // queued its unpublish (retried until it works); try it now.
+    await unpublishDue(deps, job.id).catch((error) => {
+      deps.log({ event: "ai_song.unpublish_failed", job: job.id, step: errorKind(error) });
+    });
     return "publish_discarded";
   }
   await deps.db.release(job.id, job.claim, 0, "wait");

@@ -2,7 +2,7 @@
 -- Suno sign-in row and its refresh lease, embed results and their job JSON, the unpublish queue
 -- and the scheduler's wake-up for it, and that client roles reach none of it.
 begin;
-select plan(71);
+select plan(101);
 
 -- ------------------------------------------------------------ fixtures
 insert into auth.users (id, email)
@@ -47,7 +47,7 @@ end
 $$;
 create function pg_temp.embed(job uuid, c timestamptz, clip text, title text default 'HandStrudel AI song')
 returns boolean language sql as $$
-  select public.ai_song_record_embed_result(job, c, public.ai_song_reserve_result(job, c, clip), 55.16, title,
+  select public.ai_song_record_embed_result(job, c, public.ai_song_reserve_result(job, c, clip, 'embed'), 55.16, title,
     'dreamy synth-pop, warm pads', 'https://suno.com/song/' || clip, 'https://cdn2.suno.ai/image_' || clip || '.jpeg')
 $$;
 create function pg_temp.http_queue() returns bigint language plpgsql as $$
@@ -100,11 +100,13 @@ select is((select count(*) from pg_policies where tablename in ('ai_song_suno_cr
           0::bigint, 'and there are no policies');
 select ok(has_table_privilege('service_role', 'public.ai_song_suno_credential', 'select'), 'the service role reads it');
 select is((select count(*) from unnest(array[
+            'public.ai_song_reserve_result(uuid, timestamptz, text, text)',
             'public.ai_song_record_embed_result(uuid, timestamptz, integer, real, text, text, text, text)',
             'public.ai_song_unpublish_claim(uuid, integer)', 'public.ai_song_unpublish_done(text, text, boolean, text)',
             'public.ai_song_suno_store_credential(text, text, text, integer, text)', 'public.ai_song_suno_status()',
-            'public.ai_song_suno_begin_refresh(integer)', 'public.ai_song_suno_finish_refresh(uuid, text, integer, text, text)',
-            'public.ai_song_suno_refresh_failed(uuid, text, boolean)', 'public.ai_song_suno_invalidate_access()',
+            'public.ai_song_suno_begin_refresh(integer)',
+            'public.ai_song_suno_finish_refresh(uuid, text, integer, text, text, text)',
+            'public.ai_song_suno_refresh_failed(uuid, text, boolean, text)', 'public.ai_song_suno_invalidate_access()',
             'public.ai_song_suno_config()']) f
             where has_function_privilege('anon', f, 'execute') or has_function_privilege('authenticated', f, 'execute')
                or not has_function_privilege('service_role', f, 'execute')),
@@ -150,6 +152,20 @@ select is(public.ai_song_suno_finish_refresh((select id from lease), 'at-third',
           'a refresh without a new refresh token');
 select is((select refresh_token from public.ai_song_suno_credential), 'rt-rotated', 'keeps the one it has');
 
+-- The lease lapsed while Suno answered, and another caller holds one now.
+update public.ai_song_suno_credential
+   set access_expires_at = now() - interval '1 second', refresh_lease = gen_random_uuid(),
+       refresh_lease_until = now() + interval '60 seconds';
+select is(public.ai_song_suno_finish_refresh(gen_random_uuid(), 'at-late', 900, 'rt-late', null, 'rt-rotated'), true,
+          'a rotation answered after the lease lapsed is still kept while the spent refresh token is the stored one');
+select is((select row(access_token, refresh_token, refresh_lease is not null, status)::text
+             from public.ai_song_suno_credential), '(at-late,rt-late,t,ok)',
+          'so the spent token is never all that is left, and the other caller''s lease is left alone');
+select is(public.ai_song_suno_finish_refresh(gen_random_uuid(), 'at-stale', 900, 'rt-stale', null, 'rt-rotated'), false,
+          'an answer for a refresh token already replaced is not kept');
+select is((select refresh_token from public.ai_song_suno_credential), 'rt-late', 'and overwrites nothing');
+update public.ai_song_suno_credential set refresh_lease = null, refresh_lease_until = null;
+
 update public.ai_song_suno_credential set access_expires_at = now() - interval '1 second';
 select is(public.ai_song_suno_begin_refresh()->>'state', 'refresh', 'expired again');
 truncate lease;
@@ -168,6 +184,13 @@ select is(public.ai_song_status('ios', 44, 1, 'US')->>'available', 'true', 'a te
 select is(public.ai_song_suno_begin_refresh()->>'state', 'refresh', 'another refresh');
 truncate lease;
 insert into lease select refresh_lease from public.ai_song_suno_credential;
+select is(public.ai_song_suno_refresh_failed((select id from lease), 'invalid_grant', true, 'rt-replaced-meanwhile'), true,
+          'invalid_grant for a refresh token that was replaced meanwhile');
+select is(public.ai_song_suno_status()->>'status', 'ok', 'does not break the newer one');
+update public.ai_song_suno_credential set access_expires_at = now() - interval '1 second';
+select is(public.ai_song_suno_begin_refresh()->>'state', 'refresh', 'one more refresh');
+truncate lease;
+insert into lease select refresh_lease from public.ai_song_suno_credential;
 select is(public.ai_song_suno_refresh_failed((select id from lease), 'invalid_grant', true), true,
           'Suno refused the refresh token');
 select is(public.ai_song_suno_status()->>'status', 'broken', 'the owner sees that the sign-in must be done again');
@@ -175,6 +198,12 @@ select is(public.ai_song_suno_status()->>'last_error', 'invalid_grant', 'and why
 select is(public.ai_song_suno_begin_refresh()->>'state', 'broken', 'no refresh is tried with a refused token');
 select is(public.ai_song_status('ios', 44, 1, 'US')->>'available', 'false',
           'a broken sign-in closes Suno AI songs, even for testers');
+update public.ai_song_settings set suno_auth = 'api_key';
+select is(public.ai_song_status('ios', 44, 1, 'US')->>'available', 'true',
+          'unless the adapter signs in with SUNO_API_KEY (suno_auth = api_key): a stale sign-in closes nothing then');
+update public.ai_song_settings set suno_auth = 'oauth';
+select throws_ok($$ update public.ai_song_settings set suno_auth = 'password' $$, '23514', null,
+                 'suno_auth is oauth or api_key');
 update public.ai_song_settings set provider = 'fake';
 select is(public.ai_song_status('ios', 44, 1, 'US')->>'available', 'true', 'but not the fake provider');
 update public.ai_song_settings set provider = 'suno';
@@ -226,6 +255,10 @@ select is((select row(provider, clip_id, reason, job_id = pg_temp.song())::text 
 select is(public.ai_song_get(pg_temp.u(2), pg_temp.song())->'job'->'versions'->0->'playback'->>'embed_url', null,
           'and the reported version has no player link');
 select is(public.ai_song_get(pg_temp.u(2), pg_temp.song())->'job'->'versions'->0->>'song_url', null, 'nor a song link');
+select is(public.ai_song_get(pg_temp.u(2), pg_temp.song())->'job'->'versions'->0->>'clip_id', null,
+          'nor the clip id the player link could be rebuilt from');
+select is(public.ai_song_get(pg_temp.u(2), pg_temp.song())->'job'->'versions'->1->>'clip_id',
+          '8e75a127-da75-401d-b7a7-c90bc567ad2a', 'the other version keeps its clip id');
 
 select is(jsonb_array_length(public.ai_song_unpublish_claim(gen_random_uuid())), 0, 'another job''s work is not handed out');
 select is(public.ai_song_unpublish_claim(pg_temp.song()),
@@ -250,6 +283,76 @@ select public.ai_song_unpublish_done('suno', '8e75a127-da75-401d-b7a7-c90bc567ad
 select is((select row(done_at is not null, attempts, last_error)::text from public.ai_song_unpublish
             where clip_id = '8e75a127-da75-401d-b7a7-c90bc567ad2a'), '(t,40,forbidden)',
           'after 40 tries it is given up, with its error kept for the owner');
+
+-- ============================================================ 5b. clips that were never recorded
+select pg_temp.consent(3);
+select pg_temp.consent(4);
+create function pg_temp.queued(job uuid) returns text language sql as $$
+  select coalesce(string_agg(clip_id || ':' || reason, ',' order by clip_id), '')
+    from public.ai_song_unpublish where job_id = job and done_at is null
+$$;
+create function pg_temp.job(name text) returns uuid language sql as $$ select id from jobs where jobs.name = $1 $$;
+-- Suno answered publish_pending (it publishes the clip by itself when it finishes): the worker
+-- reserved the clip as an embed and let the job wait; then the job timed out and was deleted.
+insert into jobs values ('pending', pg_temp.generating(3));
+truncate claims;
+insert into claims select pg_temp.claim(pg_temp.job('pending'));
+select is(public.ai_song_reserve_result(pg_temp.job('pending'), (select c from claims),
+            '0aaaaaaa-0000-4000-8000-000000000001', 'embed'), 1, 'a clip about to be published is reserved as an embed');
+select is(public.ai_song_release(pg_temp.job('pending'), (select c from claims), 15, 'wait'), true,
+          'publish_pending: the job waits');
+select is(pg_temp.queued(pg_temp.job('pending')), '', 'nothing to unpublish while it may still be recorded');
+update public.ai_song_jobs set uploaded_at = now() - interval '3 hours' where id = pg_temp.job('pending');
+select ai_song_internal.expire_stale(null);
+select is((select row(status, failure)::text from public.ai_song_jobs where id = pg_temp.job('pending')),
+          '(failed,timeout)', 'the job times out without a version');
+select is(pg_temp.queued(pg_temp.job('pending')), '0aaaaaaa-0000-4000-8000-000000000001:failed',
+          'so the clip Suno may still publish is queued to be unpublished');
+select public.ai_song_delete(pg_temp.u(3), pg_temp.job('pending'));
+select is(pg_temp.queued(pg_temp.job('pending')), '0aaaaaaa-0000-4000-8000-000000000001:deleted',
+          'publish_pending, then delete: the clip is in ai_song_unpublish');
+
+-- A ready job that ended without one of its clips (published, then the record failed until the
+-- worker gave up): that clip only.
+insert into jobs values ('partial', pg_temp.generating(4));
+truncate claims;
+insert into claims select pg_temp.claim(pg_temp.job('partial'));
+select is(pg_temp.embed(pg_temp.job('partial'), (select c from claims), '0bbbbbbb-0000-4000-8000-000000000001'), true,
+          'one version recorded');
+select is(public.ai_song_reserve_result(pg_temp.job('partial'), (select c from claims),
+            '0bbbbbbb-0000-4000-8000-000000000002', 'embed'), 2, 'the second clip reserved and published, never recorded');
+select is(public.ai_song_finish(pg_temp.job('partial'), (select c from claims), 'ready'), true,
+          'the worker gives up on it: ready with one version');
+select is(pg_temp.queued(pg_temp.job('partial')), '0bbbbbbb-0000-4000-8000-000000000002:discarded',
+          'the clip it ended without is queued, the one it shows is not');
+select is(public.ai_song_record_embed_result(pg_temp.job('partial'), (select c from claims), 2, 60, 't', 's', null, null),
+          false, 'a record that comes too late is refused');
+select is(pg_temp.queued(pg_temp.job('partial')), '0bbbbbbb-0000-4000-8000-000000000002:discarded',
+          'and its clip stays queued (by SQL, not a one-off call)');
+
+-- A job that fails after publishing: every clip.
+insert into jobs values ('failing', pg_temp.generating(3));
+truncate claims;
+insert into claims select pg_temp.claim(pg_temp.job('failing'));
+select is(pg_temp.embed(pg_temp.job('failing'), (select c from claims), '0ccccccc-0000-4000-8000-000000000001'), true,
+          'a version recorded');
+select is(public.ai_song_finish(pg_temp.job('failing'), (select c from claims), 'failed', 'provider_error'), true,
+          'and then the job fails');
+select is(pg_temp.queued(pg_temp.job('failing')), '0ccccccc-0000-4000-8000-000000000001:failed',
+          'a failed job shows nothing, so all its clips are queued');
+
+-- Audio versions are files of ours: never queued.
+insert into jobs values ('audio', pg_temp.generating(4));
+truncate claims;
+insert into claims select pg_temp.claim(pg_temp.job('audio'));
+select is(public.ai_song_reserve_result(pg_temp.job('audio'), (select c from claims), 'a'), 1,
+          'an audio result is reserved as audio');
+select is(public.ai_song_finish(pg_temp.job('audio'), (select c from claims), 'failed', 'provider_error'), true,
+          'its job fails');
+select is(pg_temp.queued(pg_temp.job('audio')), '', 'and nothing is queued for it');
+select throws_ok($$ select public.ai_song_reserve_result(gen_random_uuid(), now(), 'a b', 'embed') $$, 'P0001', 'BAD_REQUEST',
+                 'an embed result id is a clip id');
+update public.ai_song_unpublish set done_at = now() where done_at is null;
 
 -- ============================================================ 6. the scheduler wakes the worker for it
 select public.ai_song_sweep(500);

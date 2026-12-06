@@ -7,8 +7,11 @@
 --     reads the row with the service role, and nothing logs it.
 --   * Suno results are not copied: a version is Suno clip metadata played through Suno's embed
 --     player. `ai_song_results` gains the embed columns and `job_json` the additive keys of 4.5.
---   * Deleted and reported Suno songs are unpublished: a queue the worker drains (with retries).
---   * The Suno settings: the two playlists, the upload hosts, and a global day cap of 45.
+--   * Every Suno clip that may have been made public and is not (or no longer) shown is unpublished:
+--     deleted and reported songs, every clip of a failed job, and clips a ready job ended without
+--     (a publish still pending, a record that failed). A queue the worker drains, with retries.
+--   * The Suno settings: the two playlists, the upload hosts, how the adapter signs in, and a
+--     global day cap of 45.
 --
 -- Still ships switched off: `enabled` and `provider` are not touched, so nothing is available and
 -- no job, call or cron HTTP request can start because of this migration.
@@ -20,6 +23,10 @@ alter table public.ai_song_settings
     check (suno_songs_playlist_id ~ '^[0-9A-Za-z-]{1,64}$'),
   add column suno_uploads_playlist_id text default '43040c9b-cbb1-4e83-acc1-f44bc812f518'
     check (suno_uploads_playlist_id ~ '^[0-9A-Za-z-]{1,64}$'),
+  -- 'oauth': the owner's stored sign-in, whose breaking closes Suno (open_to). 'api_key': the
+  -- SUNO_API_KEY function secret, which the adapter prefers anyway; a stale sign-in row then
+  -- closes nothing. The owner sets this when switching (6.8).
+  add column suno_auth text not null default 'oauth' check (suno_auth in ('oauth', 'api_key')),
   add column suno_upload_hosts text[] not null
     default '{suno-external-api-raw-prod.s3.us-east-2.amazonaws.com}'
     check (cardinality(suno_upload_hosts) <= 10
@@ -50,7 +57,8 @@ alter table public.ai_song_results
 -- The job object of 4.5 with the additive version keys of contract 1 (15.10): `playback`
 -- ({kind, embed_url}), `clip_id`, `title`, `style`, `song_url`, `cover_image_url`. An audio version
 -- keeps its file keys and has null for the Suno ones; an embed version is the reverse. A reported
--- version has no embed link and no song link, as it has no play link.
+-- version has no embed link, song link or clip id (from which the embed link could be rebuilt), as
+-- it has no play link.
 create or replace function ai_song_internal.job_json(j public.ai_song_jobs) returns jsonb
 language sql stable set search_path = '' as $$
   select jsonb_build_object(
@@ -78,7 +86,7 @@ language sql stable set search_path = '' as $$
                    'kind', r.playback,
                    'embed_url', case when r.playback = 'embed' and not x.reported
                                      then 'https://suno.com/embed/' || r.provider_result_id end),
-                 'clip_id', case when r.playback = 'embed' then r.provider_result_id end,
+                 'clip_id', case when r.playback = 'embed' and not x.reported then r.provider_result_id end,
                  'title', r.title,
                  'style', r.style,
                  'song_url', case when not x.reported then r.song_url end,
@@ -92,8 +100,48 @@ language sql stable set search_path = '' as $$
       else '[]'::jsonb end)
 $$;
 
+-- The version number of one provider result, as in 5.5, now told how the result will be played.
+-- An embed result is reserved as one (p_playback 'embed') before the worker asks the provider to
+-- publish it, so from then on every way the job can end queues its unpublish, whether or not it
+-- was ever recorded (Suno may publish a `publish_pending` clip on its own, later).
+drop function public.ai_song_reserve_result(uuid, timestamptz, text);
+create function public.ai_song_reserve_result(p_job uuid, p_claim timestamptz, p_provider_result_id text,
+                                              p_playback text default 'audio')
+returns integer
+language plpgsql security definer set search_path = '' as $$
+declare
+  slot integer;
+begin
+  if p_provider_result_id is null or char_length(p_provider_result_id) not between 1 and 200
+     or coalesce(p_playback, '') not in ('audio', 'embed')
+     or (p_playback = 'embed' and p_provider_result_id !~ '^[0-9A-Za-z-]{1,64}$') then
+    raise exception 'BAD_REQUEST' using errcode = 'P0001';
+  end if;
+  perform 1 from public.ai_song_jobs
+    where id = p_job and status = 'generating' and claimed_at = p_claim
+      for update;
+  if not found then return null; end if;
+  select r.n into slot from public.ai_song_results r
+   where r.job_id = p_job and r.provider_result_id = p_provider_result_id;
+  if found then
+    if p_playback = 'embed' then
+      update public.ai_song_results set playback = 'embed'
+       where job_id = p_job and n = slot and stored_at is null and playback <> 'embed';
+    end if;
+    return slot;
+  end if;
+  select min(g.n) into slot from generate_series(1, 4) g(n)
+   where not exists (select 1 from public.ai_song_results r where r.job_id = p_job and r.n = g.n);
+  if slot is null then return null; end if;
+  insert into public.ai_song_results (job_id, n, provider_result_id, playback)
+  values (p_job, slot, p_provider_result_id, p_playback);
+  return slot;
+end
+$$;
+
 -- Records that version p_n is a published embed (the Suno clip, its metadata). The same rules as
--- ai_song_record_result: false means the job ended without it or was deleted meanwhile.
+-- ai_song_record_result: false means the job ended without it or was deleted meanwhile, and then
+-- the clip, which was just made public, is queued to be unpublished in the same transaction.
 -- Links that are not Suno's own song page or image host are dropped, never stored.
 create function public.ai_song_record_embed_result(p_job uuid, p_claim timestamptz, p_n integer, p_seconds real,
                                                    p_title text, p_style text, p_song_url text,
@@ -102,9 +150,14 @@ returns boolean
 language plpgsql security definer set search_path = '' as $$
 declare
   j public.ai_song_jobs;
+  kept boolean;
 begin
   select * into j from public.ai_song_jobs where id = p_job for update;
-  if not found or j.deleted_at is not null then return false; end if;
+  if not found then return false; end if;
+  if j.deleted_at is not null then
+    perform ai_song_internal.enqueue_unpublish(p_job, p_n, 'deleted');
+    return false;
+  end if;
   if j.status = 'generating' and j.claimed_at = p_claim then
     update public.ai_song_results
        set playback = 'embed', content_type = null, bytes = null,
@@ -119,21 +172,26 @@ begin
      where job_id = p_job and n = p_n and stored_at is null
        and provider_result_id ~ '^[0-9A-Za-z-]{1,64}$';
   end if;
-  return j.status = 'generating'
-      or exists (select 1 from public.ai_song_results r
-                  where r.job_id = p_job and r.n = p_n and r.stored_at is not null);
+  kept := j.status = 'generating'
+       or exists (select 1 from public.ai_song_results r
+                   where r.job_id = p_job and r.n = p_n and r.stored_at is not null);
+  if not kept then perform ai_song_internal.enqueue_unpublish(p_job, p_n, 'discarded'); end if;
+  return kept;
 end
 $$;
 
 -- ---------------------------------------------------------------- unpublish queue
--- A Suno song that is deleted (by the player, retention, the owner or with the account) or
--- reported is made private again and taken off the playlist. Rows outlive the job (no foreign
--- key), so the work is not lost when the job's results are swept.
+-- A Suno clip is made private again and taken off the playlist when its song is deleted (by the
+-- player, retention, the owner or with the account) or reported, when its job fails, and when a
+-- ready job ended without it. Rows outlive the job (no foreign key), so the work is not lost when
+-- the job's results are swept.
+--   deleted    the job was deleted            reported   an open report hides the version
+--   failed     the job ended failed           discarded  the job ended (or was ended) without it
 create table public.ai_song_unpublish (
   provider text not null check (provider in ('fake', 'suno')),
   clip_id text not null check (clip_id ~ '^[0-9A-Za-z-]{1,64}$'),
   job_id uuid,
-  reason text not null check (reason in ('deleted', 'reported')),
+  reason text not null check (reason in ('deleted', 'reported', 'failed', 'discarded')),
   created_at timestamptz not null default now(),
   next_attempt_at timestamptz not null default now(),
   claimed_at timestamptz,
@@ -145,13 +203,21 @@ create table public.ai_song_unpublish (
 create index ai_song_unpublish_due on public.ai_song_unpublish (next_attempt_at) where done_at is null;
 create index ai_song_unpublish_job on public.ai_song_unpublish (job_id) where done_at is null;
 
-create function ai_song_internal.enqueue_unpublish(p_job uuid, p_n integer, p_reason text) returns void
+-- Every embed result counts from its reservation on, recorded or not: it is reserved before the
+-- worker asks the provider to publish it, and Suno may publish it later on its own
+-- (`publish_pending`). Making a clip private is idempotent and never capped, so an extra one costs
+-- nothing. p_unstored_only: only what a ready job ended without.
+create function ai_song_internal.enqueue_unpublish(p_job uuid, p_n integer, p_reason text,
+                                                   p_unstored_only boolean default false) returns void
 language sql security definer set search_path = '' as $$
   insert into public.ai_song_unpublish as u (provider, clip_id, job_id, reason)
   select j.provider, r.provider_result_id, j.id, p_reason
     from public.ai_song_jobs j
     join public.ai_song_results r on r.job_id = j.id
-   where j.id = p_job and r.playback = 'embed' and r.stored_at is not null and (p_n is null or r.n = p_n)
+   where j.id = p_job and r.playback = 'embed'
+     and r.provider_result_id ~ '^[0-9A-Za-z-]{1,64}$'
+     and (p_n is null or r.n = p_n)
+     and not (coalesce(p_unstored_only, false) and r.stored_at is not null)
   on conflict (provider, clip_id) do update
     set reason = excluded.reason, job_id = excluded.job_id, next_attempt_at = now(), claimed_at = null,
         attempts = 0, done_at = null, last_error = null
@@ -169,10 +235,27 @@ $$;
 create trigger ai_song_unpublish_deleted after update of deleted_at on public.ai_song_jobs
   for each row execute function ai_song_internal.unpublish_deleted();
 
+-- A job that ends failed (an error, a time-out, a give-up after publishing) shows nothing: all its
+-- clips. A job that ends ready shows its stored versions: the clips it ended without.
+create function ai_song_internal.unpublish_ended() returns trigger
+language plpgsql security definer set search_path = '' as $$
+begin
+  if new.status = 'failed' and old.status <> 'failed' then
+    perform ai_song_internal.enqueue_unpublish(new.id, null, 'failed');
+  elsif new.status = 'ready' and old.status <> 'ready' then
+    perform ai_song_internal.enqueue_unpublish(new.id, null, 'discarded', true);
+  end if;
+  return null;
+end
+$$;
+create trigger ai_song_unpublish_ended after update of status on public.ai_song_jobs
+  for each row execute function ai_song_internal.unpublish_ended();
+
 create function ai_song_internal.unpublish_reported() returns trigger
 language plpgsql security definer set search_path = '' as $$
 begin
-  -- The same reports that hide a version (4.5 `reported`).
+  -- The same reports that hide a version (4.5 `reported`). An "other" report hides nothing, so it
+  -- unpublishes nothing: the owner reviews it (15.6) and a removal deletes the song, which does.
   if new.status = 'open' and new.reason <> 'other' then
     perform ai_song_internal.enqueue_unpublish(new.job_id, new.version_n, 'reported');
   end if;
@@ -297,11 +380,12 @@ begin
 end $$;
 
 -- A broken sign-in closes the public Suno path, like a pause: nothing new is offered, and jobs not
--- yet sent fail as `unavailable` (uncharged) at the gate. Otherwise unchanged from 5.4.
+-- yet sent fail as `unavailable` (uncharged) at the gate. Only while the adapter signs in with it
+-- (`suno_auth = 'oauth'`). Otherwise unchanged from 5.4.
 create or replace function ai_song_internal.open_to(s public.ai_song_settings, p_user uuid)
 returns boolean language sql stable set search_path = '' as $$
   select coalesce(
-    (s.provider <> 'suno'
+    (s.provider <> 'suno' or s.suno_auth <> 'oauth'
      or not exists (select 1 from public.ai_song_suno_credential c where c.id and c.status = 'broken'))
     and case
       when p_user is null then s.enabled and s.provider = 'suno' and s.paused_reason is null
@@ -389,9 +473,13 @@ end
 $$;
 
 -- Saves a refresh's answer in one statement: the new access token and, when the server rotated
--- it, the new refresh token. Only the lease holder's answer is kept.
+-- it, the new refresh token. Kept when the caller still holds the lease, or when the stored refresh
+-- token is still the one it spent (p_spent_refresh_token): a rotation is then never thrown away
+-- just because the lease lapsed, which would leave only a spent token behind. A newer sign-in or
+-- a newer rotation is never overwritten. Another caller's lease is left as it is.
 create function public.ai_song_suno_finish_refresh(p_lease uuid, p_access_token text, p_expires_in integer,
-                                                   p_refresh_token text default null, p_scope text default null)
+                                                   p_refresh_token text default null, p_scope text default null,
+                                                   p_spent_refresh_token text default null)
 returns boolean
 language plpgsql security definer set search_path = '' as $$
 begin
@@ -404,20 +492,28 @@ begin
          refresh_token = coalesce(nullif(p_refresh_token, ''), refresh_token),
          granted_scope = coalesce(nullif(left(coalesce(p_scope, ''), 1000), ''), granted_scope),
          status = 'ok', last_error = null, last_error_at = null,
-         refresh_lease = null, refresh_lease_until = null, refreshed_at = now(), updated_at = now()
-   where id and refresh_lease = p_lease;
+         refresh_lease = case when refresh_lease = p_lease then null else refresh_lease end,
+         refresh_lease_until = case when refresh_lease = p_lease then null else refresh_lease_until end,
+         refreshed_at = now(), updated_at = now()
+   where id and (refresh_lease = p_lease
+                 or (nullif(p_spent_refresh_token, '') is not null and refresh_token = p_spent_refresh_token));
   return found;
 end
 $$;
 
--- A refresh that failed. p_broken (invalid_grant and the like): the sign-in must be done again.
--- Otherwise the error is noted and the next caller tries again.
-create function public.ai_song_suno_refresh_failed(p_lease uuid, p_error text, p_broken boolean)
+-- A refresh that failed. p_broken (invalid_grant and the like): the sign-in must be done again,
+-- unless the stored refresh token is no longer the one spent (p_spent_refresh_token): someone
+-- saved a newer one meanwhile, which still works. Otherwise the error is noted and the next caller
+-- tries again.
+create function public.ai_song_suno_refresh_failed(p_lease uuid, p_error text, p_broken boolean,
+                                                   p_spent_refresh_token text default null)
 returns boolean
 language plpgsql security definer set search_path = '' as $$
 begin
   update public.ai_song_suno_credential
-     set status = case when coalesce(p_broken, false) then 'broken' else status end,
+     set status = case when coalesce(p_broken, false)
+                            and (p_spent_refresh_token is null or refresh_token = p_spent_refresh_token)
+                       then 'broken' else status end,
          last_error = left(coalesce(p_error, 'refresh_failed'), 60), last_error_at = now(),
          refresh_lease = null, refresh_lease_until = null, updated_at = now()
    where id and refresh_lease = p_lease;
@@ -447,14 +543,15 @@ do $$
 declare f text;
 begin
   foreach f in array array[
+    'public.ai_song_reserve_result(uuid, timestamptz, text, text)',
     'public.ai_song_record_embed_result(uuid, timestamptz, integer, real, text, text, text, text)',
     'public.ai_song_unpublish_claim(uuid, integer)',
     'public.ai_song_unpublish_done(text, text, boolean, text)',
     'public.ai_song_suno_store_credential(text, text, text, integer, text)',
     'public.ai_song_suno_status()',
     'public.ai_song_suno_begin_refresh(integer)',
-    'public.ai_song_suno_finish_refresh(uuid, text, integer, text, text)',
-    'public.ai_song_suno_refresh_failed(uuid, text, boolean)',
+    'public.ai_song_suno_finish_refresh(uuid, text, integer, text, text, text)',
+    'public.ai_song_suno_refresh_failed(uuid, text, boolean, text)',
     'public.ai_song_suno_invalidate_access()',
     'public.ai_song_suno_config()'] loop
     execute format('revoke all on function %s from public, anon, authenticated', f);

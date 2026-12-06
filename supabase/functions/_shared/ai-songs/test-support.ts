@@ -269,9 +269,12 @@ export class MemoryDb implements ApiDb {
     const v = j?.versions.find((x) => x.n === version);
     if (!j || j.deleted || j.status !== "ready" || !v) throw new AISongError("NOT_FOUND");
     v.reported = reason !== "other";
-    // job_json drops a reported version's player link (15.10).
+    // job_json drops a reported version's player link, and the clip id it could be rebuilt from (15.10).
     if (v.reported && v.playback.kind === "embed") v.playback = { kind: "embed", embed_url: null };
-    if (v.reported) v.song_url = null;
+    if (v.reported) {
+      v.song_url = null;
+      v.clip_id = null;
+    }
   }
 
   async swept(ids: string[], what: string) {
@@ -633,21 +636,30 @@ export class MemorySunoStore implements SunoCredentialStore {
     r.leaseUntil = now + 60_000;
     return { state: "refresh", lease: r.lease, clientId: r.clientId, refreshToken: r.refreshToken };
   }
-  async finishRefresh(lease: string, a: RefreshAnswer): Promise<boolean> {
+  /** Tests: make the next `finishRefresh` calls throw (a transport error). */
+  failFinish = 0;
+  async finishRefresh(lease: string, a: RefreshAnswer, spent: string): Promise<boolean> {
     this.calls.push(`finishRefresh ${lease}`);
+    if (this.failFinish > 0) {
+      this.failFinish--;
+      throw new Error("database call ai_song_suno_finish_refresh failed");
+    }
     const r = this.row;
-    if (!r || r.lease !== lease) return false;
+    if (!r || (r.lease !== lease && r.refreshToken !== spent)) return false;
+    const held = r.lease === lease;
     Object.assign(r, {
       accessToken: a.accessToken, expiresAt: this.clock.now() + a.expiresIn * 1000, refreshToken: a.refreshToken ?? r.refreshToken,
-      scope: a.scope ?? r.scope, status: "ok", lastError: null, lease: null, leaseUntil: null,
+      scope: a.scope ?? r.scope, status: "ok", lastError: null,
+      lease: held ? null : r.lease, leaseUntil: held ? null : r.leaseUntil,
     });
     return true;
   }
-  async refreshFailed(lease: string, error: string, broken: boolean): Promise<void> {
+  async refreshFailed(lease: string, error: string, broken: boolean, spent: string): Promise<void> {
     this.calls.push(`refreshFailed ${error} ${broken}`);
     const r = this.row;
     if (!r || r.lease !== lease) return;
-    Object.assign(r, { status: broken ? "broken" : r.status, lastError: error, lease: null, leaseUntil: null });
+    const breaks = broken && r.refreshToken === spent;
+    Object.assign(r, { status: breaks ? "broken" : r.status, lastError: error, lease: null, leaseUntil: null });
   }
   async invalidate(): Promise<void> {
     this.calls.push("invalidate");

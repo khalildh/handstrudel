@@ -44,6 +44,8 @@ export type RecoverContext = {
   instrumental: boolean;
 };
 
+export type RecoverOutcome = { providerJobId: string } | { nothingStarted: true } | null;
+
 /** Opaque to everything but the adapter. JSON of at most 2 048 bytes; never a key. */
 export type ProviderState = Record<string, unknown>;
 
@@ -103,9 +105,11 @@ export interface AISongProvider {
   poll(providerJobId: string): Promise<PollOutcome>;
   /** The bytes of one result. Result links never leave the adapter and are never stored. */
   fetchResult(providerJobId: string, resultId: string, limits: DownloadLimits): Promise<Uint8Array>;
-  /** After an unknown submit: the provider's job for this jobId, or null if none or unknowable.
+  /** After an unknown submit: the provider's job for this jobId; `nothingStarted` when the adapter
+   *  knows nothing costly was started (the unknown step was a free one, or repeating the call with
+   *  the same idempotency key was definitely refused); null if none or unknowable.
    *  `context` lets an adapter repeat the unknown call with the same idempotency key. */
-  recover(jobId: string, context?: RecoverContext): Promise<{ providerJobId: string } | null>;
+  recover(jobId: string, context?: RecoverContext): Promise<RecoverOutcome>;
   /** Embed providers: makes one result playable (for Suno: public, not remixable, on the playlist). */
   publishResult?(providerJobId: string, result: ProviderResult): Promise<PublishOutcome>;
   /** Embed providers: makes a published result private again (delete, report). Throws to be retried. */

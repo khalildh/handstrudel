@@ -40,6 +40,8 @@ export const TOKEN_TIMEOUT_MS = 15_000;
 export const REFRESH_WAIT_MS = 6_000;
 const REFRESH_POLL_MS = 500;
 const MAX_TOKEN_BYTES = 65_536;
+const SAVE_ATTEMPTS = 3;
+const SAVE_RETRY_MS = 250;
 
 /** The stored sign-in as the adapter sees it. `accessToken` is the only secret here. */
 export type SunoCredential = {
@@ -61,9 +63,12 @@ export type SunoCredentialStore = {
   read(): Promise<SunoCredential | null>;
   /** `ai_song_suno_begin_refresh`, plus the client id and refresh token for the lease holder. */
   beginRefresh(): Promise<RefreshLease>;
-  /** False when the lease was lost (the answer is not kept). */
-  finishRefresh(lease: string, answer: RefreshAnswer): Promise<boolean>;
-  refreshFailed(lease: string, error: string, broken: boolean): Promise<void>;
+  /** Saves the answer while the lease is held, or while the stored refresh token is still the one
+   *  spent (`spent`), so a rotation is never thrown away because the lease ran out. False when
+   *  neither holds (someone stored a newer sign-in meanwhile). */
+  finishRefresh(lease: string, answer: RefreshAnswer, spent: string): Promise<boolean>;
+  /** `broken` only sticks while the stored refresh token is still `spent`. */
+  refreshFailed(lease: string, error: string, broken: boolean, spent: string): Promise<void>;
   /** The MCP server refused the stored access token. */
   invalidate(): Promise<void>;
 };
@@ -110,15 +115,30 @@ export function oauthAuth(deps: OAuthDeps): SunoAuth {
     c !== null && c.status === "ok" && typeof c.accessToken === "string" && c.accessToken !== "" &&
     c.accessExpiresAt !== null && c.accessExpiresAt - deps.now() > REFRESH_SKEW_MS;
 
-  async function refresh(lease: Extract<RefreshLease, { state: "refresh" }>, signal?: AbortSignal): Promise<string> {
+  /** Saves a refresh's answer; a transport error is retried, as a rotated refresh token that is
+   *  not saved leaves only a spent one behind. */
+  async function save(lease: Extract<RefreshLease, { state: "refresh" }>, answer: RefreshAnswer): Promise<void> {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await deps.store.finishRefresh(lease.lease, answer, lease.refreshToken);
+        return;
+      } catch {
+        if (attempt >= SAVE_ATTEMPTS) return; // the access token still serves this call
+        await sleep(SAVE_RETRY_MS * attempt);
+      }
+    }
+  }
+
+  // The caller's signal is deliberately not passed on: once Suno has the refresh token it may
+  // rotate it, and an answer cut off then would leave only the spent token stored. The request has
+  // its own limit (TOKEN_TIMEOUT_MS) instead.
+  async function refresh(lease: Extract<RefreshLease, { state: "refresh" }>): Promise<string> {
     const body = new URLSearchParams({
       grant_type: "refresh_token", refresh_token: lease.refreshToken, client_id: lease.clientId,
       resource: SUNO_OAUTH.resource,
     });
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new Error("token request timed out")), TOKEN_TIMEOUT_MS);
-    const onAbort = () => controller.abort(signal?.reason);
-    signal?.addEventListener("abort", onAbort, { once: true });
     let status = 0;
     let answer: Record<string, unknown> = {};
     try {
@@ -140,11 +160,10 @@ export function oauthAuth(deps: OAuthDeps): SunoAuth {
         }
       }
     } catch {
-      await deps.store.refreshFailed(lease.lease, "token_network", false).catch(() => {});
+      await deps.store.refreshFailed(lease.lease, "token_network", false, lease.refreshToken).catch(() => {});
       throw unavailable("suno_token_unavailable");
     } finally {
       clearTimeout(timer);
-      signal?.removeEventListener("abort", onAbort);
     }
 
     const accessToken = answer.access_token;
@@ -153,17 +172,17 @@ export function oauthAuth(deps: OAuthDeps): SunoAuth {
         ? Math.max(0, Math.round(answer.expires_in)) : 900;
       const refreshToken = typeof answer.refresh_token === "string" && answer.refresh_token !== "" ? answer.refresh_token : null;
       const scope = typeof answer.scope === "string" ? answer.scope : null;
-      // Saved in one statement with the rotated refresh token. If the lease was lost meanwhile the
-      // answer is not kept, but this access token is still good for this call.
-      await deps.store.finishRefresh(lease.lease, { accessToken, expiresIn, refreshToken, scope });
+      // Saved in one statement with the rotated refresh token. Should saving fail even so, this
+      // access token is still good for this call.
+      await save(lease, { accessToken, expiresIn, refreshToken, scope });
       return accessToken;
     }
     const error = typeof answer.error === "string" ? answer.error : null;
     if (error !== null && OAUTH_ERRORS_THAT_END_THE_SIGN_IN.has(error)) {
-      await deps.store.refreshFailed(lease.lease, error, true).catch(() => {});
+      await deps.store.refreshFailed(lease.lease, error, true, lease.refreshToken).catch(() => {});
       throw signInNeeded();
     }
-    await deps.store.refreshFailed(lease.lease, `token_http_${status}`, false).catch(() => {});
+    await deps.store.refreshFailed(lease.lease, `token_http_${status}`, false, lease.refreshToken).catch(() => {});
     throw unavailable("suno_token_unavailable");
   }
 
@@ -185,7 +204,7 @@ export function oauthAuth(deps: OAuthDeps): SunoAuth {
         if (usable(current)) return current.accessToken;
         const lease = await deps.store.beginRefresh();
         if (lease.state === "missing" || lease.state === "broken") throw signInNeeded();
-        if (lease.state === "refresh") return await refresh(lease, signal);
+        if (lease.state === "refresh") return await refresh(lease);
         if (lease.state === "fresh") {
           // Another worker refreshed between the read and the lease: use what it saved.
           const fresh = await deps.store.read();

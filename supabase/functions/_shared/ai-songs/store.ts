@@ -152,7 +152,9 @@ function workerDb(call: Rpc): WorkerDb {
     release: (job, claim, delay, outcome, state) => call("ai_song_release", {
       p_job: job, p_claim: claim, p_delay_seconds: delay, p_outcome: outcome, p_state: state ?? null,
     }),
-    reserveResult: (job, claim, id) => call("ai_song_reserve_result", { p_job: job, p_claim: claim, p_provider_result_id: id }),
+    reserveResult: (job, claim, id, playback) => call("ai_song_reserve_result", {
+      p_job: job, p_claim: claim, p_provider_result_id: id, p_playback: playback ?? "audio",
+    }),
     recordResult: (job, claim, n, contentType, bytes, seconds) => call("ai_song_record_result", {
       p_job: job, p_claim: claim, p_n: n, p_content_type: contentType, p_bytes: bytes, p_seconds: seconds,
     }),
@@ -218,12 +220,14 @@ function sunoCredentialStore(call: Rpc): SunoCredentialStore {
       }
       return { state: "refresh", lease: answer.lease, clientId: row.client_id, refreshToken: row.refresh_token };
     },
-    finishRefresh: (lease, a) => call<boolean>("ai_song_suno_finish_refresh", {
+    finishRefresh: (lease, a, spent) => call<boolean>("ai_song_suno_finish_refresh", {
       p_lease: lease, p_access_token: a.accessToken, p_expires_in: a.expiresIn, p_refresh_token: a.refreshToken,
-      p_scope: a.scope,
+      p_scope: a.scope, p_spent_refresh_token: spent,
     }),
-    refreshFailed: async (lease, error, broken) => {
-      await call("ai_song_suno_refresh_failed", { p_lease: lease, p_error: error, p_broken: broken });
+    refreshFailed: async (lease, error, broken, spent) => {
+      await call("ai_song_suno_refresh_failed", {
+        p_lease: lease, p_error: error, p_broken: broken, p_spent_refresh_token: spent,
+      });
     },
     invalidate: async () => {
       await call("ai_song_suno_invalidate_access", {});

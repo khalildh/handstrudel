@@ -48,8 +48,8 @@ function wav(): Uint8Array {
 }
 
 Deno.test("contract: the fixture file has the bytes of Appendix A", () => {
-  assert.equal(raw.byteLength, 18344);
-  assert.equal(createHash("sha256").update(raw).digest("hex"), "9fb4b3164c1dfc40d79e52f6420623823bde0d5fe22ab269c374a5fbfce739d4");
+  assert.equal(raw.byteLength, 18310);
+  assert.equal(createHash("sha256").update(raw).digest("hex"), "980ca19e002193dc5330e44e2ee942f7095674585144359a5d80e19b7af167b1");
   assert.equal(fixtures.contract, 1);
 });
 
@@ -106,6 +106,8 @@ Deno.test("contract: get, list, delete, report and error answers have the fixtur
     [null, { kind: "embed", embed_url: "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b" }],
     [null, { kind: "embed", embed_url: null }],
   ]);
+  assert.deepEqual(embedGet.job.versions.map((v: { clip_id: unknown }) => v.clip_id),
+    ["c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", null], "nor the clip id the player link could be rebuilt from");
   assert.ok(!t.storage.calls.some((c) => c.includes(embed.id)), "nothing presigned for an embed job");
   const fixtureVersions = (fixtures.get_response_ready_embed as { job: { versions: unknown[] } }).job.versions;
   assert.deepEqual(embedGet.job.versions.map((v: Record<string, unknown>) => Object.keys(v).sort()),

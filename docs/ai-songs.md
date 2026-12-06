@@ -1014,7 +1014,7 @@ already sent runs to its end; finished AI songs stay.
 | `versions[].reported` | boolean | true while a report with a reason other than `other` is open for this version |
 | `versions[].url`, `url_expires_at` | string or null | non-null only in the answer to `get`, for a `ready` job, for versions that are not `reported` and whose `playback.kind` is `"audio"`; valid 15 minutes; a plain `GET` returns the file |
 | `versions[].playback` | object | additive (15.10): `kind` is `"audio"` (the file at `url`, as in 1.0.2) or `"embed"` (no file: play it in the provider's embed player); `embed_url` is `https://suno.com/embed/<clip id>` for an embed version that is not `reported`, else null |
-| `versions[].clip_id` | string or null | the provider's id of this version (Suno's clip id); null for audio versions |
+| `versions[].clip_id` | string or null | the provider's id of this version (Suno's clip id); null for audio versions and for a reported version (the player link could be rebuilt from it) |
 | `versions[].title`, `style` | string or null | the provider's title and style tags, for display |
 | `versions[].song_url` | string or null | the song's public page on suno.com (`https://suno.com/song/<clip id>`), for Share only; null when `reported` |
 | `versions[].cover_image_url` | string or null | Suno's cover image (`https://cdn2.suno.ai/...`) |
@@ -1706,7 +1706,7 @@ Service functions (execute granted to `service_role` only; called by the edge fu
 | `ai_song_claim(p_job uuid default null, p_limit integer default 1) returns setof jsonb` | Picks jobs with `status in ('queued', 'generating')`, `next_check_at <= now()` and no live claim (`claimed_at is null or claimed_at < now() - interval '3 minutes'`), oldest `next_check_at` first, `for update skip locked`; sets `claimed_at = clock_timestamp()`, `checks = checks + 1`; returns for each the columns the worker needs (id, status, provider, provider ids and state, prompt, instrumental, source format / bytes / seconds, the submission and copy counters, timestamps, and `claimed_at` as text). `p_job` restricts it to one job. |
 | `ai_song_record_submission(p_job uuid, p_claim timestamptz, p_provider_job_id text, p_delay_seconds integer) returns boolean` | → `generating`, stores the id, clears `provider_state`, `next_check_at = now() + delay`, clears the claim. |
 | `ai_song_release(p_job uuid, p_claim timestamptz, p_delay_seconds integer, p_outcome text default 'wait', p_state jsonb default null) returns boolean` | Clears the claim and sets `next_check_at`. `'not_accepted'` also clears `submit_started_at` (the attempt stays counted in `submit_attempts`). `'continue'` clears `submit_started_at`, takes the attempt back and stores `p_state` in `provider_state`. `'unknown'` leaves `submit_started_at` set. `'copy_failed'` adds one to `copy_failures`. The two that clear `submit_started_at` are refused once `provider_job_id` is set. A `'continue'` state over 2 048 bytes of jsonb text raises `BAD_REQUEST` and changes nothing (the worker checks the size first, 6.5). |
-| `ai_song_reserve_result(p_job uuid, p_claim timestamptz, p_provider_result_id text) returns integer` | For a `generating` job with a matching claim: the `n` already allotted to this provider result id, or the lowest free `n` of 1 to 4 (inserting the row with `stored_at` null), or null when four are taken. |
+| `ai_song_reserve_result(p_job uuid, p_claim timestamptz, p_provider_result_id text, p_playback text default 'audio') returns integer` | For a `generating` job with a matching claim: the `n` already allotted to this provider result id, or the lowest free `n` of 1 to 4 (inserting the row with `stored_at` null), or null when four are taken. `p_playback = 'embed'` (1.0.3, 15.10) marks the row as an embed before the provider is asked to publish it, so every way the job ends queues its unpublish. |
 | `ai_song_record_result(p_job uuid, p_claim timestamptz, p_n integer, p_content_type text, p_bytes integer, p_seconds real) returns boolean` | Sets type, size, seconds and `stored_at = now()` on the allotted row if the job is still `generating` and the claim matches. True when the row is stored afterwards; false tells the worker to delete the object it just wrote. |
 | `ai_song_finish(p_job uuid, p_claim timestamptz, p_status text, p_failure text default null, p_nothing_started boolean default false) returns boolean` | Checks the claim, then `ai_song_internal.finish` (5.7). `ready` requires at least one stored result, else it raises. |
 | `ai_song_pause(p_reason text) returns void` | Sets `paused_reason` and `paused_at` if no pause is in force. |
@@ -2381,8 +2381,9 @@ export interface AISongProvider {
   /** The bytes of one result. Result links never leave the adapter and are never stored. */
   fetchResult(providerJobId: string, resultId: string, limits: DownloadLimits): Promise<Uint8Array>;
   /** After an unknown submit: the provider's job for this jobId, or null if none or unknowable.
-   *  `context` lets the adapter repeat the unknown call with the same idempotency key. */
-  recover(jobId: string, context?: RecoverContext): Promise<{ providerJobId: string } | null>;
+   *  `context` lets the adapter repeat the unknown call with the same idempotency key.
+   *  `nothingStarted`: the adapter knows nothing costly was started (1.0.3). */
+  recover(jobId: string, context?: RecoverContext): Promise<{ providerJobId: string } | { nothingStarted: true } | null>;
   /** Embed providers: makes one result playable (Suno: public, not remixable, on the playlist). */
   publishResult?(providerJobId: string, result: ProviderResult): Promise<PublishOutcome>;
   /** Embed providers: makes a published result private again (delete, report). Throws to be retried. */
@@ -2442,11 +2443,11 @@ generation to finish.
 | | → `not_accepted` | if `submit_attempts >= 3`: finish `failed` / `provider_error` with `p_nothing_started`; else `ai_song_release(delay = max(retryAfterSeconds, 30 × attempts), 'not_accepted')` |
 | | → `continue` | `ai_song_release(delay = delaySeconds clamped to 1…60, 'continue', state)`. A state that is not a JSON object Postgres can keep (over 2 048 bytes as jsonb text, or holding U+0000), or that `ai_song_release` refuses, finishes `failed` / `provider_error` with `p_nothing_started`: nothing costly was started, so it is not read later as an unknown submit and does not count as a try |
 | | → throws | `ai_song_release(delay = 20, 'unknown')`: `submit_started_at` stays set |
-| `queued` | `submit_started_at` is set (an earlier attempt's outcome is unknown) | `provider.recover(jobId, { state: provider_state, attempt: submit_attempts, stylePrompt, instrumental })`: an id → `ai_song_record_submission`; null → finish `failed` / `provider_error`; throws → `ai_song_release(delay = 30, 'unknown')`, and once `submit_started_at` is more than 5 minutes old finish `failed` / `provider_error`. **Never call `submit` again for this job.** |
+| `queued` | `submit_started_at` is set (an earlier attempt's outcome is unknown) | `provider.recover(jobId, { state: provider_state, attempt: submit_attempts, stylePrompt, instrumental })`: an id → `ai_song_record_submission`; `nothingStarted` (1.0.3: the unknown step cost nothing, or repeating the call with the same key was definitely refused) → `ai_song_release(delay = 30 × attempts, 'not_accepted')`, or once `submit_attempts >= 3` finish `failed` / `provider_error` with nothing started (uncharged); null → finish `failed` / `provider_error`; throws → `ai_song_release(delay = 30, 'unknown')`, and once `submit_started_at` is more than 5 minutes old finish `failed` / `provider_error`. **Never call `submit` again for this job.** |
 | `generating` | always | `provider.poll(provider_job_id)`: |
 | | → `pending`, or throws | `ai_song_release(delay)` with delay 10 s for the first two minutes after `submit_started_at`, then 20 s |
 | | → `failed`, or `succeeded` with no results | if a version is already stored: finish `ready`; else finish `failed` / `rejected` or `provider_error` |
-| | → `succeeded` | consider the first four results in the provider's order. For the first whose `id` has no stored row: `n = ai_song_reserve_result(id)`; `provider.fetchResult(provider_job_id, id, limits)`; copy (7.1); `ai_song_record_result`; `ai_song_release(delay = 0)`. If any of that fails: `ai_song_release(delay = 15, 'copy_failed')`; once `copy_failures >= 5`, finish `ready` if at least one version is stored, else `failed` / `provider_error`. When every considered result has a stored row: finish `ready`. A result with `embed` (15.10) is not downloaded: `n = ai_song_reserve_result(id)`; `provider.publishResult`; `pending` → `ai_song_release(delay = retryAfterSeconds, 'wait')`; `published` → `ai_song_record_embed_result(n, seconds, title, style, song_url, cover_image_url)` (false: the job ended meanwhile, so `provider.unpublish` best effort), then `ai_song_release(delay = 0)`; a throw counts as a copy failure. |
+| | → `succeeded` | consider the first four results in the provider's order. For the first whose `id` has no stored row: `n = ai_song_reserve_result(id)`; `provider.fetchResult(provider_job_id, id, limits)`; copy (7.1); `ai_song_record_result`; `ai_song_release(delay = 0)`. If any of that fails: `ai_song_release(delay = 15, 'copy_failed')`; once `copy_failures >= 5`, finish `ready` if at least one version is stored, else `failed` / `provider_error`. When every considered result has a stored row: finish `ready`. A result with `embed` (15.10) is not downloaded: `n = ai_song_reserve_result(id, 'embed')`; `provider.publishResult`; `pending` → `ai_song_release(delay = retryAfterSeconds, 'wait')`; `published` → `ai_song_record_embed_result(n, seconds, title, style, song_url, cover_image_url)` (false: the job ended meanwhile; SQL has queued the clip's unpublish and the worker drains the job's queue at once), then `ai_song_release(delay = 0)`; a throw counts as a copy failure. |
 | any | a finish returned true | `ready`: delete the source object, `ai_song_swept([id], 'source')`. `failed`: delete every object under the job's prefix, `ai_song_swept([id], 'all')` |
 
 The overall time limit is not in this table: `ai_song_internal.expire_stale` ends a job that
@@ -2512,10 +2513,16 @@ The access token lives 15 minutes. With less than a minute left the adapter refr
 endpoint's exact host, no redirects). Refreshes are serialized: `ai_song_suno_begin_refresh()`
 takes the row lock and hands out a one-minute lease (`fresh` when another worker already saved
 a new token, `busy` while someone else holds the lease: wait up to 6 s, reading again), and
-`ai_song_suno_finish_refresh(lease, …)` saves the new access token **and** a rotated refresh
-token in one statement, only for the lease holder, so a rotated refresh token is never spent
-twice. Suno answering `invalid_grant` (or `invalid_client`, `unauthorized_client`) marks the
-row `broken` with `last_error`: `ready()` is then false, `open_to` closes Suno AI songs, jobs not
+`ai_song_suno_finish_refresh(lease, …, spent refresh token)` saves the new access token **and**
+a rotated refresh token in one statement, so a rotated refresh token is never spent twice. It
+keeps the answer while the caller holds the lease **or** while the stored refresh token is still
+the one it spent (compare-and-swap), so a rotation that comes back after the lease lapsed is
+still saved, and a newer sign-in or rotation is never overwritten. The token request is not cut
+off by the step's time limit (only by its own 15 s), and saving its answer is retried on a
+transport error: once Suno has rotated the token, losing the answer would leave only the spent
+one. Suno answering `invalid_grant` (or `invalid_client`, `unauthorized_client`) marks the
+row `broken` with `last_error` (unless the stored refresh token has been replaced meanwhile):
+`ready()` is then false, `open_to` closes Suno AI songs while `suno_auth = 'oauth'`, jobs not
 yet sent fail as `unavailable` with nothing started (uncharged), and the owner sees it in
 `select public.ai_song_suno_status();` (no tokens) until the sign-in is run again. Any other
 refresh failure is noted and the next step tries again. A 401 from the MCP server to a stored
@@ -2531,15 +2538,18 @@ hold a step for ~50 s, so the adapter asks `audio-retrieve` and the worker's pol
 | `submit`, `uploaded` | `audio-retrieve {id}` | still processing: `continue` (same state); `complete`: `playlists-add-clips` to the uploads playlist (best effort) → `continue {phase: "ready", upload_id}`; `error`: `rejected`; gone: `continue {}` (start again) |
 | `submit`, `ready` | `audio-covers-create {id, idempotency_key, style, title}`, no lyrics (an instrumental cover; `allow_vocals` stays false) | `accepted` with the clip ids joined by `,` |
 | `poll` | `audio-retrieve {id}` per clip | `pending` until every clip is `complete` or `error`; then the complete ones with `seconds` (`metadata.duration`) and `embed` (title, `metadata.style`, `song_url` only if `https://suno.com/song/<id>`, `cover_image_url` only on `suno.ai`/`suno.com` without a query) |
-| `publishResult` | `audio-settings {id, visibility: "public", can_remix: false}`, then `playlists-add-clips` to the songs playlist (best effort) | `published`; `publish_pending: true` → `pending` 15 s; 409 (not streaming yet) → 10 s; 429 `rate_limited` → 60 s; 429 `quota_exceeded` (100 publishes a UTC day) → 900 s; 5xx → 30 s; anything else throws (a copy failure) |
+| `publishResult` | `audio-settings {id, visibility: "public", can_remix: false}`, then `playlists-add-clips` to the songs playlist (best effort) | `published`; `publish_pending: true` (Suno publishes it by itself when it finishes) → `pending` 15 s; 409 (not streaming yet) → 10 s; 429 `rate_limited` → 60 s; 429 `quota_exceeded` (100 publishes a UTC day) → 900 s; 5xx → 30 s; anything else throws (a copy failure). The clip was reserved as an embed first, so it is unpublished however the job ends |
 | `unpublish` | `audio-settings {id, visibility: "private"}` (a clip that is gone counts as done), then `playlists-remove-clips` (best effort) | throws to be retried |
-| `recover` | only when the unknown step was `ready`: `audio-covers-create` again with the **same** key and arguments | Suno answers the first call's clips (it remembers a key for 24 h): no second cover, no second charge |
+| `recover` | only when the unknown step was `ready`: `audio-covers-create` again with the **same** key and arguments | Suno answers the first call's clips (it remembers a key for 24 h): no second cover, no second charge. A definite refusal, or an unknown answer at any earlier (free) step: `nothingStarted`, and the worker tries again with a new attempt |
 | `fetchResult` | none | throws: Suno songs are never downloaded |
 
-The idempotency key is `handstrudel-<job id>-<attempt>`, where `attempt` is the gate's count
-(`submit_attempts`; `continue` steps give theirs back). A retry after a **definite** refusal
-(`not_accepted`) is a new attempt and so a new key; an unknown answer (a 5xx, a time-out, a lost
-answer) is never retried with a new key, only recovered with the same one.
+The idempotency key is `handstrudel-<job id>-<upload id>-<attempt>` (at most ~130 characters
+of the tool's 255), where `attempt` is the gate's count (`submit_attempts`; `continue` steps give
+theirs back). A retry after a **definite** refusal (`not_accepted`) is a new attempt and so a new
+key; an unknown answer (a 5xx other than 503, a time-out, a lost answer) is never retried with a
+new key, only recovered with the same one. The upload id is part of the key because a 404 starts
+again from the upload under the same attempt number: Suno refuses a key reused with different
+arguments, and the new upload has a new id.
 
 **Errors of `audio-covers-create`**, read from the JSON (`status`, `code`, nested `error`), the
 prose of the text block, or a JSON-RPC error's detail word (`ProviderCallError.detail`, a fixed
@@ -2547,21 +2557,32 @@ vocabulary): 400 → `rejected`; 402 / `insufficient_credits` → `not_accepted`
 (pauses Suno, 5.7); 403 / `feature_not_on_plan` → `not_accepted` `unavailable`; 429
 `quota_exceeded` → `not_accepted` `quota` (the job ends as `daily_cap`: the existing "try again
 tomorrow" state, uncharged); 429 `rate_limited` → `not_accepted` after 60 s; 409 →
-`not_accepted` after 10 s; 404 (the upload is gone) → `continue {}`; 503 and anything else →
-throws (unknown, then `recover`).
+`not_accepted` after 10 s; 503 (the tool's description: the source is still finishing, so
+nothing was made) → `not_accepted` after 30 s; 404 (the upload is gone) → `continue {}`; any
+other 5xx and anything else → throws (unknown, then `recover`).
 
 **Playlists.** The ids come from `suno_songs_playlist_id` and `suno_uploads_playlist_id`
 (`ai_song_suno_config()`); when one is null the adapter finds the playlist by name
 (`playlists-list`, "HandStrudel" / "HandStrudel Uploads") or creates it (`playlists-create`,
 public / private) once per worker instance. A playlist failure never fails a job.
 
-**Delete and report** (15.10). Deleting a job, or a report with a reason other than `other`
-(the reports that hide a version), queues each of its embed versions in
-`public.ai_song_unpublish` (triggers on `ai_song_jobs.deleted_at` and `ai_song_reports`). The
-`ai-songs` function starts on it right after answering (`EdgeRuntime.waitUntil`), and the worker
-drains what is left after its steps (`ai_song_unpublish_claim` leases items for 2 minutes;
-`ai_song_unpublish_done` retries with backoff up to 6 h and gives up after 40 tries;
-`kick_worker` also wakes for due unpublish work). The existing report flow is unchanged.
+**Unpublishing** (15.10). A clip is reserved as an embed (`ai_song_reserve_result(…, 'embed')`)
+before Suno is asked to publish it, and from then on SQL queues it in
+`public.ai_song_unpublish` whenever it is not, or no longer, shown: the job is deleted
+(`deleted`); a report with a reason other than `other` hides its version (`reported`); the job
+ends `failed`, by any path, time-out included (`failed`: all its clips); the job ends `ready`
+without it, or its record is refused because the job ended meanwhile (`discarded`). Triggers on
+`ai_song_jobs.deleted_at`, `ai_song_jobs.status` and `ai_song_reports`, and
+`ai_song_record_embed_result`, do it in the same transaction, so nothing depends on a single
+call. Making a clip private is idempotent and never capped, so a clip queued that was never
+public costs nothing. The `ai-songs` function starts on a job's queue right after a delete or
+report (`EdgeRuntime.waitUntil`), the worker after a refused record and after its steps
+(`ai_song_unpublish_claim` leases items for 2 minutes; `ai_song_unpublish_done` retries with
+backoff up to 6 h and gives up after 40 tries; `kick_worker` also wakes for due unpublish work).
+An `other` report hides nothing, so it unpublishes nothing: the owner reviews it (15.6), and a
+removal deletes the song, which does. Clearing a report does not publish the clip again: a
+cleared Suno version shows its player, but Suno plays it only once the owner makes it public
+again (`audio-settings`) by hand. The existing report flow is otherwise unchanged.
 
 **The MCP client** (`mcp-client.ts`): JSON-RPC 2.0 over POST with `Accept: application/json,
 text/event-stream`; `initialize` (newest known protocol version, accepting `2025-11-25`,
@@ -2608,9 +2629,14 @@ credits, Suno pages are bot-protected). Songs are public on Suno and played in t
 5. **Open it**: `enabled = true`.
 6. **When the sign-in breaks** (`status: "broken"`, `last_error: "invalid_grant"`): Suno AI songs
    close by themselves; run step 2 again.
-7. **When Suno's developer API key arrives**: set the function secret `SUNO_API_KEY`; it wins over
-   the sign-in with no other change. Native playback (`playback.kind: "audio"`) needs Suno's
-   documented stream or download terms first.
+7. **When Suno's developer API key arrives**: set the function secret `SUNO_API_KEY` (it wins
+   over the sign-in) **and** `update public.ai_song_settings set suno_auth = 'api_key';`, so a
+   stale or broken sign-in row no longer closes Suno (`open_to` consults the sign-in only while
+   `suno_auth = 'oauth'`); delete the sign-in row if it is no longer wanted
+   (`delete from public.ai_song_suno_credential;`). Switching back: `suno_auth = 'oauth'` and
+   step 2. Note that `audio-settings` answers an API key with 403 (its tool description): publish
+   and unpublish need the owner's sign-in, so check with Suno before switching. Native playback
+   (`playback.kind: "audio"`) needs Suno's documented stream or download terms first.
 
 ### 6.9 Completion: polling only
 
@@ -3725,8 +3751,10 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
 (6.7, 6.8). It ships dark: `enabled = false`, `provider = 'none'`, and no sign-in is stored.
 
 - **Migration** `20261207000000_ai_songs_suno_live.sql`:
-  - settings `suno_songs_playlist_id`, `suno_uploads_playlist_id`, `suno_upload_hosts`;
-    `daily_global_cap` default 45 (a row still at the old default of 20 is moved to 45);
+  - settings `suno_songs_playlist_id`, `suno_uploads_playlist_id`, `suno_upload_hosts`,
+    `suno_auth` (`oauth` / `api_key`, 6.8 step 7); `daily_global_cap` default 45 (a row still at
+    the old default of 20 is moved to 45);
+  - `ai_song_reserve_result` gains `p_playback` (an embed is marked at reservation);
   - `ai_song_results` gains `playback` (`audio` / `embed`), `title`, `style`, `song_url`,
     `cover_image_url`, and `ai_song_record_embed_result(...)` records an embed version (links
     checked again in SQL: `suno.com/song/<id>`, images on `suno.ai` / `suno.com` only);
@@ -3735,13 +3763,17 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
     `ai_song_suno_store_credential`, `ai_song_suno_status` (no tokens),
     `ai_song_suno_begin_refresh` / `finish_refresh` / `refresh_failed`,
     `ai_song_suno_invalidate_access`, `ai_song_suno_config`; `open_to` closes Suno while the
-    sign-in is `broken`;
-  - the unpublish queue `ai_song_unpublish` with its triggers, `ai_song_unpublish_claim`,
-    `ai_song_unpublish_done`, and `kick_worker` waking for it.
+    sign-in is `broken` and `suno_auth = 'oauth'`; `finish_refresh` keeps a rotation by lease or
+    by compare-and-swap on the spent refresh token;
+  - the unpublish queue `ai_song_unpublish` (reasons `deleted`, `reported`, `failed`,
+    `discarded`; 6.7 "Unpublishing") with its triggers, `ai_song_unpublish_claim`,
+    `ai_song_unpublish_done`, and `kick_worker` waking for it;
+  - a reported version has no `embed_url`, `song_url` or `clip_id`. Reports of kind `other` hide
+    nothing and so unpublish nothing (the owner reviews them, 15.6).
 - **Contract 1, additive**: `versions[].playback`, `clip_id`, `title`, `style`, `song_url`,
   `cover_image_url` (4.5). Audio-file fields are null for Suno versions; `get` presigns only
   audio versions. `contract-v1.json` gained the keys and the fixture `get_response_ready_embed`
-  (Appendix A; 18344 bytes now). Apps that predate 1.0.3 see Suno versions without a link.
+  (Appendix A; 18310 bytes now). Apps that predate 1.0.3 see Suno versions without a link.
 - **Code**: `suno-auth.ts` (API key or stored sign-in, serialized refresh, `invalid_grant` →
   broken); `provider-suno.ts` (the pipeline of 6.7: upload, cover with an idempotency key,
   poll, publish, unpublish, recover with the same key); `advance.ts` (async `ready()`, the
@@ -3770,8 +3802,8 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
 
 One example of every request and response of section 4, one per line. The file is the text of
 the block below followed by a single newline (LF line endings, UTF-8, no byte-order mark):
-18344 bytes, SHA-256
-`9fb4b3164c1dfc40d79e52f6420623823bde0d5fe22ab269c374a5fbfce739d4`.
+18310 bytes, SHA-256
+`980ca19e002193dc5330e44e2ee942f7095674585144359a5d80e19b7af167b1`.
 Whoever adds the file copies it exactly and checks the hash (`contract_test.ts` does it on the
 backend); the backend, iOS and Android tests all read this one file. The storage addresses in
 it are made-up examples of HandStrudel's own storage. The Suno addresses are the public terms
@@ -3797,7 +3829,7 @@ describes Suno's API.
 "submit_request": {"v": 1, "action": "submit", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
 "submit_response": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "queued", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": null, "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": []}},
 "get_request": {"v": 1, "action": "get", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
-"get_response_ready_embed": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": null, "ext": null, "bytes": null, "seconds": 55.16, "reported": false, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b"}, "clip_id": "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": "https://suno.com/song/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "cover_image_url": "https://cdn2.suno.ai/image_c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b.jpeg"}, {"n": 2, "content_type": null, "ext": null, "bytes": null, "seconds": 137.12, "reported": true, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": null}, "clip_id": "8e75a127-da75-401d-b7a7-c90bc567ad2a", "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": null, "cover_image_url": "https://cdn2.suno.ai/image_8e75a127-da75-401d-b7a7-c90bc567ad2a.jpeg"}]}},
+"get_response_ready_embed": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": null, "ext": null, "bytes": null, "seconds": 55.16, "reported": false, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b"}, "clip_id": "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": "https://suno.com/song/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "cover_image_url": "https://cdn2.suno.ai/image_c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b.jpeg"}, {"n": 2, "content_type": null, "ext": null, "bytes": null, "seconds": 137.12, "reported": true, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": null}, "clip_id": null, "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": null, "cover_image_url": "https://cdn2.suno.ai/image_8e75a127-da75-401d-b7a7-c90bc567ad2a.jpeg"}]}},
 "get_response_generating": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "generating", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": null, "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": []}},
 "get_response_ready": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": null, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v2.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}]}},
 "get_response_ready_one_reported": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": 127.9, "reported": true, "url": null, "url_expires_at": null, "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}]}},

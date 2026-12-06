@@ -136,7 +136,9 @@ Deno.test("suno: submit uploads the take, waits for it, files it, then makes one
   assert.deepEqual(suno.playlists.get(SUNO_UPLOADS_PLAYLIST)?.clips, [upload]);
 
   const cover = suno.calls.find((c) => c.tool === "audio-covers-create")!.args;
-  assert.deepEqual(cover, { id: upload, idempotency_key: `handstrudel-${JOB}-1`, style: "lo-fi, warm keys", title: "HandStrudel AI song" });
+  assert.deepEqual(cover, {
+    id: upload, idempotency_key: `handstrudel-${JOB}-${upload}-1`, style: "lo-fi, warm keys", title: "HandStrudel AI song",
+  });
   assert.ok(!("lyrics" in cover), "no lyrics: an instrumental cover");
   assert.equal(suno.credits(), 10);
   const clips = [...suno.clips.keys()];
@@ -273,6 +275,8 @@ Deno.test("suno: covers-create answers map onto the provider outcomes", async ()
     [sunoError(429, "rate_limited"), { kind: "not_accepted", retryAfterSeconds: 60 }],
     [sunoError(409, "conflict"), { kind: "not_accepted", retryAfterSeconds: 10 }],
     [sunoError(404, "not_found"), { kind: "continue", state: {}, delaySeconds: 1 }],
+    // 503: the source is still finishing (the tool's own description); nothing was made.
+    [sunoError(503, "unavailable"), { kind: "not_accepted", retryAfterSeconds: 30 }],
   ];
   for (const [answer, expected] of cases) {
     // Drive to the ready phase, then force the answer of the costly call.
@@ -282,8 +286,8 @@ Deno.test("suno: covers-create answers map onto the provider outcomes", async ()
     assert.deepEqual(await provider.submit(request(), st), expected, JSON.stringify(answer.content));
     assert.equal(suno.credits(), 0);
   }
-  // 503 and anything unknown may have made the cover: unknown (throws), for recover to settle.
-  for (const answer of [sunoError(503, "unavailable"), sunoText({ surprise: true }), sunoError(500, "boom", true)]) {
+  // Other 5xx and anything unknown may have made the cover: unknown (throws), for recover to settle.
+  for (const answer of [sunoError(502, "bad_gateway"), sunoText({ surprise: true }), sunoError(500, "boom", true)]) {
     const { suno, provider } = adapter();
     const st = await readyState(provider);
     suno.behaviour.cover.push(answer);
@@ -311,14 +315,42 @@ Deno.test("suno: an answer lost after the cover was made is unknown; recover rep
   assert.deepEqual(found, { providerJobId: [...suno.clips.keys()].join(",") });
   assert.equal(suno.credits(), 10, "the same key answered the first cover: no second charge");
   const keys = suno.calls.filter((c) => c.tool === "audio-covers-create").map((c) => c.args.idempotency_key);
-  assert.deepEqual(keys, [`handstrudel-${JOB}-1`, `handstrudel-${JOB}-1`]);
+  const upload = String(st!.upload_id);
+  assert.deepEqual(keys, [`handstrudel-${JOB}-${upload}-1`, `handstrudel-${JOB}-${upload}-1`]);
 
   // Recover only ever repeats the costly step; before it nothing can have been made.
-  assert.equal(await provider.recover(JOB, { state: { phase: "uploaded", upload_id: st!.upload_id }, attempt: 1, stylePrompt: "x", instrumental: true }), null);
-  assert.equal(await provider.recover(JOB), null);
-  // A definite refusal on recovery: nothing was made.
+  const before = suno.calls.length;
+  assert.deepEqual(await provider.recover(JOB, { state: { phase: "uploaded", upload_id: upload }, attempt: 1, stylePrompt: "x", instrumental: true }),
+                   { nothingStarted: true });
+  assert.deepEqual(await provider.recover(JOB, { state: null, attempt: 1, stylePrompt: "x", instrumental: true }),
+                   { nothingStarted: true });
+  assert.equal(suno.calls.length, before, "and nothing is asked of Suno for it");
+  assert.equal(await provider.recover(JOB), null, "without the context nothing is known");
+  // A definite refusal on recovery: nothing was made (a made cover would be answered instead).
   suno.behaviour.cover.push(sunoError(402, "insufficient_credits"));
-  assert.equal(await provider.recover(JOB, { state: st, attempt: 2, stylePrompt: "x", instrumental: true }), null);
+  assert.deepEqual(await provider.recover(JOB, { state: st, attempt: 2, stylePrompt: "x", instrumental: true }), { nothingStarted: true });
+  suno.behaviour.cover.push(sunoError(503, "unavailable"));
+  assert.deepEqual(await provider.recover(JOB, { state: st, attempt: 2, stylePrompt: "x", instrumental: true }), { nothingStarted: true });
+});
+
+Deno.test("suno: a take uploaded again after a 404 gets a new key, so a key is never reused with other arguments", async () => {
+  const { suno, provider } = adapter();
+  const first = await readyState(provider);
+  suno.behaviour.cover.push(sunoError(404, "not_found"));
+  const restart = await provider.submit(request(1), first);
+  assert.deepEqual(restart, { kind: "continue", state: {}, delaySeconds: 1 });
+  // `continue` takes the attempt back: the worker's next tries are attempt 1 again.
+  const second = await readyState(provider);
+  assert.notEqual(second.upload_id, first.upload_id);
+  assert.equal((await provider.submit(request(1), second)).kind, "accepted");
+  const covers = suno.calls.filter((c) => c.tool === "audio-covers-create").map((c) => c.args);
+  assert.equal(covers.length, 2);
+  assert.notEqual(covers[0].idempotency_key, covers[1].idempotency_key);
+  assert.deepEqual(covers.map((c) => [c.id, c.idempotency_key]), [
+    [first.upload_id, `handstrudel-${JOB}-${first.upload_id}-1`],
+    [second.upload_id, `handstrudel-${JOB}-${second.upload_id}-1`],
+  ]);
+  assert.ok(covers.every((c) => String(c.idempotency_key).length <= 255));
 });
 
 Deno.test("suno: a retry after a definite refusal is a new attempt with a new key; a 503 is never retried with a new key", async () => {
@@ -330,8 +362,9 @@ Deno.test("suno: a retry after a definite refusal is a new attempt with a new ke
   // The worker's next try counts as attempt 2, with the same state (not_accepted keeps it).
   assert.equal((await provider.submit(request(2), st)).kind, "accepted");
   const keys = suno.calls.filter((c) => c.tool === "audio-covers-create").map((c) => c.args.idempotency_key);
-  assert.deepEqual(keys, [idempotencyKey(JOB, 1), idempotencyKey(JOB, 2)]);
-  assert.equal(idempotencyKey(JOB.toUpperCase(), 0), `handstrudel-${JOB}-1`);
+  const upload = String(st!.upload_id);
+  assert.deepEqual(keys, [idempotencyKey(JOB, upload, 1), idempotencyKey(JOB, upload, 2)]);
+  assert.equal(idempotencyKey(JOB.toUpperCase(), upload, 0), `handstrudel-${JOB}-${upload}-1`);
 });
 
 // ------------------------------------------------------------------ publishing and unpublishing
@@ -441,7 +474,8 @@ Deno.test("suno: error kinds come from the JSON, the prose, or a JSON-RPC error'
   assert.equal(sunoErrorKind(r('{"error":{"status":429,"code":"rate_limited"}}')), "rate_limited");
   assert.equal(sunoErrorKind(r("HTTP 402: not enough credits")), "no_credit");
   assert.equal(sunoErrorKind(r("Suno answered 409, try again")), "conflict");
-  assert.equal(sunoErrorKind(r("Suno answered 503")), "later");
+  assert.equal(sunoErrorKind(r("Suno answered 503")), "busy");
+  assert.equal(sunoErrorKind(r("Suno answered 502")), "later");
   assert.equal(sunoErrorKind(r("something odd")), "unknown");
   assert.equal(sunoErrorKind(new ProviderCallError("rpc_error", { transient: false, detail: "quota_exceeded" })), "quota");
   assert.equal(sunoErrorKind(new ProviderCallError("rpc_error", { transient: false, detail: "status_402" })), "no_credit");
@@ -452,7 +486,7 @@ Deno.test("suno: the token, the upload link and the prompt never appear in an er
   const { suno, provider } = adapter();
   let st: ProviderState | null = null;
   for (let i = 0; i < 3; i++) st = (await provider.submit(request(), st) as { state: ProviderState }).state;
-  suno.behaviour.cover.push(sunoError(503, "unavailable"));
+  suno.behaviour.cover.push(sunoError(500, "unavailable"));
   const error = await provider.submit(request(), st).then(() => null, (e) => e as Error);
   const text = `${error?.message} ${error?.stack} ${JSON.stringify(error)}`;
   for (const secret of [SUNO_TEST_TOKEN, "X-Amz", "lo-fi, warm keys"]) assert.ok(!text.includes(secret), secret);

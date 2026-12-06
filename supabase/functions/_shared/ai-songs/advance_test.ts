@@ -60,8 +60,8 @@ function memoryDb(job: ClaimedJob | null): Db {
       calls.push(`release ${delay} ${outcome}${state ? ` ${JSON.stringify(state)}` : ""}`);
       return true;
     },
-    async reserveResult(id, claim, resultId) {
-      calls.push(`reserveResult ${resultId}`);
+    async reserveResult(id, claim, resultId, playback) {
+      calls.push(`reserveResult ${resultId}${playback === "embed" ? " embed" : ""}`);
       return db.slot(resultId);
     },
     async recordResult(id, claim, n, contentType, bytes, seconds) {
@@ -647,7 +647,31 @@ Deno.test("advance: a Suno cover whose answer was lost is recovered with the sam
   assert.equal(steps[steps.length - 1], "ready");
   assert.equal(suno.credits(), 10);
   const keys = suno.calls.filter((c) => c.tool === "audio-covers-create").map((c) => c.args.idempotency_key);
-  assert.deepEqual(keys, [`handstrudel-${JOB}-1`, `handstrudel-${JOB}-1`]);
+  const upload = [...suno.uploads.keys()][0];
+  assert.deepEqual(keys, [`handstrudel-${JOB}-${upload}-1`, `handstrudel-${JOB}-${upload}-1`]);
+});
+
+Deno.test("advance: a recover that knows nothing was started frees the try instead of charging a failure", async () => {
+  const unknown = (attempts: number) => claimed({
+    submit_started: true, submit_attempts: attempts, submit_age_seconds: 30, provider_state: { phase: "uploaded", upload_id: "u" },
+  });
+  let r = setup(unknown(1), { recover: async () => ({ nothingStarted: true }) });
+  assert.equal((await advance(r.deps, JOB)).step, "recover_nothing");
+  assert.deepEqual(r.db.calls.slice(1), ["release 30 not_accepted"], "not a charged provider_error");
+  r = setup(unknown(3), { recover: async () => ({ nothingStarted: true }) });
+  assert.equal((await advance(r.deps, JOB)).step, "recover_nothing_final");
+  assert.deepEqual(r.db.calls.slice(1), ["finish failed provider_error nothing_started", `swept all ${JOB}`]);
+  // null still means "none, or unknowable": a charged failure.
+  r = setup(unknown(1), { recover: async () => null });
+  assert.equal((await advance(r.deps, JOB)).step, "recover_none");
+  assert.deepEqual(r.db.calls.slice(1, 2), ["finish failed provider_error"]);
+
+  // The real adapter: an unknown answer before the costly step, then a fresh try.
+  const suno = fakeSunoServer();
+  const provider = sunoProvider({ fetch: suno.fetch, now: () => 0, auth: apiKeyAuth(SUNO_TEST_TOKEN) });
+  r = setup(unknown(1), provider);
+  assert.equal((await advance(r.deps, JOB)).step, "recover_nothing");
+  assert.deepEqual(suno.calls, [], "nothing is asked of Suno for a free step");
 });
 
 Deno.test("advance: Suno's daily quota ends the job as daily_cap and a lost sign-in as unavailable, both uncharged", async () => {
@@ -694,21 +718,31 @@ Deno.test("advance: an embed result is published, then recorded; pending looks a
   });
   let r = setup(generating(), script(async () => ({ kind: "published" })));
   assert.equal((await advance(r.deps, JOB)).step, "published");
-  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", `recordEmbedResult 1 55.16 ${JSON.stringify(embed)}`, "release 0 wait"]);
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a embed", `recordEmbedResult 1 55.16 ${JSON.stringify(embed)}`, "release 0 wait"]);
   assert.deepEqual(r.provider?.calls, ["poll p-1", "publishResult p-1 a"], "never fetchResult");
 
   r = setup(generating(), script(async () => ({ kind: "pending", retryAfterSeconds: 900 })));
   assert.equal((await advance(r.deps, JOB)).step, "publish_pending");
-  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", "release 900 wait"]);
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a embed", "release 900 wait"]);
 
   r = setup(generating(), script(async () => ({ kind: "published" })));
   r.db.recordAnswer = false;
+  // SQL queues the clip when it refuses the record (ai_song_record_embed_result); the worker
+  // drains this job's queue at once, and a failure there is retried by SQL, not dropped.
+  r.db.unpublishQueue = [{ provider: "suno", clip_id: "a", reason: "discarded" }];
   assert.equal((await advance(r.deps, JOB)).step, "publish_discarded");
   assert.deepEqual(r.provider?.calls, ["poll p-1", "publishResult p-1 a", "unpublish a"]);
+  assert.deepEqual(r.db.calls.slice(-2), [`unpublishClaim ${JOB} 10`, "unpublishDone suno a true null"]);
+
+  r = setup(generating(), { ...script(async () => ({ kind: "published" })), unpublish: async () => { throw new Error("503"); } });
+  r.db.recordAnswer = false;
+  r.db.unpublishQueue = [{ provider: "suno", clip_id: "a", reason: "discarded" }];
+  assert.equal((await advance(r.deps, JOB)).step, "publish_discarded");
+  assert.deepEqual(r.db.calls.slice(-1), ["unpublishDone suno a false Error"], "reported back for a retry");
 
   r = setup(generating(), script(async () => { throw new Error("403"); }));
   assert.equal((await advance(r.deps, JOB)).step, "copy_failed");
-  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a", "release 15 copy_failed"]);
+  assert.deepEqual(r.db.calls.slice(1), ["reserveResult a embed", "release 15 copy_failed"]);
 });
 
 Deno.test("advance: the fake-embed scenario runs to ready with two embed versions", async () => {

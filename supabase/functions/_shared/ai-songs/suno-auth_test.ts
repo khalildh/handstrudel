@@ -7,10 +7,11 @@ type TokenAnswer = { status: number; body: unknown; delayMs?: number };
 
 /** Suno's token endpoint: answers in order, records what it was sent. */
 function tokenServer(answers: TokenAnswer[]) {
-  const seen: { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined; headers: Headers }[] = [];
+  const seen: { url: string; form: URLSearchParams; redirect: RequestRedirect | undefined; headers: Headers;
+                signal: AbortSignal | null | undefined }[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     seen.push({ url: String(input), form: new URLSearchParams(String(init?.body)), redirect: init?.redirect,
-                headers: new Headers(init?.headers) });
+                headers: new Headers(init?.headers), signal: init?.signal });
     const answer = answers.shift() ?? { status: 500, body: {} };
     if (answer.delayMs) await new Promise((resolve) => setTimeout(resolve, answer.delayMs));
     return new Response(JSON.stringify(answer.body), { status: answer.status, headers: { "Content-Type": "application/json" } });
@@ -151,4 +152,61 @@ Deno.test("suno auth: no token or refresh token ever appears in an error", async
   const text = `${error?.message} ${error?.stack} ${JSON.stringify(error)}`;
   for (const secret of ["refresh-0", "access-0", "client-1"]) assert.ok(!text.includes(secret), secret);
   assert.ok(!JSON.stringify(store.calls).includes("refresh-0"));
+});
+
+Deno.test("suno auth: the caller's time limit never cuts off a refresh, so a rotated refresh token is not lost", async () => {
+  const { clock, store, server, auth } = setup([{ ...ok(1), delayMs: 20 }]);
+  store.store("client-1", "refresh-0", "access-0", 900);
+  clock.advance(900_000);
+  const step = new AbortController();
+  const pending = auth.token(step.signal);
+  step.abort(new Error("step window"));
+  assert.equal(await pending, "access-1");
+  assert.equal(server.seen[0].signal?.aborted, false, "the token request has its own limit only");
+  assert.equal(store.row?.refreshToken, "refresh-1", "the rotation is saved");
+});
+
+Deno.test("suno auth: saving a refresh is retried, and a rotation is kept after the lease lapsed", async () => {
+  // A transport error while saving: tried again.
+  let { clock, store, auth } = setup([ok(1)]);
+  store.store("client-1", "refresh-0", "access-0", 900);
+  clock.advance(900_000);
+  store.failFinish = 2;
+  assert.equal(await auth.token(), "access-1");
+  assert.equal(store.calls.filter((c) => c.startsWith("finishRefresh")).length, 3);
+  assert.equal(store.row?.refreshToken, "refresh-1");
+
+  // The lease ran out while Suno answered: the stored refresh token is still the spent one, so the
+  // rotation is saved anyway (compare-and-swap), and another caller's lease is left alone.
+  ({ clock, store, auth } = setup([{ ...ok(2), delayMs: 5 }]));
+  store.store("client-1", "refresh-0", "access-0", 900);
+  clock.advance(900_000);
+  const pending = auth.token();
+  await new Promise((r) => setTimeout(r, 1));
+  store.row!.lease = "someone-else";
+  store.row!.leaseUntil = clock.now() + 60_000;
+  assert.equal(await pending, "access-2");
+  assert.equal(store.row?.refreshToken, "refresh-2");
+  assert.equal(store.row?.lease, "someone-else");
+
+  // A newer sign-in stored meanwhile is never overwritten.
+  ({ clock, store, auth } = setup([{ ...ok(3), delayMs: 5 }]));
+  store.store("client-1", "refresh-0", "access-0", 900);
+  clock.advance(900_000);
+  const late = auth.token();
+  await new Promise((r) => setTimeout(r, 1));
+  store.store("client-2", "refresh-new", "access-new", 900);
+  assert.equal(await late, "access-3", "still good for this call");
+  assert.equal(store.row?.refreshToken, "refresh-new");
+});
+
+Deno.test("suno auth: invalid_grant for a refresh token already replaced does not break the newer one", async () => {
+  const { clock, store, auth } = setup([{ status: 400, body: { error: "invalid_grant" }, delayMs: 5 }]);
+  store.store("client-1", "refresh-0", "access-0", 900);
+  clock.advance(900_000);
+  const pending = auth.token();
+  await new Promise((r) => setTimeout(r, 1));
+  store.row!.refreshToken = "refresh-rotated-elsewhere";
+  await assert.rejects(pending, /suno_signin_needed/);
+  assert.equal(store.row?.status, "ok");
 });
