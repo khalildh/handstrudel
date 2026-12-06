@@ -5,7 +5,8 @@ import XCTest
 // `IPadSmokeTests.swift` itself is frozen; its helpers (`launch`, `probe`, `rotate`) are there to be used here.
 
 extension IPadSmokeTests {
-    /// Wide Music home has the sound settings inline; regular portrait opens them in a sheet.
+    /// Music home in regular width has the sound settings inline, in the trailing column (wide) or under the
+    /// carousel (one column); "Change sound" brings them into view instead of opening a sheet.
     func testHomeColumns() {
         launch()
         XCTAssertTrue(element("start-button").waitForExistence(timeout: 8), "Music home")
@@ -20,18 +21,28 @@ extension IPadSmokeTests {
             XCTAssertTrue(element(id).exists, id)
         }
 
+        // One regular column also has the settings and the library under the carousel (no sheet).
         rotate(.portrait)
         XCTAssertTrue(waitForLayoutMode("regular"), probe())
-        XCTAssertFalse(element("home-sound-panel").exists, "no inline settings in one column")
-        XCTAssertFalse(element("sounds-instrument").exists, "the settings wait for Change sound")
+        XCTAssertTrue(element("home-sound-panel").waitForExistence(timeout: 5), "the inline sound settings")
         tap("home-next-instrument")
         XCTAssertTrue(app.buttons["Change sound"].waitForExistence(timeout: 5))
         app.buttons["Change sound"].tap()
-        XCTAssertTrue(element("sounds-instrument").waitForExistence(timeout: 5), "the Change sound sheet")
-        // A picker opened from the sheet is a popover, not a second sheet: the sheet's rows stay on screen.
+        XCTAssertTrue(element("sounds-instrument").waitForExistence(timeout: 5), "the inline sound settings")
+        XCTAssertFalse(app.navigationBars["Sound setup"].exists, "Change sound opened no sheet")
+        // A picker opened from the inline rows is a popover over Music home.
         element("sounds-instrument").tap()
         XCTAssertTrue(app.navigationBars["Instrument"].waitForExistence(timeout: 5), "the instrument picker")
-        XCTAssertTrue(element("scale-picker").exists, "the sheet under the picker popover")
+        XCTAssertTrue(element("scale-picker").exists, "the rows under the picker popover")
+
+        // The rows move to the trailing column when the window gets wide: the picker that belonged to the
+        // old rows closes instead of staying flagged open with nothing on screen.
+        rotate(.landscapeLeft)
+        XCTAssertTrue(waitForLayoutMode("wide"), probe())
+        XCTAssertTrue(app.navigationBars["Instrument"].waitForNonExistence(timeout: 5), "the picker closed")
+        XCTAssertTrue(element("home-sound-panel").waitForExistence(timeout: 5), "the trailing column")
+        element("sounds-instrument").tap()
+        XCTAssertTrue(app.navigationBars["Instrument"].waitForExistence(timeout: 5), "the picker opens again")
     }
 
     /// The loop shelf's share and delete dialog open from the row and close again without leaving the app.
