@@ -109,18 +109,18 @@ final class AISongUITests: XCTestCase {
         XCTAssertFalse(element("ai-song-version-1-play").exists, "Suno's player has its own play button")
 
         // The stand-in page loads at https://suno.com/embed/<id>: the navigation policy let it in.
-        let page = app.webViews.staticTexts["Suno player (UI test stand-in)"]
+        // Both versions show a player, so each query takes the first (version 1).
+        let page = app.webViews.staticTexts["Suno player (UI test stand-in)"].firstMatch
         XCTAssertTrue(page.waitForExistence(timeout: 20), "the embed page loads in the app")
         XCTAssertFalse(element("ai-song-version-1-embed-failed").exists)
 
         // Its SUNO link leads away from the embed: the tap does nothing and the page stays.
-        let logo = app.webViews.links["SUNO"]
-        if logo.waitForExistence(timeout: 5) {
-            logo.tap()
-            sleep(2)
-            XCTAssertTrue(page.exists, "the player stays on the embed")
-            XCTAssertFalse(element("ai-song-version-1-embed-failed").exists)
-        }
+        let logo = app.webViews.links["SUNO"].firstMatch
+        XCTAssertTrue(logo.waitForExistence(timeout: 5))
+        logo.tap()
+        sleep(2)
+        XCTAssertTrue(page.exists, "the player stays on the embed")
+        XCTAssertFalse(element("ai-song-version-1-embed-failed").exists)
     }
 
     func testAISongCreateAsksBeforeSending() throws {
