@@ -12,6 +12,7 @@ struct MakeInstrumentPanel: View {
     var onClose: () -> Void
 
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     @State private var consented = AIInstrumentConsent.hasConsented
     @State private var prompt = ""
     @State private var refineText = ""
@@ -64,13 +65,17 @@ struct MakeInstrumentPanel: View {
             Spacer()
             Button(action: onClose) {
                 Image(systemName: "xmark").font(.system(size: 14, weight: .bold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: closeSide, height: closeSide)
                     .background(.white.opacity(0.12), in: Circle())
             }
+            .hoverHighlight(Circle())
             .accessibilityLabel("Close")
             .accessibilityIdentifier("ai-close")
         }
     }
+
+    /// 32 pt on a phone, as always; 44 pt in regular width (section 3.1, R4).
+    private var closeSide: CGFloat { layout.isRegular ? LayoutMetrics.minHitTarget : 32 }
 
     /// One-time disclosure before any prompt leaves the device (5.1.2(i)).
     private var consent: some View {

@@ -70,7 +70,7 @@ struct SoundSetupsView: View {
             .navigationTitle("Presets")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() }.closesWithEscape() }
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         Button("Import preset file", systemImage: "square.and.arrow.down") { choosingImport = true }
@@ -83,6 +83,16 @@ struct SoundSetupsView: View {
                     }
                     .accessibilityIdentifier("preset-transfer")
                     .accessibilityHint("Preset files carry settings, not recordings or purchased sound packs.")
+                    // In regular width the dialog is a popover pointing at the menu that started the import.
+                    .confirmationDialog("Import HandStrudel presets?", isPresented: $showingImportReview,
+                                        titleVisibility: .visible) {
+                        Button("Import presets") { importPending() }
+                        Button("Cancel", role: .cancel) { pendingImport = nil }
+                    } message: {
+                        if let pendingImport {
+                            Text("This file contains \(pendingImport.presets.count) presets. Existing presets won't be replaced.")
+                        }
+                    }
                 }
             }
         }
@@ -104,25 +114,19 @@ struct SoundSetupsView: View {
             if case .failure(let error) = result { message = error.localizedDescription }
             exportDocument = nil
         }
-        .confirmationDialog("Import HandStrudel presets?", isPresented: $showingImportReview, titleVisibility: .visible) {
-            Button("Import presets") {
-                guard let pendingImport else { return }
-                self.pendingImport = nil
-                do {
-                    let count = try PersistenceManager.shared.importPresetPack(pendingImport)
-                    setups = PersistenceManager.shared.loadSetups()
-                    message = count == 0 ? "These presets are already saved on this device." : "Imported \(count) of \(pendingImport.presets.count) presets."
-                } catch { message = error.localizedDescription }
-            }
-            Button("Cancel", role: .cancel) { pendingImport = nil }
-        } message: {
-            if let pendingImport {
-                Text("This file contains \(pendingImport.presets.count) presets. Existing presets won't be replaced.")
-            }
-        }
         .alert("Presets", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
             Button("OK", role: .cancel) {}
         } message: { Text(message ?? "") }
+    }
+
+    private func importPending() {
+        guard let pendingImport else { return }
+        self.pendingImport = nil
+        do {
+            let count = try PersistenceManager.shared.importPresetPack(pendingImport)
+            setups = PersistenceManager.shared.loadSetups()
+            message = count == 0 ? "These presets are already saved on this device." : "Imported \(count) of \(pendingImport.presets.count) presets."
+        } catch { message = error.localizedDescription }
     }
 
     private func export(_ setups: [NamedSoundSetup]) {

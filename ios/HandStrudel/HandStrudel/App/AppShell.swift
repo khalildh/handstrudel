@@ -36,7 +36,9 @@ extension ContentView {
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
                             onSignIn: { destination = .account })) : nil,
                         onInstruments: { showInstruments = true },
-                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil
+                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil,
+                        keysEnabled: !homeCovered,
+                        onPresentingChange: { homeUI.musicHomePresenting = $0 }
                     )
                 case .account:
                     if SocialConfig.isConfigured {
@@ -133,7 +135,21 @@ extension ContentView {
         layout.isRegular && !engine.isRunning && !feedFullscreen
     }
 
-    /// The notice shown after a draft's post finished or failed while its sheet was closed.
+    /// Something the shell presents covers Music home, so its plain keys and Return stay off (section 1.8).
+    var homeCovered: Bool {
+        HomeUIModel.shellCoversHome(onMusic: destination == .music, sessionRunning: engine.isRunning,
+                                    starting: startingSession, sheetOpen: rootSheetOpen)
+    }
+
+    /// A sheet, alert or importer of the root is up.
+    var rootSheetOpen: Bool {
+        showDrafts || showLoops || showSetups || showInstruments || lockedSound != nil || reviewingDraft != nil
+            || homeUI.showStore || homeUI.showInstrumentImporter || soundError != nil || linkedComments != nil
+            || linkedPerformance != nil || linkedChallenge != nil || jamInvitation != nil
+    }
+
+    /// The notice shown after a draft's post finished or failed while its sheet was closed. In regular width
+    /// it sits at the top centre of the content area, at most 420 pt wide.
     @ViewBuilder
     var draftNoticeOverlay: some View {
         if let draftPostNotice {
@@ -143,8 +159,10 @@ extension ContentView {
                 .foregroundStyle(palette.ink)
                 .padding(12)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: layout.isRegular ? 420 : nil)
                 .padding(.horizontal, 16)
-                .padding(.top, 54)
+                .padding(.top, layout.isRegular ? 16 : 54)
+                .padding(.leading, navRailInset)
                 .allowsHitTesting(false)
                 .accessibilityIdentifier("draft-post-notice")
         }
@@ -158,10 +176,12 @@ extension ContentView {
             .onAppCommand(.showAccount) { destination = .account }
             .onAppear { updateShellCommands() }
             .onChange(of: engine.isRunning) { _ in updateShellCommands() }
+            .onChange(of: startingSession) { _ in updateShellCommands() }
     }
 
     func updateShellCommands() {
-        AppCommandRouter.shared.setEnabled(engine.isRunning ? [] : [.showFeed, .showMusic, .showAccount], for: .shell)
+        let free = !engine.isRunning && !startingSession
+        AppCommandRouter.shared.setEnabled(free ? [.showFeed, .showMusic, .showAccount] : [], for: .shell)
     }
 }
 

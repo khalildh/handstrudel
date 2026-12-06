@@ -16,7 +16,10 @@ struct StoreView: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     @State private var plan: Plan = .yearly
+    /// Width of the store's content column, measured; drives the two-across cards in regular width.
+    @State private var contentWidth: CGFloat = 0
     @State private var purchasing: String?
     @State private var errorMessage: String?
     @State private var showManageSubscription = false
@@ -29,25 +32,26 @@ struct StoreView: View {
                 VStack(alignment: .leading, spacing: 18) {
                     hero
                     if !Purchases.isConfigured { purchasesUnavailable }
-                    // Lead with what the player came for, or the plan they're on.
-                    if highlight == .plus || (highlight == nil && storeManager.hasSubscription) {
-                        plusCard
-                        proCard
-                    } else {
-                        proCard
-                        plusCard
-                    }
+                    offers
                     footer
                 }
                 .padding(.horizontal, 20)
                 .padding(.bottom, 28)
-                .frame(maxWidth: 560)
+                .frame(maxWidth: layout.isRegular ? 760 : 560)
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { contentWidth = proxy.size.width - 40 }
+                            .onChange(of: proxy.size.width) { contentWidth = $0 - 40 }
+                    }
+                }
                 .frame(maxWidth: .infinity)
             }
             .background(background.ignoresSafeArea())
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .closesWithEscape()
                         .accessibilityIdentifier("store-done")
                 }
             }
@@ -70,6 +74,44 @@ struct StoreView: View {
         }
     }
 
+    /// How the offer cards and the HandStrudel+ plan tiles are arranged in a content column this wide.
+    /// Pure, so it can be tested.
+    struct CardArrangement: Equatable {
+        /// Pro and HandStrudel+ side by side (regular width with at least 500 pt), else stacked.
+        var sideBySide: Bool
+        /// The monthly and yearly tiles stacked inside a side-by-side card narrower than 640 pt.
+        var stackedPlanTiles: Bool
+
+        static func make(contentWidth: CGFloat, isRegular: Bool) -> CardArrangement {
+            let sideBySide = isRegular && contentWidth >= 500
+            return CardArrangement(sideBySide: sideBySide, stackedPlanTiles: sideBySide && contentWidth < 640)
+        }
+    }
+
+    private var arrangement: CardArrangement {
+        CardArrangement.make(contentWidth: contentWidth, isRegular: layout.isRegular)
+    }
+
+    /// Regular width with room for both: the two plans side by side.
+    private var cardsSideBySide: Bool { arrangement.sideBySide }
+
+    /// Lead with what the player came for, or the plan they're on.
+    @ViewBuilder
+    private var offers: some View {
+        let plusFirst = highlight == .plus || (highlight == nil && storeManager.hasSubscription)
+        if cardsSideBySide {
+            HStack(alignment: .top, spacing: 14) {
+                if plusFirst { plusCard; proCard } else { proCard; plusCard }
+            }
+        } else if plusFirst {
+            plusCard
+            proCard
+        } else {
+            proCard
+            plusCard
+        }
+    }
+
     /// The locked item that opened the store is now playable.
     private var isTargetUnlocked: Bool {
         guard let unlocks else { return false }
@@ -80,8 +122,8 @@ struct StoreView: View {
         ZStack(alignment: .top) {
             palette.background
             RadialGradient(colors: [palette.glow.opacity(0.9), palette.background.opacity(0)],
-                           center: .top, startRadius: 0, endRadius: 420)
-                .frame(height: 460)
+                           center: .top, startRadius: 0, endRadius: layout.isRegular ? 546 : 420)
+                .frame(height: layout.isRegular ? 598 : 460)
         }
     }
 
@@ -193,7 +235,9 @@ struct StoreView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("store-plus-pro-note")
                 }
-                HStack(spacing: 10) {
+                let tiles = arrangement.stackedPlanTiles
+                    ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                tiles {
                     planTile(.yearly, product: yearly, badge: savings(monthly: monthly, yearly: yearly))
                     planTile(.monthly, product: monthly, badge: nil)
                 }
@@ -441,6 +485,7 @@ private struct OfferCard<Content: View>: View {
                     .strokeBorder(featured ? palette.accent.opacity(0.7) : palette.border, lineWidth: featured ? 1.5 : 1)
                     .allowsHitTesting(false)
             }
+            .hoverLift()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier(accessibilityID)
     }
