@@ -238,7 +238,10 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    own full-width row between `PostAction` and the Save / Share row (that row is already
    crowded, verified), `testTag("draft-ai-song")`, icon `Icons.Outlined.AutoAwesome`
    (`StudioIcons.MusicNote` already means "instrument"), same titles, note and rules. Before it
-   presents anything it stops the editor's preview and requests transient audio focus.
+   presents anything it stops the editor's preview (`onWillPresent`). The preview player holds
+   no audio focus, and the flow asks for none while it is only showing pages: a consent or
+   create page that stays up for minutes must not silence another app's music. Focus is taken
+   only by the result player, while it plays (2.11).
 2. `MusicHome` library shortcuts (`ui/studio/home/MusicHome.kt`): slot
    `AISongSlots.LibraryShortcut(…)`, `testTag("music-ai-songs")`, label **AI songs**, icon
    `Icons.Outlined.AutoAwesome`; three-shortcut layouts (normal and accessibility size) are
@@ -506,7 +509,11 @@ Behaviour:
   the tapped control shows a spinner and the card says "Loading…". One version plays at a time.
   iOS: pause the instrument engine while this screen is up and call `restoreInstrumentAudio()`
   when it closes, as the review sheet does; play with `AVAudioPlayer`. Android: `ExoPlayer` on
-  the downloaded file with transient audio focus.
+  the downloaded file with `setAudioAttributes(USAGE_MEDIA / CONTENT_TYPE_MUSIC,
+  handleAudioFocus = true)`: Media3 requests `AUDIOFOCUS_GAIN` when playback starts (a result is
+  a song of a minute or more, not a short sound, so transient focus would be the wrong kind),
+  abandons it when playback stops, pauses on a permanent loss and resumes after a transient
+  one; the player is released when the screen closes.
 - Cache location: iOS `Caches/AISongs/<job id>/v<n>.<ext>`; Android `cacheDir/exports/` (the
   existing FileProvider root; files there are swept after an hour, which is fine because they
   can be downloaded again). Result files are never written to backed-up storage.
