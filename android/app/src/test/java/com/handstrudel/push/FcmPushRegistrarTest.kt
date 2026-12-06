@@ -1,6 +1,7 @@
 package com.handstrudel.push
 
 import com.handstrudel.app.InMemoryPrefsStore
+import com.handstrudel.social.data.PostgrestException
 import com.handstrudel.social.fakeRest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,9 +44,11 @@ class FcmPushRegistrarTest {
     private class Backend : PushBackend {
         val calls = mutableListOf<String>()
         var failing = false
+        /** What a failing [register] throws. */
+        var registerFailure: Exception = IOException("offline")
         override suspend fun register(token: String) {
             calls += "register $token"
-            if (failing) throw IOException("offline")
+            if (failing) throw registerFailure
         }
         override suspend fun delete(token: String) {
             calls += "delete $token"
@@ -150,6 +153,39 @@ class FcmPushRegistrarTest {
         push.refreshAuthorization() // the settings sheet, or the next launch
         advanceUntilIdle()
         assertEquals(listOf("register fcm-token-1", "register fcm-token-1"), backend.calls)
+    }
+
+    @Test fun aBackendWithoutTheAndroidMigrationIsTriedAgainAtEveryLaunch() = runTest {
+        // Before `20261201000000_android_push_tokens.sql` there is no three-argument
+        // `register_device_token`: PostgREST answers 404 with PGRST202.
+        val missingFunction = PostgrestException(
+            code = "PGRST202",
+            message = "Could not find the function public.register_device_token(p_environment, p_platform, p_token) in the schema cache",
+            status = 404,
+        )
+        backend.failing = true
+        backend.registerFailure = missingFunction
+        val push = registrar(Device(enabled = true))
+        push.accountChanged(alice)
+        advanceUntilIdle()
+        push.refreshAuthorization()
+        advanceUntilIdle()
+        assertEquals("nothing is remembered as registered", null, flags.getString(FcmPushRegistrar.REGISTERED_TOKEN_KEY))
+        assertEquals(2, backend.calls.size)
+
+        // The migration is applied: the next launch registers the same token.
+        backend.failing = false
+        push.refreshAuthorization()
+        advanceUntilIdle()
+        assertEquals(List(3) { "register fcm-token-1" }, backend.calls)
+        assertEquals("fcm-token-1", flags.getString(FcmPushRegistrar.REGISTERED_TOKEN_KEY))
+    }
+
+    @Test fun aFailureIsLoggedByItsKindOnly() {
+        val missingFunction = PostgrestException(code = "PGRST202", message = "Could not find the function … fcm-token-1", status = 404)
+        assertEquals("PostgREST PGRST202", FcmPushRegistrar.failureName(missingFunction))
+        assertEquals("PostgREST 500", FcmPushRegistrar.failureName(PostgrestException(code = null, message = "Request failed (500).", status = 500)))
+        assertEquals("IOException", FcmPushRegistrar.failureName(IOException("failed to reach fcm-token-1")))
     }
 
     @Test fun aMissingTokenIsNotAnError() = runTest {

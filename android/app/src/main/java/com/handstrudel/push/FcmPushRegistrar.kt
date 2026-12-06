@@ -1,6 +1,8 @@
 package com.handstrudel.push
 
+import android.util.Log
 import com.handstrudel.app.PrefsStore
+import com.handstrudel.social.data.PostgrestException
 import com.handstrudel.social.data.SupabaseRest
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -247,12 +249,21 @@ class FcmPushRegistrar(
             flags.putString(REGISTERED_TOKEN_KEY, current)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // No token or no network: the next launch, prompt or token refresh tries again.
+        } catch (e: Exception) {
+            // No token or no network: the next launch, prompt or token refresh tries again. So
+            // does a backend without the Android push migration, which has no
+            // `register_device_token(…, p_platform)` yet (PostgREST answers PGRST202).
+            Log.i(TAG, "token registration failed (${failureName(e)}): the next launch tries again")
         }
     }
 
     companion object {
+        private const val TAG = "Push"
+
+        /** For the log: PostgREST's error code when there is one, never its message or the token. */
+        internal fun failureName(e: Exception): String =
+            (e as? PostgrestException)?.let { "PostgREST ${it.code ?: it.status}" } ?: e.javaClass.simpleName
+
         /** iOS `PushManager.askedKey`: the system prompt was answered on this install. */
         const val ASKED_KEY = "pushPermissionAsked"
         /** The token last registered for an account from this install (Android only). */

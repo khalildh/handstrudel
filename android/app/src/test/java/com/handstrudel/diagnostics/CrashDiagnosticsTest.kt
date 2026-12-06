@@ -420,15 +420,22 @@ class CrashDiagnosticsTest {
 
     // ---- uploading ----------------------------------------------------------------------
 
-    private class Network(var status: Int? = 201) {
+    private class Network(var status: Int? = 201, var errorBody: String = "") {
         val requests = mutableListOf<DiagnosticsRequest>()
         var duringCall: () -> Unit = {}
-        fun send(request: DiagnosticsRequest): Int {
+        fun send(request: DiagnosticsRequest): DiagnosticsResponse {
             requests += request
             duringCall()
-            return status ?: throw IOException("offline")
+            return DiagnosticsResponse(status ?: throw IOException("offline"), errorBody)
         }
     }
+
+    /** PostgREST's body for a row that fails a check of the table (HTTP 400). */
+    private fun checkViolation(constraint: String, code: String = "23514") =
+        """{"code":"$code","details":"Failing row contains (5b1f…, 2026-12-06 10:00:00+00, crash, android, 1.0.2, 3, 15, Pixel 8, null, f, {…}).",""" +
+            """"hint":null,"message":"new row for relation \"app_diagnostics\" violates check constraint \"$constraint\""}"""
+
+    private val platformCheckViolation = checkViolation("app_diagnostics_platform_check")
 
     private fun uploader(store: DiagnosticsStore, network: Network, optedIn: Boolean = true, configured: Boolean = true) =
         DiagnosticsUploader({ if (configured) backend else null }, { optedIn }, store, network::send)
@@ -455,13 +462,91 @@ class CrashDiagnosticsTest {
     }
 
     @Test fun rowsRejectedForGoodAreForgottenToo() {
-        // A retry would fail the same way (for example before the migration is applied).
+        // A retry would fail the same way.
         for (status in listOf(400, 401, 403, 404, 409, 422)) {
             val (store, _) = store("no-$status.json")
             store.append(row(1))
             uploader(store, Network(status)).receive(listOf(row(2)))
             assertEquals("HTTP $status", 0, store.count())
         }
+    }
+
+    @Test fun aRowTheTableRefusesForItsContentIsForgotten() {
+        // A check that is about the row itself: too large a payload, an unknown kind.
+        for (constraint in listOf("app_diagnostics_payload_check", "app_diagnostics_kind_check")) {
+            val (store, _) = store("$constraint.json")
+            store.append(row(1))
+            uploader(store, Network(400, checkViolation(constraint))).receive(listOf(row(2)))
+            assertEquals(constraint, 0, store.count())
+        }
+    }
+
+    @Test fun aBackendThatDoesNotTakeAndroidRowsYetKeepsThemForLater() {
+        // The app was released before `20261201010000_app_diagnostics_android.sql` was applied:
+        // the table's platform check still only allows `ios`. Nothing is wrong with the rows.
+        val (store, _) = store()
+        val network = Network(400, platformCheckViolation)
+        val uploader = uploader(store, network)
+        store.append(row(1))
+        uploader.receive(listOf(row(2)))
+        assertEquals(listOf(row(1), row(2)), store.load())
+        uploader.flushPending()
+        assertEquals("still waiting, in the same order", listOf(row(1), row(2)), store.load())
+
+        // The migration is applied: the next launch delivers them.
+        network.status = 201
+        network.errorBody = ""
+        uploader.flushPending()
+        assertEquals(0, store.count())
+        assertEquals(listOf(row(1), row(2)), sentRows(network).takeLast(2))
+        assertEquals(3, network.requests.size)
+    }
+
+    @Test fun rowsKeptForAnOlderBackendAreStillCappedAndDeletedOnOptOut() {
+        val (store, file) = store()
+        val network = Network(400, platformCheckViolation)
+        repeat(45) { store.append(row(it)) }
+        uploader(store, network).receive(List(20) { row(100 + it) })
+        assertEquals(50, store.count())
+        assertEquals("the newest are kept", row(119), store.load().last())
+        uploader(store, network, optedIn = false).flushPending()
+        assertFalse(file.exists())
+    }
+
+    @Test fun aCrashRecordedWhileAnOlderBackendRefusesIsNotLost() {
+        val (store, _) = store()
+        val network = Network(400, platformCheckViolation)
+        network.duringCall = { store.append(row(99)) }
+        store.append(row(1))
+        uploader(store, network).flushPending()
+        assertEquals(listOf(row(1), row(99)), store.load())
+    }
+
+    @Test fun onlyThePlatformCheckOfThisTableCountsAsAnOlderBackend() {
+        fun lacksAndroid(status: Int, body: String) = DiagnosticsUploader.backendLacksAndroid(DiagnosticsResponse(status, body))
+        assertTrue(lacksAndroid(400, platformCheckViolation))
+        assertEquals("app_diagnostics_platform_check", DiagnosticsUploader.PLATFORM_CHECK)
+
+        assertFalse("another check", lacksAndroid(400, checkViolation("app_diagnostics_kind_check")))
+        assertFalse("another error with the same words", lacksAndroid(400, checkViolation("app_diagnostics_platform_check", code = "23502")))
+        assertFalse("another status", lacksAndroid(409, platformCheckViolation))
+        assertFalse("a server error is retried anyway", lacksAndroid(500, platformCheckViolation))
+        assertFalse("no body", lacksAndroid(400, ""))
+        assertFalse("not JSON", lacksAndroid(400, "<html>Bad Request app_diagnostics_platform_check 23514</html>"))
+        assertFalse("a cut-off body", lacksAndroid(400, platformCheckViolation.dropLast(10)))
+        assertFalse("not an object", lacksAndroid(400, """["23514","app_diagnostics_platform_check"]"""))
+        assertFalse("a number is not the code", lacksAndroid(400, """{"code":23514,"message":"app_diagnostics_platform_check"}"""))
+        assertFalse("no message", lacksAndroid(400, """{"code":"23514","message":null}"""))
+        // The name in a row's own text (PostgreSQL quotes the failing row in `details`) does not count.
+        assertFalse(lacksAndroid(400, """{"code":"23514","details":"app_diagnostics_platform_check","message":"violates check constraint \"app_diagnostics_kind_check\""}"""))
+    }
+
+    @Test fun whichAnswersEndAnUpload() {
+        fun isFinal(status: Int, body: String = "") = DiagnosticsUploader.isFinal(DiagnosticsResponse(status, body))
+        listOf(200, 201, 204, 400, 401, 403, 404, 409, 413, 422, 429).forEach { assertTrue("HTTP $it", isFinal(it)) }
+        listOf(100, 301, 304, 500, 502, 503, 504).forEach { assertFalse("HTTP $it", isFinal(it)) }
+        assertFalse(isFinal(400, platformCheckViolation))
+        assertTrue(isFinal(400, checkViolation("app_diagnostics_payload_check")))
     }
 
     @Test fun aServerErrorKeepsTheRowsForTheNextLaunch() {
