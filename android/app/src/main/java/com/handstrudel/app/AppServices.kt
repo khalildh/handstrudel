@@ -74,6 +74,7 @@ class AppServices(
                 StageLaunch.start(app, services)
                 DiscoveryLaunch.start(app, services)
                 GrowthLaunch.start(app, services)
+                com.handstrudel.app.launch.AISongLaunch.start(app, services) // 1.0.2 AI songs
             }
         }
     }

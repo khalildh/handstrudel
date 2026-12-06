@@ -11,6 +11,7 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import com.handstrudel.R
+import com.handstrudel.aisong.AISongLink
 import com.handstrudel.social.model.PerformanceLink
 import com.handstrudel.ui.MainActivity
 
@@ -52,7 +53,7 @@ data class PushNotificationContent(
                 title = title.ifEmpty { DEFAULT_TITLE },
                 body = body,
                 kind = data["kind"]?.trim().orEmpty().ifEmpty { UNKNOWN_KIND },
-                link = data["link"]?.takeIf { PerformanceLink.parse(it) != null },
+                link = data["link"]?.takeIf { PerformanceLink.parse(it) != null || AISongLink.isLink(it) },
                 tag = data["collapse"]?.trim()?.ifEmpty { null },
             )
         }
