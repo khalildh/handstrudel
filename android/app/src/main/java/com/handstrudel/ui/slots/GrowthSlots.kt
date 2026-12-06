@@ -7,6 +7,8 @@ import com.handstrudel.social.model.ReplyTarget
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.social.invite.InviteRootHost
+import com.handstrudel.ui.social.replies.LocalReplySlotPlacement
+import com.handstrudel.ui.social.replies.replyButtonIsProminent
 import java.util.UUID
 
 /**
@@ -23,7 +25,15 @@ object GrowthSlots {
     // Replies and challenges (#116). Callers: discovery's feed files and sound page; discovery
     // places these calls itself.
 
-    /** "Reply to @user" credit; nothing when the post is not a reply. Loads the parent, then [onOpenParent]. */
+    /**
+     * "Reply to @user" credit; nothing when the post is not a reply. Loads the parent, then [onOpenParent].
+     *
+     * iOS draws it caption-sized in the media accent on the feed, where a parent that can't be
+     * opened is explained with a notice, and as a 44 pt accent row on the post detail. No
+     * caller has to say which: the credit is the feed's in the app's main window and the post
+     * detail's inside a sheet. A caller that wants to be explicit provides
+     * [LocalReplySlotPlacement] around the call.
+     */
     @Composable
     fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Video) -> Unit) {
         com.handstrudel.ui.social.replies.ReplyCredit(video, modifier, onOpenParent)
@@ -38,10 +48,23 @@ object GrowthSlots {
     /**
      * "Reply with a take"; nothing when `ReplyTakeRequest.from(video)` is null. Calls [onStart]
      * with `PerformanceStart.Reply`; the caller closes its sheet and starts it.
+     *
+     * The post detail's full accent button, unless the caller provides
+     * `LocalReplySlotPlacement provides ReplySlotPlacement.SoundPage` around the call: then it
+     * is the sound page's outlined button with the hint "Opens this sound and posts your next
+     * take as a reply" (iOS `SoundPageView`).
      */
     @Composable
     fun ReplyWithTakeButton(video: Video, modifier: Modifier = Modifier, onStart: (PerformanceStart) -> Unit) {
-        com.handstrudel.ui.social.replies.ReplyWithTakeButton(video, modifier, onStart = onStart)
+        // TODO(discovery): ui/social/sound/SoundPageScreen.kt (Actions) calls this slot between
+        // its outlined buttons without saying it is the sound page, so it still gets the accent
+        // button and no hint. Wrap that call in
+        // CompositionLocalProvider(LocalReplySlotPlacement provides ReplySlotPlacement.SoundPage) { … }.
+        com.handstrudel.ui.social.replies.ReplyWithTakeButton(
+            video, modifier,
+            prominent = replyButtonIsProminent(LocalReplySlotPlacement.current),
+            onStart = onStart,
+        )
     }
 
     /** Strip of replies on the post detail. [onOpen] gets the tapped reply and the loaded list. */

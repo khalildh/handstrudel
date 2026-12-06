@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -22,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.onClick
@@ -31,8 +31,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogWindowProvider
 import com.handstrudel.social.invite.GrowthServices
 import com.handstrudel.social.model.ReplyTakeRequest
 import com.handstrudel.social.model.Video
@@ -43,7 +43,6 @@ import com.handstrudel.ui.social.StudioActionButton
 import com.handstrudel.ui.social.feed.PerformanceStart
 import com.handstrudel.ui.theme.LocalStudioPalette
 import com.handstrudel.ui.theme.StudioIcons
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
@@ -80,13 +79,15 @@ fun ReplyCreditButton(
  * `GrowthSlots.ReplyCredit`: nothing unless the post is a reply with a known parent author.
  * Tapping loads the parent post, then hands it to [onOpenParent].
  *
- * It draws in the post detail's style (accent, 15 sp, 44 dp row). A caller that draws over
- * video asks for the compact style the Compose way, by providing a small text style: the feed
- * cell wraps the call in `ProvideTextStyle(TextStyle(fontSize = 12.sp))` and gets the iOS feed
- * look (caption size, media accent, or its own `LocalContentColor` when it provides one).
+ * iOS draws it two ways, and so does this ([ReplyCreditStyle]):
+ * - on the feed, over the video: caption size in the media accent, and a parent that is gone
+ *   or didn't load is explained with the notices "Inspired by" shows (iOS `openSource`);
+ * - on the post detail: the accent, 15 sp, a 44 dp row, and a failed load does nothing (iOS
+ *   `try?`).
  *
- * A parent that is gone or didn't load: the feed says so with the notices it shows for
- * "Inspired by" (iOS `openSource`); the post detail stays as it is (iOS `try?`).
+ * The slot's frozen signature can't say which. A caller may say so with
+ * [LocalReplySlotPlacement]; one that doesn't gets the feed's credit in the app's main window
+ * and the post detail's inside a sheet, which is where each of them is drawn.
  */
 @Composable
 fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Video) -> Unit) {
@@ -97,35 +98,40 @@ fun ReplyCredit(video: Video, modifier: Modifier = Modifier, onOpenParent: (Vide
     val scope = rememberCoroutineScope()
     var loading by remember(video.id) { mutableStateOf(false) }
     val palette = LocalStudioPalette.current
-    val compactSize = LocalTextStyle.current.fontSize.takeIf { it.isSpecified && it.value < 15f }
-    val color = if (compactSize == null) palette.accent
-    else LocalContentColor.current.takeUnless { it == Color.Black || it == Color.Unspecified } ?: palette.mediaAccent
+    val style = ReplyCreditStyle.resolve(
+        declared = LocalReplySlotPlacement.current,
+        ambientFontSp = LocalTextStyle.current.fontSize.takeIf { it.isSp }?.value,
+        insideDialog = isInsideDialog(),
+    )
     ReplyCreditButton(
         username = username,
         modifier = modifier,
-        color = color,
-        fontSize = compactSize ?: 15.sp,
-        minHeight = if (compactSize != null) 28.dp else 44.dp,
+        color = if (style.overVideo) palette.mediaAccent else palette.accent,
+        fontSize = style.fontSp.sp,
+        minHeight = style.minHeightDp.dp,
         enabled = !loading,
         onClick = {
             loading = true
             scope.launch {
                 try {
-                    val parent = feed.video(parentId)
-                    when {
-                        parent != null -> onOpenParent(parent)
-                        compactSize != null -> navigator.showNotice(ReplyText.PARENT_UNAVAILABLE, 2500)
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    if (compactSize != null) navigator.showNotice(ReplyText.PARENT_FAILED, 2500)
+                    openReplyParent(load = { feed.video(parentId) }, explainsFailure = style.explainsFailure, open = onOpenParent)
+                        ?.let { navigator.showNotice(it, 2500) }
                 } finally {
                     loading = false
                 }
             }
         },
     )
+}
+
+/**
+ * True inside a `Dialog` window (every `SocialScreen` sheet), false in the activity's own
+ * window. The same test `SocialUi.kt` uses to find a sheet's window.
+ */
+@Composable
+private fun isInsideDialog(): Boolean {
+    val view = LocalView.current
+    return view is DialogWindowProvider || view.parent is DialogWindowProvider
 }
 
 /**
@@ -154,7 +160,8 @@ fun ReplyCount(video: Video, modifier: Modifier = Modifier, onOpen: () -> Unit) 
  * no username. [onStart] gets `PerformanceStart.Reply`; the caller pauses and closes its sheet,
  * then starts it. [prominent] is the post detail's full-width accent button (iOS
  * `StudioActionStyle`); false is the sound page's outlined one (iOS `ProfileActionStyle`), which
- * also carries the sound page's hint.
+ * also carries the sound page's hint. The slot picks between them from
+ * [LocalReplySlotPlacement].
  */
 @Composable
 fun ReplyWithTakeButton(
