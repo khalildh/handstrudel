@@ -488,6 +488,7 @@ struct RecordingDraftsView: View {
                                 }
                             }
                         }
+                        .accessibilityIdentifier("private-draft-row")
                     }
                     .scrollContentBackground(.hidden)
                     .onAppear { store.resumeReframes() }

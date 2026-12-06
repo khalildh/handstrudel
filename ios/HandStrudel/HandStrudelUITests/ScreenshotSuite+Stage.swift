@@ -161,11 +161,10 @@ extension ScreenshotSuite {
         if !drafts.isHittable { app.swipeUp() }
         drafts.tap()
         guard expect(app.navigationBars["Private drafts"], "Private drafts") else { return }
-        let row = app.cells.firstMatch
+        let row = element("private-draft-row")
         guard expect(row, "a draft in the list") else { return }
         shot("Drafts")
-        // The row's own hit point can fall outside the list in a sheet: tap the middle of its title.
-        row.staticTexts.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        row.tap()
         guard tap(element("rename-private-draft"), "rename-private-draft") else { return }
         guard expect(element("private-draft-name"), "the name field") else { return }
         shot("Draft-Rename")

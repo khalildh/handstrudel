@@ -150,12 +150,9 @@ extension IPadSmokeTests {
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
-    /// Opens the first draft of the Private drafts list. The row's own hit point can fall outside the list in a
-    /// sheet, so the tap goes to the middle of its title.
+    /// Opens the first draft of the Private drafts list.
     func openFirstDraft(file: StaticString = #filePath, line: UInt = #line) {
-        let row = app.cells.firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 8), "a draft in the list", file: file, line: line)
-        row.staticTexts.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap("private-draft-row", file: file, line: line)
         XCTAssertTrue(element("rename-private-draft").waitForExistence(timeout: 8), "the draft opens", file: file, line: line)
     }
 
