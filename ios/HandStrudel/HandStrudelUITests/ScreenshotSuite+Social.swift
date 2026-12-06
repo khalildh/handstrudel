@@ -23,7 +23,12 @@ extension ScreenshotSuite {
                   file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            if let match = query.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return match }
+            // The feed keeps its neighbouring cells laid out above and below the window; their controls report
+            // themselves hittable, so the test goes by where the control is.
+            let window = app.windows.firstMatch.frame
+            if let match = query.allElementsBoundByIndex.first(where: {
+                $0.exists && window.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY))
+            }) { return match }
             Thread.sleep(forTimeInterval: 0.3)
         } while Date() < deadline
         XCTFail("\(what) was not on screen", file: file, line: line)
