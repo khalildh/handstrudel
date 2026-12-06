@@ -1,6 +1,25 @@
 package com.handstrudel.social.model
 
+import com.handstrudel.common.UuidSerializer
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 import java.util.UUID
+
+/**
+ * iOS `InstrumentChainLink`: one step of an instrument's remix chain, from
+ * `rpc/instrument_remix_chain`. Depth 0 is the post itself, then each source in turn (at most 50).
+ */
+@Serializable
+data class InstrumentChainLink(
+    val depth: Int,
+    @SerialName("video_id") @Serializable(with = UuidSerializer::class) val videoId: UUID,
+    val username: String? = null,
+    @SerialName("instrument_name") val instrumentName: String? = null,
+    @SerialName("instrument_kind") val instrumentKind: String? = null,
+) {
+    /** iOS `kind`: `own`, `copy` or `remix`; null when the row does not say. */
+    val kind: PostInstrumentSummary.Kind? get() = PostInstrumentSummary.Kind.entries.firstOrNull { it.raw == instrumentKind }
+}
 
 // Owner: sharing (docs/android-1.0.3-parity.md 1.4 "Chip on posts", 3.7). Complete from the
 // 1.0.3 seams commit. `Video.postInstrument` builds it from the row's instrument columns.

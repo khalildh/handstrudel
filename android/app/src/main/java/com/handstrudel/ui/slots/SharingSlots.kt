@@ -1,11 +1,19 @@
 package com.handstrudel.ui.slots
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import com.handstrudel.app.LocalAppServices
 import com.handstrudel.capture.upload.InstrumentSharingOptions
 import com.handstrudel.instruments.PostedInstrument
+import com.handstrudel.social.instruments.SharingServices
 import com.handstrudel.social.model.Video
+import com.handstrudel.ui.nav.LocalAppNavigator
 import com.handstrudel.ui.social.feed.PerformanceStart
+import com.handstrudel.ui.social.instruments.MyInstrumentsScreen
+import com.handstrudel.ui.social.instruments.MyInstrumentsUi
 
 /**
  * Places in other owners' screens where instruments on posts and My instruments appear (1.0.3
@@ -14,8 +22,8 @@ import com.handstrudel.ui.social.feed.PerformanceStart
  * frozen: the callers are already in place and must not move.
  *
  * Every slot renders nothing when it has nothing to show, reads what it needs from
- * `LocalAppServices` / `LocalAppNavigator` / sharing's own holder, and never throws. Empty at
- * the seams commit.
+ * `LocalAppServices` / `LocalAppNavigator` / sharing's own holder ([SharingServices]), and never
+ * throws.
  */
 object SharingSlots {
     /**
@@ -24,8 +32,9 @@ object SharingSlots {
      * post detail (`ui/social/feed/CreatorVideoSheet.kt`).
      */
     @Composable
-    @Suppress("UNUSED_PARAMETER")
     fun PostInstrumentChip(video: Video, onMedia: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+        val summary = video.postInstrument ?: return
+        com.handstrudel.ui.social.instruments.PostInstrumentChip(video, summary, onMedia, modifier, onClick)
     }
 
     /**
@@ -34,8 +43,9 @@ object SharingSlots {
      * `CreatorVideoSheet.kt`.
      */
     @Composable
-    @Suppress("UNUSED_PARAMETER")
     fun PostInstrumentSheet(video: Video, onDismiss: () -> Unit, onStart: ((PerformanceStart) -> Unit)?) {
+        val summary = video.postInstrument ?: return
+        com.handstrudel.ui.social.instruments.PostInstrumentSheet(video, summary, onDismiss, onStart)
     }
 
     /**
@@ -44,41 +54,56 @@ object SharingSlots {
      * (`ui/capture/PostComposerSheet.kt`, which holds the options and passes them to the post).
      */
     @Composable
-    @Suppress("UNUSED_PARAMETER")
     fun ComposerInstrumentToggles(
         played: PostedInstrument?,
         options: InstrumentSharingOptions,
         enabled: Boolean,
         onChange: (InstrumentSharingOptions) -> Unit,
     ) {
+        com.handstrudel.ui.social.instruments.ComposerInstrumentToggles(played, options, enabled, onChange)
     }
 
     /** Stage top bar, before the sparkles and Presets buttons: the playing custom instrument's name. */
     @Composable
-    @Suppress("UNUSED_PARAMETER")
     fun StageInstrumentChip(modifier: Modifier = Modifier) {
+        com.handstrudel.ui.social.instruments.StageInstrumentChip(modifier)
     }
 
     /**
      * Root of `HandStrudelApp`, composed for the whole life of the UI, after
-     * `GrowthSlots.RootHost()`: hosts My instruments, follows the account, runs the sync.
+     * `GrowthSlots.RootHost()`: hosts My instruments, follows the account, runs the sync
+     * (iOS `.sheet(isPresented: $showInstruments)` and `.task(id: auth.userId)`).
      */
     @Composable
     fun RootHost() {
+        val sharing = SharingServices.current ?: return
+        val store = sharing.store
+        val services = LocalAppServices.current
+        val navigator = LocalAppNavigator.current
+        val userId by services.auth.userId.collectAsState()
+        LaunchedEffect(userId) {
+            store.setAccount(userId)
+            store.sync()
+        }
+        if (MyInstrumentsUi.isOpen) {
+            MyInstrumentsScreen(
+                store = store,
+                notice = MyInstrumentsUi.notice,
+                onDismiss = MyInstrumentsUi::close,
+                // iOS `openInstrument`: `showInstruments = false`, then play.
+                onPlay = { request ->
+                    MyInstrumentsUi.close()
+                    navigator.playInstrument(request)
+                },
+            )
+        }
     }
 
-    /**
-     * Whether Music home shows its "Instruments" shortcut (iOS shows it always). False at the
-     * seams commit, where the button would open nothing; sharing returns true once
-     * [openMyInstruments] opens the screen.
-     */
-    val showsMyInstrumentsShortcut: Boolean get() = false
+    /** Whether Music home shows its "Instruments" shortcut: always, as on iOS, once sharing's store exists. */
+    val showsMyInstrumentsShortcut: Boolean get() = SharingServices.current != null
 
-    /**
-     * Opens My instruments (the Music home shortcut; an opened instrument file passes the
-     * [notice] to show there). Does nothing until sharing fills it.
-     */
-    @Suppress("UNUSED_PARAMETER")
+    /** Opens My instruments (the Music home shortcut; an opened instrument file passes the [notice] to show there). */
     fun openMyInstruments(notice: String? = null) {
+        MyInstrumentsUi.open(notice)
     }
 }
