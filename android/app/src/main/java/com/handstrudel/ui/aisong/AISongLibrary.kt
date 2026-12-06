@@ -1,5 +1,6 @@
 package com.handstrudel.ui.aisong
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,6 +28,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -200,6 +202,17 @@ private fun LibraryRow(job: AISongJob, index: Int, count: Int, draftTitle: Strin
     val palette = LocalStudioPalette.current
     GroupedCell(index, count, Modifier.clickable(onClick = onOpen).testTag("ai-song-library-row-${job.id.toString().lowercase()}")) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Suno's cover art for an embed song (4.5); decorative, the row's text names it.
+            job.coverImageUrl?.let { cover ->
+                coil3.compose.AsyncImage(
+                    model = cover, contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.padding(end = 12.dp).size(44.dp)
+                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .background(palette.accent.copy(alpha = 0.10f))
+                        .testTag("ai-song-library-row-${job.id.toString().lowercase()}-cover"),
+                )
+            }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(AISongText.libraryRowTitle(job, draftTitle), color = palette.ink, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(AISongText.libraryRowSubtitle(job, copy), color = palette.muted, fontSize = 13.sp,

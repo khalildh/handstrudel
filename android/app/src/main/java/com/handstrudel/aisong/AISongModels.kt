@@ -305,6 +305,13 @@ data class AISongJobStyle(val preset: String?, val label: String, val text: Stri
 
 data class AISongJobSource(val kind: String, val id: UUID?, val seconds: Double?)
 
+/**
+ * How a version plays (4.5, `versions[].playback`, additive in 1.0.3). [AUDIO]: the file at `url`,
+ * as in 1.0.2 (also when an older server sends no `playback`). [EMBED]: no file; the provider's
+ * embed player at `embed_url`. [UNKNOWN]: a kind this app does not know, shown as unavailable.
+ */
+enum class AISongPlaybackKind { AUDIO, EMBED, UNKNOWN }
+
 data class AISongVersion(
     val n: Int,
     val contentType: String,
@@ -314,8 +321,72 @@ data class AISongVersion(
     val reported: Boolean,
     val url: String?,
     val urlExpiresAt: Instant?,
+    val playback: AISongPlaybackKind = AISongPlaybackKind.AUDIO,
+    /** `https://suno.com/embed/<clip id>` exactly ([AISongEmbed.isEmbedUrl]), else null. */
+    val embedUrl: String? = null,
+    val clipId: String? = null,
+    /** The provider's title and style tags, for display; blank reads as null. */
+    val title: String? = null,
+    val style: String? = null,
+    /** The song's public page (`https://suno.com/song/<clip id>`), for Share only. */
+    val songUrl: String? = null,
+    /** The provider's cover image ([AISongEmbed.isCoverUrl]), else null. */
+    val coverImageUrl: String? = null,
 ) {
+    val isEmbed: Boolean get() = playback == AISongPlaybackKind.EMBED
+
+    /** An embed version that can be played here: not reported, with a trusted player link. */
+    val playsInEmbed: Boolean get() = isEmbed && !reported && embedUrl != null
+
+    /**
+     * A version this app cannot play: an unknown playback kind, or an embed without a usable
+     * player link. Reported versions are not counted (they show the reported text instead).
+     */
+    val isUnavailable: Boolean get() = !reported && (playback == AISongPlaybackKind.UNKNOWN || (isEmbed && embedUrl == null))
+
     companion object {
+        /**
+         * 4.5: `playback` missing or null is a 1.0.2 answer, so [AISongPlaybackKind.AUDIO];
+         * an object with `kind` `"audio"` or `"embed"` is that kind; anything else (an unknown or
+         * missing kind, or `playback` that is not an object) is [AISongPlaybackKind.UNKNOWN].
+         */
+        fun playbackKind(playback: JsonElement?): AISongPlaybackKind {
+            if (playback == null || playback is JsonNull) return AISongPlaybackKind.AUDIO
+            val kind = (playback as? JsonObject)?.string("kind")
+            return when (kind) {
+                "audio" -> AISongPlaybackKind.AUDIO
+                "embed" -> AISongPlaybackKind.EMBED
+                else -> AISongPlaybackKind.UNKNOWN
+            }
+        }
+
+        /** One version of a job, or null without a whole `n` (4.2: the rest are kept). */
+        fun decode(version: JsonObject): AISongVersion? {
+            val n = version.int("n") ?: return null
+            val contentType = version.string("content_type") ?: DEFAULT_CONTENT_TYPE
+            val playback = playbackKind(version["playback"])
+            val reported = version.bool("reported") ?: false
+            val embed = playback == AISongPlaybackKind.EMBED
+            return AISongVersion(
+                n = n,
+                contentType = contentType,
+                ext = fileExtension(version.string("ext"), contentType),
+                bytes = version.long("bytes"),
+                seconds = version.double("seconds"),
+                reported = reported,
+                // An embed has no file: a `url` sent with one is never used.
+                url = if (embed) null else version.string("url"),
+                urlExpiresAt = if (embed) null else version.instant("url_expires_at"),
+                playback = playback,
+                embedUrl = if (embed && !reported) version.obj("playback")?.string("embed_url")?.takeIf(AISongEmbed::isEmbedUrl) else null,
+                clipId = version.string("clip_id")?.takeIf { it.isNotBlank() },
+                title = version.string("title")?.trim()?.takeIf { it.isNotEmpty() },
+                style = version.string("style")?.trim()?.takeIf { it.isNotEmpty() },
+                songUrl = if (reported) null else version.string("song_url")?.takeIf(AISongEmbed::isSongUrl),
+                coverImageUrl = version.string("cover_image_url")?.takeIf(AISongEmbed::isCoverUrl),
+            )
+        }
+
         /** The content type of a version that has none (the same default as iOS). */
         const val DEFAULT_CONTENT_TYPE = "application/octet-stream"
 
@@ -351,6 +422,9 @@ data class AISongJob(
 ) {
     val isFake: Boolean get() = provider == "fake"
 
+    /** The library row's artwork: the first version's cover that is not reported, if any (2.12, 4.5). */
+    val coverImageUrl: String? get() = versions.firstOrNull { !it.reported && it.coverImageUrl != null }?.coverImageUrl
+
     companion object {
         fun decode(o: JsonObject): AISongJob? {
             val style = o.obj("style")
@@ -370,18 +444,7 @@ data class AISongJob(
                 instrumental = o.bool("instrumental") ?: true,
                 source = source?.let { AISongJobSource(it.string("kind") ?: "draft", it.uuid("id"), it.double("seconds")) },
                 versions = (o["versions"] as? JsonArray)?.mapNotNull { v ->
-                    val version = v as? JsonObject ?: return@mapNotNull null
-                    val contentType = version.string("content_type") ?: AISongVersion.DEFAULT_CONTENT_TYPE
-                    AISongVersion(
-                        n = version.int("n") ?: return@mapNotNull null,
-                        contentType = contentType,
-                        ext = AISongVersion.fileExtension(version.string("ext"), contentType),
-                        bytes = version.long("bytes"),
-                        seconds = version.double("seconds"),
-                        reported = version.bool("reported") ?: false,
-                        url = version.string("url"),
-                        urlExpiresAt = version.instant("url_expires_at"),
-                    )
+                    (v as? JsonObject)?.let(AISongVersion::decode)
                 }?.sortedBy { it.n } ?: emptyList(),
             )
         }

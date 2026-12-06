@@ -371,6 +371,18 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
                 AISongText.duration(version.seconds)?.let { SecondaryText(it) }
                 if (version.reported) {
                     SecondaryText(AISongText.REPORTED_VERSION)
+                } else if (version.isUnavailable) {
+                    SecondaryText(AISongText.VERSION_UNAVAILABLE, Modifier.testTag("ai-song-version-${version.n}-unavailable"))
+                } else if (version.playsInEmbed) {
+                    // Suno's player inside the app (4.5, 15.10): no file, so no Save, and Share
+                    // sends the song's public page.
+                    EmbedVersion(job, version, copy, share = status?.share == true, onShare = { text ->
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        runCatching { context.startActivity(Intent.createChooser(send, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                    })
                 } else {
                     val isPlaying = playing == version.n
                     val busy = loading[version.n] == true
@@ -466,6 +478,50 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
                 AISongLibraryEvents.changed()
             }
         })
+    }
+}
+
+/**
+ * An embed version's card body (4.5, 15.10): Suno's cover art, title and style shown natively,
+ * Suno's player, the "Plays from Suno" note where Save would be, and Share with the song's page.
+ */
+@Composable
+private fun EmbedVersion(job: AISongJob, version: AISongVersion, copy: AISongCopy, share: Boolean, onShare: (String) -> Unit) {
+    val palette = LocalStudioPalette.current
+    val embedUrl = version.embedUrl ?: return
+    if (version.coverImageUrl != null || version.title != null || version.style != null) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            version.coverImageUrl?.let { cover ->
+                coil3.compose.AsyncImage(
+                    model = cover, contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                    modifier = Modifier.size(56.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
+                        .background(palette.accent.copy(alpha = 0.10f)).testTag("ai-song-version-${version.n}-cover"),
+                )
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                version.title?.let {
+                    Text(it, color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("ai-song-version-${version.n}-title"))
+                }
+                version.style?.let {
+                    Text(it, color = palette.muted, fontSize = 13.sp, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("ai-song-version-${version.n}-style"))
+                }
+            }
+        }
+    }
+    SunoEmbedPlayer(embedUrl, version.n)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        SecondaryText(AISongText.PLAYS_FROM_SUNO, Modifier.weight(1f).testTag("ai-song-version-${version.n}-plays-from-suno"))
+        val songUrl = version.songUrl
+        if (share && songUrl != null) IosBorderedButton(
+            onClick = { onShare(AISongText.embedShareText(job, copy, songUrl)) },
+            modifier = Modifier.heightIn(min = 48.dp).testTag("ai-song-version-${version.n}-share")
+                .semantics { contentDescription = "Share version ${version.n}" },
+        ) { ink -> Text(AISongText.SHARE, color = ink, fontSize = 17.sp) }
     }
 }
 

@@ -3806,8 +3806,48 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   playlist failures; unpublish; error mapping; API key wins), `suno-signin_test.ts`, new cases
   in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
-- **Not done here**: the apps' embed player (iOS WKWebView / Android WebView, navigation locked
-  to the embed, FINDINGS "Client playback") and the consent and copy wording for public songs.
+- **Not done here**: the iOS embed player (WKWebView, navigation locked to the embed, FINDINGS
+  "Client playback"; Android's is 15.11) and the consent and copy wording for public songs.
+
+### 15.11 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
+
+What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
+
+- **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
+  `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
+  else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
+  never uses `url`. `embed_url` is kept only when it is exactly `https://suno.com/embed/<uuid>`
+  and the version is not reported; `song_url` only when exactly `https://suno.com/song/<uuid>`
+  and not reported; `cover_image_url` only when `https` on `suno.ai`/`suno.com` (or a
+  subdomain), default port, no user info, query or fragment. Blank `title`/`style` read as null.
+  A bad value drops only that field, never the version. Rules and tests:
+  `aisong/AISongEmbed.kt`, `AISongEmbedTest.kt`.
+- **States of a version card** (2.11): reported → the reported text, as before; unknown kind, or
+  an embed without a usable `embed_url` → "This version can't be played in this version of
+  HandStrudel." (`ai-song-version-<n>-unavailable`); an embed → Suno's cover art (56 dp,
+  decorative), title and style shown natively, then the player, then the note **Plays from
+  Suno** where Save would be (`ai-song-version-<n>-plays-from-suno`) and **Share** when
+  `status.share` and `song_url` are there: plain text, `copy.share_text` (or the test text), a
+  space and `song_url`. No Save, no download, no native play button. Audio versions are
+  unchanged. The library row shows the first unreported version's cover (44 dp) when it has one.
+- **The player** (`ui/aisong/SunoEmbedPlayer.kt`, `ai-song-version-<n>-embed`, TalkBack "Suno
+  player for version <n>"): an `AndroidView` WebView, 160 dp tall, dark background; JavaScript
+  and DOM storage on, `mediaPlaybackRequiresUserGesture` true (the person taps Suno's play
+  button), no file or content access, no multiple windows, no mixed content, no JavaScript
+  interface. It loads only an `embed_url` that passes the check above. Navigation
+  (`AISongEmbed.navigation`): the main frame may only reload the same clip's embed (a fragment
+  is allowed); everything else, a tapped Suno logo or song link included, is blocked and
+  nothing opens outside the app; frames inside the embed may load `https` only. While loading:
+  a spinner and "Loading the player…"; a main-frame error, HTTP error ≥ 400, TLS error or a dead
+  renderer: "Couldn't load the player. Check your connection and try again." and **Try again**
+  (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView. On `ON_STOP` the page's
+  media is paused (a script pauses every `audio`/`video`) and the WebView paused; on `ON_START`
+  it is resumed (without playing). Leaving the composition (screen closed, delete) pauses,
+  stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
+  would stop the instrument's WebView.
+- **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
+  decoding, link checks, navigation policy, share text). The app has no Compose UI test setup
+  (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
