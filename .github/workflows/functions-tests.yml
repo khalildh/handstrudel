@@ -27,4 +27,4 @@ jobs:
           # 22.18 or newer runs .ts files directly.
           node-version: "22"
       - name: Run the AI songs and push function tests
-        run: node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts
+        run: node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts supabase/functions/_shared/fcm_test.ts supabase/functions/_shared/push-dispatch_test.ts

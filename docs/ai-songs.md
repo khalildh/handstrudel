@@ -3252,7 +3252,9 @@ function, secret or Suno call was touched.
    `main`, `release/**` and `android/**`, and the AI songs concurrency path and step stay. Take
    that version when the bases meet. `.github/workflows/functions-tests.yml` ("Function
    Tests") also runs on pushes to `android/**`, so the edge-function tests (including the
-   Android push tests) have run on the merged Android tree; keep that trigger. From then on deploy functions **only from the merged
+   Android push tests) have run on the merged Android tree; keep that trigger. On
+   `android/1.0.2-songs` its command also runs `_shared/fcm_test.ts` and
+   `_shared/push-dispatch_test.ts`; take that version of the command when the bases meet. From then on deploy functions **only from the merged
    tree**, so iOS and Android pushes both know the new kinds.
 4. **Deploy the backend while it is off.** Run `supabase migration list`; if migrations with
    earlier stamps are pending, apply with `supabase db push --include-all`. Deploy `ai-songs`,
