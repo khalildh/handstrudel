@@ -1027,7 +1027,10 @@ Store (`MyInstrumentsStore`), limit **500**:
 - `sync()` (signed in only; one at a time): send deletes; insert items not yet uploaded and not
   refused; update edited items; fetch and merge. Any failure sets
   `syncError = "Couldn't sync your instruments. They're safe on this device."` and keeps local
-  data. If the account changes mid-sync the result is discarded.
+  data. If the account changes mid-sync the result is discarded. A cancelled sync still saves
+  what it has (iOS reaches its final `save()` when its Task is cancelled); it sets no error.
+  Reported for both platforms, not changed on Android alone: `setAccount` clears the device file
+  without writing the account file, so the moved items are on disk only after the next save.
 - `merge(rows)`: drop uploaded items the server no longer has (unless edited locally); add
   server rows that validate (rows that do not load are skipped); the newer `updated_at` wins
   unless the item is edited locally; sort by `createdAt` descending.
