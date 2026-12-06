@@ -190,3 +190,10 @@ select vault.create_secret('<the same secret>', 'ai_song_worker_secret');
 Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`. `SUNO_API_KEY` is set only once the adapter is finished ("Finishing the Suno adapter" in `docs/ai-songs.md`).
 
 **Tests.** `supabase test db` runs `tests/database/ai_songs.test.sql`; `bash supabase/tests/concurrency/ai_song_reserve.sh` (against `supabase db start`) runs the simultaneous-request scenarios; the function logic runs without Deno, from the repository root: `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`. The "Database Tests" and "Function Tests" workflows run both on pushes to `release/**`.
+
+## Listen
+An audio feed of posted, public videos whose creators opted in ([`docs/listen.md`](../docs/listen.md)). `20261207000000_listen.sql` is purely additive: `videos.listen_excluded` (per-post opt-out, owners may change it), the owner-only `listen_preferences` table (`include_posts`, default off; no row means not included) and the RPC `listen_tracks(platform, app_version, mode, …)`, which is built on `feed_videos` and leaves out play-alongs. No Edge Function changes.
+
+**It ships off.** `listen_tracks` raises `LISTEN_OFF` unless the highest-priority enabled `listen.enabled` row in `app_config` for the caller's platform and app version is `true` (rollout is ignored on the server; it only gates the apps' UI). `listen.creator_controls` only shows the creator settings in the apps. Add no production `listen.*` row before launch: `app_config` cannot target testers. Launch steps (creators first, then listeners) and the kill switch are in `docs/listen.md` section 9.
+
+Check after deploy: `select public.listen_enabled_for('ios', '1.0.3');` answers `false`. **Tests:** `supabase test db` runs `tests/database/listen.test.sql`; its `-- case:<id>` blocks match `shared/listen/contract.json`.

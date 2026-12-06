@@ -101,6 +101,22 @@ final class RemoteConfig: ObservableObject {
         return bool(RemoteConfigKeys.aiInstruments)
     }
 
+    /// Listen (audio feed, docs/listen.md). Off by default; the server also refuses
+    /// `listen_tracks` while it is off. DEBUG builds can force it on with the
+    /// `--force-listen` launch argument or the `forceListen` user default.
+    var listenEnabled: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--force-listen")
+            || UserDefaults.standard.bool(forKey: "forceListen") { return true }
+        #endif
+        return bool(RemoteConfigKeys.listen)
+    }
+
+    /// The creator's Listen settings and per-post item. Implied by `listenEnabled`.
+    var listenCreatorControls: Bool {
+        listenEnabled || bool(RemoteConfigKeys.listenCreatorControls)
+    }
+
     var updateRequirement: UpdateRequirement {
         UpdateRequirement(current: appVersion, minimum: minimumVersion, recommended: recommendedVersion)
     }
@@ -197,6 +213,8 @@ enum RemoteConfigKeys {
     static let aiDailyLimitFree = "ai_instruments.daily_limit_free"
     static let aiDailyLimitPro = "ai_instruments.daily_limit_pro"
     static let aiDailyLimitPlus = "ai_instruments.daily_limit_plus"
+    static let listen = "listen.enabled"
+    static let listenCreatorControls = "listen.creator_controls"
 
     static let defaultAppStoreURL = URL(string: "https://apps.apple.com/app/id6764415289")!
 
@@ -235,6 +253,8 @@ enum RemoteConfigKeys {
         aiDailyLimitFree: .init(kind: .number(min: 0, max: 1000), defaultValue: .number(5)),
         aiDailyLimitPro: .init(kind: .number(min: 0, max: 1000), defaultValue: .number(25)),
         aiDailyLimitPlus: .init(kind: .number(min: 0, max: 1000), defaultValue: .number(50)),
+        listen: .init(kind: .bool, defaultValue: .bool(false)),
+        listenCreatorControls: .init(kind: .bool, defaultValue: .bool(false)),
     ]
 
     static let defaults: [String: JSONValue] = definitions.mapValues(\.defaultValue)
