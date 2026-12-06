@@ -1,5 +1,6 @@
 package com.handstrudel.ui.social.feed
 
+import com.handstrudel.app.Funnel
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.ReplyTakeRequest
@@ -20,6 +21,16 @@ sealed interface PerformanceStart {
     data class Learn(val request: LearnToPlayRequest) : PerformanceStart
     /** "Reply with a take" (#116): open the post's sound; the next take answers the post. */
     data class Reply(val request: ReplyTakeRequest) : PerformanceStart
+}
+
+/**
+ * The tap on "Play this sound" / "Unlock & play" (iOS `Funnel.playThisSoundTapped(); onPlay(…)`):
+ * counted as `play_this_sound_tapped`, then started. The post sheet, the sound page and the
+ * play-along source card all start a shared sound through here, like the three iOS sites.
+ */
+fun playThisSound(sound: SoundSetup, onStart: (PerformanceStart) -> Unit) {
+    Funnel.playThisSoundTapped()
+    onStart(PerformanceStart.Preset(sound))
 }
 
 /** "Play this sound" → `trySharedSound`; "Play along" → `prepareBacking` (shell/capture seams). */

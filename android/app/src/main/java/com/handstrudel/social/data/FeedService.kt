@@ -231,6 +231,7 @@ class FeedService(private val rest: SupabaseRest) {
                 "COMMENT_FILTERED" -> throw SocialException("This comment was filtered. Remove links or harmful language and try again.")
                 "COMMENT_RATE_LIMITED" -> throw SocialException("You're commenting quickly. Wait a minute and try again.")
                 "COMMENT_THREAD_UNAVAILABLE" -> throw SocialException("This reply thread is no longer available.")
+                "ACCOUNT_BANNED" -> throw SocialException("Your account can't comment because it broke the community guidelines. Contact support if you think this is a mistake.")
             }
             if (e.code == "42501") throw SocialException("You can't comment on this video right now.")
             throw e

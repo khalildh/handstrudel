@@ -3,6 +3,10 @@ package com.handstrudel.ui.slots
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import com.handstrudel.models.SoundSetup
+import com.handstrudel.ui.social.daily.DailyRootEffects
+import com.handstrudel.ui.social.daily.DailySoundCard as DailySoundCardView
+import com.handstrudel.ui.social.daily.DailyStreakStrip as DailyStreakStripView
+import com.handstrudel.ui.social.daily.DailyTakeHint as DailyTakeHintView
 
 /**
  * Places in other owners' screens where discovery's 1.0.2 features appear (seam S2,
@@ -11,7 +15,7 @@ import com.handstrudel.models.SoundSetup
  *
  * Every slot renders nothing when it has nothing to show, reads what it needs from
  * `LocalAppServices` / `LocalAppNavigator` / discovery's own holder, and never throws.
- * Stubs: all empty, so the app looks like 1.0.1.
+ * The bodies live in `ui/social/daily/`; with social unconfigured every one is empty.
  */
 object DiscoverySlots {
     /**
@@ -20,6 +24,7 @@ object DiscoverySlots {
      */
     @Composable
     fun DailySoundCard(modifier: Modifier = Modifier) {
+        DailySoundCardView(modifier)
     }
 
     /**
@@ -28,6 +33,7 @@ object DiscoverySlots {
      */
     @Composable
     fun DailyStreakStrip(username: String?, modifier: Modifier = Modifier) {
+        DailyStreakStripView(username, modifier)
     }
 
     /**
@@ -36,13 +42,16 @@ object DiscoverySlots {
      */
     @Composable
     fun DailyTakeHint(setup: SoundSetup?, sharesPreset: Boolean, modifier: Modifier = Modifier) {
+        DailyTakeHintView(setup, sharesPreset, modifier)
     }
 
     /**
      * Root of `HandStrudelApp`, composed for the whole life of the UI: the daily refresh on
-     * account change and after a post, and the streak theme loan.
+     * account change, and the streak theme loan. (The refresh after a published post does not
+     * wait for the UI: `DiscoveryLaunch.start` runs it for the life of the process.)
      */
     @Composable
     fun RootEffects() {
+        DailyRootEffects()
     }
 }
