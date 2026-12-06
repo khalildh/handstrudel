@@ -443,17 +443,15 @@ struct FeedView<Navigation: View>: View {
         .onChange(of: isActive) { active in
             // Leaving the Feed tab closes the column the one way it closes, without counting as collapsing it.
             if !active { closeInspector(collapsing: false) }
-            applyWideDefault()
         }
-        .onChange(of: layout.mode) { _ in applyWideDefault() }
         .onChange(of: inspectorCanBeInline) { inline in
             // An inline inspector closes when the window stops being wide enough; it does not become a sheet.
             if !inline, inspector?.presentedInline == true, !isFullscreen { closeInspector(collapsing: false) }
-            applyWideDefault()
         }
-        .onChange(of: model.videos.first?.id) { _ in applyWideDefault() }
-        .onChange(of: inspectorCollapsed) { _ in applyWideDefault() }
-        .onAppear { applyWideDefault() }
+        // The wide default follows from the state in this body, passed in as a value: an action closure can see
+        // the previous body's `isActive` and layout, which left the column closed on the first visit to the tab.
+        .onChange(of: wideDefaultTarget) { target in openWideDefault(on: target) }
+        .onAppear { openWideDefault(on: wideDefaultTarget) }
         .task(id: FeedCommandState(active: isActive, covered: isCovered, hasVideo: selectedVideo != nil,
                                    inspectorOpen: inspector != nil, theater: isFullscreen)) {
             updateFeedCommands()
@@ -588,12 +586,21 @@ struct FeedView<Navigation: View>: View {
         resumePerformance()
     }
 
-    /// In wide the inspector shows the current clip's comments whenever the Feed tab is showing, unless collapsed.
-    private func applyWideDefault() {
-        guard isActive, layout.isWide, !inspectorCollapsed, inspector == nil, inspectorCanBeInline,
-              let video = selectedVideo else { return }
-        inspector = FeedInspectorState(kind: .comments, clipID: video.id, presentedInline: true)
+    /// In wide the inspector shows the current clip's comments whenever the Feed tab is showing, unless collapsed:
+    /// the clip it should open on now, or nil.
+    private var wideDefaultTarget: UUID? {
+        guard isActive, layout.isWide, !inspectorCollapsed, inspector == nil, inspectorCanBeInline else { return nil }
+        return selectedVideo?.id
+    }
+
+    private func openWideDefault(on clip: UUID?) {
+        guard let clip, inspector == nil, !inspectorCollapsed else { return }
+        inspector = FeedInspectorState(kind: .comments, clipID: clip, presentedInline: true)
         inspectorComposerHasText = false
+    }
+
+    private func applyWideDefault() {
+        openWideDefault(on: wideDefaultTarget)
     }
 
     private func inspectorFollowsPage() {
