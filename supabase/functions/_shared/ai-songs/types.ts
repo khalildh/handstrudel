@@ -30,7 +30,21 @@ export type AISongRequest = {
   /** Aborted when the step's time limit passes (6.4). The adapter passes it to every request it
    *  makes for this call, uploads included. */
   signal: AbortSignal;
+  /** Which try this is (the gate's count, 1 for the first; a `continue` step does not count). An
+   *  adapter derives a provider idempotency key from the job id and this, so a retry after a
+   *  definite refusal uses a new key and a recovery after an unknown answer the same one. */
+  attempt?: number;
 };
+
+/** What `recover` gets to repeat an unknown creation call exactly (same idempotency key). */
+export type RecoverContext = {
+  state: ProviderState | null;
+  attempt: number;
+  stylePrompt: string;
+  instrumental: boolean;
+};
+
+export type RecoverOutcome = { providerJobId: string } | { nothingStarted: true } | null;
 
 /** Opaque to everything but the adapter. JSON of at most 2 048 bytes; never a key. */
 export type ProviderState = Record<string, unknown>;
@@ -39,15 +53,25 @@ export type SubmitOutcome =
   | { kind: "accepted"; providerJobId: string }
   /** A definite refusal of this input (content rules, unusable audio). Not retried. */
   | { kind: "rejected" }
-  /** Definitely nothing was started (documented busy / rate limit / out of credit). Retried. */
-  | { kind: "not_accepted"; retryAfterSeconds?: number; reason?: "no_credit" }
+  /** Definitely nothing was started (documented busy / rate limit / out of credit). Retried, except:
+   *  `no_credit` pauses Suno; `quota` (the provider's daily quota) ends the job as `daily_cap` and
+   *  `unavailable` (the provider sign-in is gone or the plan refuses) as `unavailable`, both uncharged. */
+  | { kind: "not_accepted"; retryAfterSeconds?: number; reason?: "no_credit" | "quota" | "unavailable" }
   /** A preparatory step is done and nothing that costs credits has started.
    *  submit is called again with this state after delaySeconds. */
   | { kind: "continue"; state: ProviderState; delaySeconds: number };
 // A thrown error means "unknown": the provider may have started a job.
 
-/** id: the provider's own stable identifier of one result within the job. */
-export type ProviderResult = { id: string; seconds: number | null };
+/** What an embed provider tells about one result besides its id and length (4.5, 15.10). Links
+ *  are the provider's public song page and cover image only, never a file or a credential. */
+export type EmbedMeta = { title: string | null; style: string | null; songUrl: string | null; coverImageUrl: string | null };
+
+/** id: the provider's own stable identifier of one result within the job. `embed` is set by an
+ *  embed provider (`playback: "embed"`): the result is played through its embed player. */
+export type ProviderResult = { id: string; seconds: number | null; embed?: EmbedMeta };
+
+/** Making one embed result playable (publishing it). `pending`: not yet, look again later. */
+export type PublishOutcome = { kind: "published" } | { kind: "pending"; retryAfterSeconds: number };
 
 export type PollOutcome =
   | { kind: "pending" }
@@ -70,14 +94,64 @@ export interface AISongProvider {
   /** The time limit of one submit call, sized for the adapter's slowest documented step (for
    *  example a source upload in a "continue" step). Kept within 1 to 50 s; default 20 s (6.4). */
   readonly submitTimeoutMs?: number;
-  /** True only when the adapter is finished and has what it needs (for Suno: a key). */
-  ready(): boolean;
+  /** How results reach players: "audio" (the default) copies each result's file into HandStrudel
+   *  storage with fetchResult; "embed" records the provider's metadata and plays the result in the
+   *  provider's embed player, after publishResult made it playable. */
+  readonly playback?: "audio" | "embed";
+  /** True only when the adapter is finished and has what it needs (for Suno: a key or a working
+   *  sign-in). May ask the database, so callers await it. */
+  ready(): boolean | Promise<boolean>;
   submit(request: AISongRequest, state: ProviderState | null): Promise<SubmitOutcome>;
   poll(providerJobId: string): Promise<PollOutcome>;
   /** The bytes of one result. Result links never leave the adapter and are never stored. */
   fetchResult(providerJobId: string, resultId: string, limits: DownloadLimits): Promise<Uint8Array>;
-  /** After an unknown submit: the provider's job for this jobId, or null if none or unknowable. */
-  recover(jobId: string): Promise<{ providerJobId: string } | null>;
+  /** After an unknown submit: the provider's job for this jobId; `nothingStarted` when the adapter
+   *  knows nothing costly was started (the unknown step was a free one, or repeating the call with
+   *  the same idempotency key was definitely refused); null if none or unknowable.
+   *  `context` lets an adapter repeat the unknown call with the same idempotency key. */
+  recover(jobId: string, context?: RecoverContext): Promise<RecoverOutcome>;
+  /** Embed providers: makes one result playable (for Suno: public, not remixable, on the playlist). */
+  publishResult?(providerJobId: string, result: ProviderResult): Promise<PublishOutcome>;
+  /** Embed providers: makes a published result private again (delete, report). Throws to be retried. */
+  unpublish?(resultId: string): Promise<void>;
+}
+
+/**
+ * A provider call that failed, reduced to what may be logged (8.8): a short code, the HTTP status
+ * and, for a JSON-RPC answer, its numeric error code. Never a body, a link or a key.
+ *
+ * - `transient`: the same call may work later (network, time-out, 429, 5xx, a cut-off stream).
+ *   Otherwise permanent: it fails the same way until something is changed (key, binding, server).
+ * - `notExecuted`: the server certainly did not act on the call (it was refused before it reached
+ *   the server, or refused as unauthorized, malformed, rate limited or naming an unknown tool).
+ *   Only then may an adapter answer `not_accepted` for a submit; anything else stays "unknown".
+ */
+export class ProviderCallError extends Error {
+  code: string;
+  transient: boolean;
+  notExecuted: boolean;
+  http: number | null;
+  rpcCode: number | null;
+  retryAfterSeconds: number | null;
+  /** A word from a fixed vocabulary (or `status_<NNN>`) found in a JSON-RPC error's message, so an
+   *  adapter can tell a quota from a conflict without the message itself being kept. */
+  detail: string | null;
+
+  constructor(code: string, details: {
+    transient: boolean; notExecuted?: boolean; http?: number | null; rpcCode?: number | null; retryAfterSeconds?: number | null;
+    detail?: string | null;
+  }) {
+    super(`provider call failed: ${code}${details.http ? ` (HTTP ${details.http})` : ""}${
+      typeof details.rpcCode === "number" ? ` (JSON-RPC ${details.rpcCode})` : ""}`);
+    this.name = "ProviderCallError";
+    this.code = code;
+    this.transient = details.transient;
+    this.notExecuted = details.notExecuted ?? false;
+    this.http = details.http ?? null;
+    this.rpcCode = details.rpcCode ?? null;
+    this.retryAfterSeconds = details.retryAfterSeconds ?? null;
+    this.detail = details.detail ?? null;
+  }
 }
 
 // ------------------------------------------------------------------ error codes (4.9)
@@ -162,13 +236,21 @@ export type JobFailure =
 
 export type JobVersion = {
   n: number;
-  content_type: "audio/mpeg" | "audio/wav" | "audio/mp4";
-  ext: "mp3" | "wav" | "m4a";
-  bytes: number;
+  /** The file fields: null for an embed version. */
+  content_type: "audio/mpeg" | "audio/wav" | "audio/mp4" | null;
+  ext: "mp3" | "wav" | "m4a" | null;
+  bytes: number | null;
   seconds: number | null;
   reported: boolean;
   url: string | null;
   url_expires_at: string | null;
+  /** Additive keys of contract 1 (4.5, 15.10). `embed_url` is null for audio and reported versions. */
+  playback: { kind: "audio" | "embed"; embed_url: string | null };
+  clip_id: string | null;
+  title: string | null;
+  style: string | null;
+  song_url: string | null;
+  cover_image_url: string | null;
 };
 
 /** The job object of 4.5, exactly as `ai_song_internal.job_json` builds it. */

@@ -3,7 +3,7 @@
 // talk to the provider.
 import { handleRequest } from "../_shared/ai-songs/api.ts";
 import { advance } from "../_shared/ai-songs/advance.ts";
-import { advanceDeps, apiDeps, authenticate, log } from "../_shared/ai-songs/store.ts";
+import { advanceDeps, apiDeps, authenticate, log, unpublishJob } from "../_shared/ai-songs/store.ts";
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
 
@@ -12,4 +12,9 @@ const advanceLater = (jobId: string) => {
   EdgeRuntime.waitUntil(advance(advanceDeps(), jobId).catch(() => log({ event: "ai_song.advance_failed", job: jobId })));
 };
 
-Deno.serve((req) => handleRequest(req, authenticate, () => apiDeps(advanceLater), log));
+/** After a delete or report: the job's embed songs go private now; the worker retries what fails. */
+const unpublishLater = (jobId: string) => {
+  EdgeRuntime.waitUntil(unpublishJob(jobId).catch(() => log({ event: "ai_song.unpublish_failed", job: jobId })));
+};
+
+Deno.serve((req) => handleRequest(req, authenticate, () => apiDeps(advanceLater, unpublishLater), log));
