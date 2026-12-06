@@ -249,7 +249,7 @@ final class ChordMelodyModeManager {
     /// are meaningful — they mean the hand is past the wheel's edge, which
     /// the chord-hand reader treats as "outside" so the pad can release
     /// instead of holding on the nearest rim wedge forever.
-    private func radialVector(x: Double, y: Double) -> (angle: Double, radius: Double) {
+    func radialVector(x: Double, y: Double) -> (angle: Double, radius: Double) {
         guard screenAspect > 0 else { return (0, 0) }
         let point = visible(x, y)
         let sx = point.x * screenAspect

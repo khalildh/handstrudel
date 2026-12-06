@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// The area one zone covers on screen. Angles are radians clockwise from
 /// straight up.
@@ -182,6 +183,13 @@ struct InstrumentSurfaceGeometry {
             rect = CGRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height)
         }
         return rect
+    }
+
+    /// The seam as docs/ipad-native.md (sections 2.4 and 5.2) names it. `regular` adds the aspect limit of
+    /// regular width; it is false on iPhone.
+    static func playRect(canvas: CGSize, safeArea: EdgeInsets, barsOverCanvas: Bool, regular: Bool = false) -> CGRect {
+        playRect(canvas: canvas, safeTop: safeArea.top, safeBottom: safeArea.bottom,
+                 barsOverCanvas: barsOverCanvas, regular: regular)
     }
 
     func shapes(time: Double = 0) -> [ZoneShape] {

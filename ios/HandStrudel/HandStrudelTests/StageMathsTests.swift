@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import HandStrudel
 
 // Owner: stage. Wheels, lanes, hand data and the instrument play rectangle against StageProjection and StageLayout (section 6.1).
@@ -117,5 +118,192 @@ final class StageMathsTests: XCTestCase {
         XCTAssertEqual(point.x, 500, accuracy: 1e-6)
         let visible = 0.75 / (1000.0 / 750.0)
         XCTAssertEqual(point.y, ((0.25 - 0.5) / visible + 0.5) * 750, accuracy: 1e-6)
+    }
+
+    // MARK: - The table of section 6.1
+
+    /// (video aspect, canvas aspect): iPhone, iPad portrait, iPad landscape, iPad landscape with the panel,
+    /// a square canvas and equal aspects.
+    private static let pairs: [(video: CGFloat, stage: CGFloat)] = [
+        (0.75, 0.4621), (0.75, 0.6985), (4.0 / 3.0, 1.2014), (4.0 / 3.0, 0.7458), (0.75, 1.0), (4.0 / 3.0, 4.0 / 3.0),
+    ]
+    private static let paddings: [(top: Double, bottom: Double)] = [(0.15, 0.20), (0.10, 0.16)]
+
+    /// The camera point of a point on the drawn wheel: `angle` in degrees clockwise from 12 o'clock and
+    /// `radius` in drawn wheel radii. The overlay draws the wheel at `min(w, h) / 2 * fraction` around the
+    /// canvas centre.
+    private func cameraPoint(angle: Double, radius: Double, fraction: Double,
+                             _ pair: (video: CGFloat, stage: CGFloat)) -> CGPoint {
+        let aspect = Double(pair.stage)
+        let r = radius * min(0.5 * aspect, 0.5) * fraction
+        let a = angle * .pi / 180
+        let stage = CGPoint(x: 0.5 + r * sin(a) / aspect, y: 0.5 - r * cos(a))
+        return StageProjection(videoAspect: pair.video, stageAspect: pair.stage).camera(fromStage: stage)
+    }
+
+    private func wheel(_ layout: ChordMelodyModeManager.Layout,
+                       _ pair: (video: CGFloat, stage: CGFloat)) -> ChordMelodyModeManager {
+        let manager = ChordMelodyModeManager()
+        manager.layout = layout
+        manager.geometry = .standard
+        manager.videoAspect = pair.video
+        manager.screenAspect = pair.stage
+        return manager
+    }
+
+    private func fraction(_ layout: ChordMelodyModeManager.Layout) -> Double {
+        layout == .radial ? ChordMelodyModeManager.radialRadiusFraction : WheelGeometry.standard.radius
+    }
+
+    /// The centre of every drawn wedge, at 70% of the wheel radius, picks that wedge, for every pair.
+    func testEveryWedgeCentreReadsItsWedge() {
+        for pair in Self.pairs {
+            for layout in [ChordMelodyModeManager.Layout.radial, .split, .scale] {
+                let manager = wheel(layout, pair)
+                let chords = manager.zoneCount
+                let melody = 9  // the melody wedge count before the first tick
+                for zone in 0..<chords {
+                    let angle = layout == .radial
+                        ? Double(zone) * 360 / Double(chords)
+                        : 360 - (Double(zone) + 0.5) / Double(chords) * 180
+                    let p = cameraPoint(angle: angle, radius: 0.7, fraction: fraction(layout), pair)
+                    let zones = manager.currentZones(hands: HandsState(left: hand(x: Double(p.x), y: Double(p.y)), right: nil))
+                    // `currentZones` reports the chord wedge (zone) index.
+                    XCTAssertEqual(zones.chordDegree, zone,
+                                   "\(layout) chord wedge \(zone), video \(pair.video), canvas \(pair.stage)")
+                    XCTAssertFalse(manager.chordResting)
+                }
+                for wedge in 0..<melody {
+                    let angle = layout == .radial
+                        ? Double(wedge) * 360 / Double(melody)
+                        : (Double(wedge) + 0.5) / Double(melody) * 180
+                    let expected = layout == .radial ? wedge : melody - 1 - wedge
+                    let p = cameraPoint(angle: angle, radius: 0.7, fraction: fraction(layout), pair)
+                    let zones = manager.currentZones(hands: HandsState(left: nil, right: hand(x: Double(p.x), y: Double(p.y))))
+                    XCTAssertEqual(zones.melodyLane, expected,
+                                   "\(layout) melody wedge \(wedge), video \(pair.video), canvas \(pair.stage)")
+                    XCTAssertFalse(manager.melodyResting)
+                }
+            }
+        }
+    }
+
+    /// The engine's rim is the drawn rim: 99% of the drawn radius is inside the wheel and 101% outside;
+    /// the canvas centre is the rest zone.
+    func testTheWheelRimAndRestZoneAreWhereTheyAreDrawn() {
+        for pair in Self.pairs {
+            for layout in [ChordMelodyModeManager.Layout.radial, .split, .scale] {
+                let manager = wheel(layout, pair)
+                for angle in stride(from: 0.0, to: 360, by: 45) {
+                    let inside = cameraPoint(angle: angle, radius: 0.99, fraction: fraction(layout), pair)
+                    let outside = cameraPoint(angle: angle, radius: 1.01, fraction: fraction(layout), pair)
+                    let context = "\(layout) at \(angle) degrees, video \(pair.video), canvas \(pair.stage)"
+                    XCTAssertLessThan(manager.radialVector(x: Double(inside.x), y: Double(inside.y)).radius, 1, context)
+                    XCTAssertGreaterThan(manager.radialVector(x: Double(outside.x), y: Double(outside.y)).radius, 1, context)
+                }
+                let centre = hand(x: 0.5, y: 0.5)
+                _ = manager.currentZones(hands: HandsState(left: centre, right: centre))
+                XCTAssertTrue(manager.chordResting, "\(layout): the canvas centre rests the chord hand")
+                XCTAssertTrue(manager.melodyResting, "\(layout): the canvas centre rests the melody hand")
+            }
+        }
+    }
+
+    /// Grid, drums, Learn and the chord-melody lanes: the centre of every drawn lane, taken back to the camera,
+    /// is that lane for the engine and for the view, for every pair and both paddings. This ties the drawn
+    /// lanes (`StageLanes`, with the layout's padding) to the lane managers.
+    func testLanesAreDrawnWhereTheEngineMapsThem() {
+        for pair in Self.pairs {
+            let projection = StageProjection(videoAspect: pair.video, stageAspect: pair.stage)
+            for padding in Self.paddings {
+                let top = CGFloat(padding.top), bottom = CGFloat(padding.bottom)
+                let grid = GridModeManager()
+                grid.projection = projection
+                grid.lanePadding = padding
+                let drums = DrumModeManager()
+                drums.projection = projection
+                drums.lanePadding = padding
+                let halves = ChordMelodyModeManager()
+                halves.videoAspect = pair.video
+                halves.screenAspect = pair.stage
+                halves.lanePadding = padding
+                let context = "video \(pair.video), canvas \(pair.stage), padding \(padding)"
+                for count in [7, 10, 15] {
+                    for row in 0..<count {
+                        let rect = StageLanes.rowRect(row, count: count, top: top, bottom: bottom)
+                        let camera = projection.camera(fromStage: CGPoint(x: 0.5, y: rect.midY))
+                        let drawn = StageLanes.row(stageY: projection.stage(fromCamera: camera).y, count: count,
+                                                   top: top, bottom: bottom)
+                        XCTAssertEqual(drawn, row, "view lane \(row) of \(count), \(context)")
+                        XCTAssertEqual(grid.yToNoteIndex(y: Double(camera.y), noteCount: count), count - 1 - row,
+                                       "grid lane \(row) of \(count), \(context)")
+                        XCTAssertEqual(halves.yToMelodyLane(Double(camera.y), noteCount: count), count - 1 - row,
+                                       "melody lane \(row) of \(count), \(context)")
+                        XCTAssertEqual(LearnLaneLayout.cameraLane(y: Double(camera.y), noteCount: count,
+                                                                  videoAspect: Double(pair.video),
+                                                                  viewportAspect: Double(pair.stage),
+                                                                  top: padding.top, bottom: padding.bottom),
+                                       count - 1 - row, "Learn lane \(row) of \(count), \(context)")
+                    }
+                }
+                let drumCount = DrumModeManager.allDrums.count
+                for row in 0..<drumCount {
+                    let rect = StageLanes.rowRect(row, count: drumCount, top: top, bottom: bottom)
+                    let camera = projection.camera(fromStage: CGPoint(x: 0.5, y: rect.midY))
+                    XCTAssertEqual(drums.yToDrumIndex(y: Double(camera.y)), row, "drum lane \(row), \(context)")
+                }
+            }
+        }
+    }
+
+    /// The padding the views draw with (`StageLayout.laneTop` / `laneBottom`) is the padding the engine copies
+    /// into every lane manager, with the bars over the canvas, beside it and in rails chrome.
+    @MainActor
+    func testTheEngineMapsLanesWithTheLayoutsPadding() {
+        let engine = EngineController()
+        let windows: [(CGSize, LayoutMode, Double, Double)] = [
+            (CGSize(width: 390, height: 844), .compact, 0.15, 0.20),
+            (CGSize(width: 834, height: 1194), .regular, 0.15, 0.20),
+            (CGSize(width: 1194, height: 834), .wide, 0.10, 0.16),
+            (CGSize(width: 700, height: 720), .regular, 0.10, 0.16),
+        ]
+        for (size, mode, top, bottom) in windows {
+            let layout = StageLayout.make(container: size, safeArea: EdgeInsets(), mode: mode, panelOpen: false)
+            XCTAssertEqual(Double(layout.laneTop), top, accuracy: 1e-9, "\(size)")
+            XCTAssertEqual(Double(layout.laneBottom), bottom, accuracy: 1e-9, "\(size)")
+            engine.updateStageLayout(layout)
+            for padding in [engine.gridModeManager.lanePadding, engine.drumModeManager.lanePadding,
+                            engine.chordMelodyModeManager.lanePadding] {
+                XCTAssertEqual(padding.top, Double(layout.laneTop), accuracy: 1e-9, "\(size)")
+                XCTAssertEqual(padding.bottom, Double(layout.laneBottom), accuracy: 1e-9, "\(size)")
+            }
+        }
+    }
+
+    /// The same physical hand seen in a portrait (360 x 480) and a landscape (480 x 360) buffer gives the same
+    /// gestures and rotation, tilted 0, 30 and 90 degrees.
+    func testHandDataIsTheSameInPortraitAndLandscapeBuffers() {
+        // A hand in buffer pixels around its wrist: four rows of five landmarks, about 60 px across.
+        let shape: [CGPoint] = (0..<21).map { i in CGPoint(x: Double(i % 5) * 9 - 18, y: -Double(i / 5) * 14) }
+        for degrees in [0.0, 30, 90] {
+            let a = degrees * .pi / 180
+            let turned = shape.map { CGPoint(x: $0.x * cos(a) - $0.y * sin(a), y: $0.x * sin(a) + $0.y * cos(a)) }
+            let portrait = turned.map { HandLandmark(x: Double(180 + $0.x) / 360, y: Double(260 + $0.y) / 480, z: 0) }
+            let landscape = turned.map { HandLandmark(x: Double(240 + $0.x) / 480, y: Double(200 + $0.y) / 360, z: 0) }
+            let p = HandTrackingManager.makeHandData(landmarks: portrait, videoAspect: 0.75)
+            let l = HandTrackingManager.makeHandData(landmarks: landscape, videoAspect: 4.0 / 3.0)
+            let context = "tilted \(degrees) degrees"
+            XCTAssertEqual(p.spread, l.spread, accuracy: 0.01, context)
+            XCTAssertEqual(p.pinch, l.pinch, accuracy: 0.01, context)
+            XCTAssertEqual(p.fist, l.fist, accuracy: 0.01, context)
+            XCTAssertEqual(p.thumbCurl, l.thumbCurl, accuracy: 0.01, context)
+            XCTAssertEqual(p.indexCurl, l.indexCurl, accuracy: 0.01, context)
+            XCTAssertEqual(p.middleCurl, l.middleCurl, accuracy: 0.01, context)
+            XCTAssertEqual(p.ringCurl, l.ringCurl, accuracy: 0.01, context)
+            XCTAssertEqual(p.pinkyCurl, l.pinkyCurl, accuracy: 0.01, context)
+            XCTAssertEqual(p.rotation * 2 * .pi, l.rotation * 2 * .pi, accuracy: 0.01, context)
+            XCTAssertGreaterThan(p.spread, 0.05, "the fixture is not degenerate")
+            XCTAssertLessThan(p.spread, 1, "the fixture is not clamped")
+        }
     }
 }

@@ -27,6 +27,11 @@ struct ChordMelodyOverlayView: View {
     let melodyLaneCount: Int
     /// `true` = chord hand on the right side, melody on the left (swap mode).
     let swapHands: Bool
+    /// The share of the canvas above and below the melody lanes. The stage passes the layout's lane padding,
+    /// which the engine maps the melody hand with (docs/ipad-native.md, section 2.4).
+    var lanePadding: (top: CGFloat, bottom: CGFloat) = (0.15, 0.15)
+    /// `StageLayout.scale` for labels and strokes; exactly 1 on iPhone.
+    @Environment(\.stageScale) private var scale
 
     private var zoneCount: Int { max(1, zoneDegrees.count) }
 
@@ -60,7 +65,8 @@ struct ChordMelodyOverlayView: View {
                             melodyLaneStrip(index: i, total: melodyLaneCount)
                         }
                     }
-                    .padding(.vertical, geo.size.height * 0.15)
+                    .padding(.top, geo.size.height * lanePadding.top)
+                    .padding(.bottom, geo.size.height * lanePadding.bottom)
                     .padding(.horizontal, 6)
                 }
                 .frame(width: geo.size.width / 2, height: geo.size.height)
@@ -72,7 +78,7 @@ struct ChordMelodyOverlayView: View {
                 // ---- chord name display ----
                 if !currentChordName.isEmpty {
                     Text(currentChordName)
-                        .font(.system(size: 56, weight: .black, design: .rounded))
+                        .font(.system(size: 56 * scale, weight: .black, design: .rounded))
                         .foregroundStyle(
                             LinearGradient(
                                 colors: chordHandPinching ? [.green, .cyan] : [.white.opacity(0.5), .white.opacity(0.3)],
@@ -123,7 +129,7 @@ struct ChordMelodyOverlayView: View {
                     isActiveCell ? degreeColor.opacity(0.6) :
                     isCurrentZone ? degreeColor.opacity(0.25) :
                     Color.white.opacity(0.07),
-                    lineWidth: isHeld ? 2 : (isActiveCell ? 1.5 : 1)
+                    lineWidth: (isHeld ? 2 : (isActiveCell ? 1.5 : 1)) * scale
                 )
 
             // Only the middle octave row gets the degree label — keeps the
@@ -131,16 +137,16 @@ struct ChordMelodyOverlayView: View {
             if octave == 0 {
                 VStack(spacing: 4) {
                     Text(romanNumeral(degree: degree))
-                        .font(.system(size: 18, weight: .black, design: .rounded))
+                        .font(.system(size: 18 * scale, weight: .black, design: .rounded))
                         .foregroundColor(isCurrentZone ? .white : .white.opacity(0.55))
                     Text(degreeLabel(degree: degree))
-                        .font(.system(size: 9, weight: .semibold, design: .rounded))
+                        .font(.system(size: 9 * scale, weight: .semibold, design: .rounded))
                         .foregroundColor(.white.opacity(isCurrentZone ? 0.7 : 0.4))
                 }
             } else {
                 // Tiny octave indicator (+ for high, − for low) on outer rows.
                 Text(octave > 0 ? "+8va" : "−8va")
-                    .font(.system(size: 9, weight: .semibold, design: .rounded))
+                    .font(.system(size: 9 * scale, weight: .semibold, design: .rounded))
                     .foregroundColor(.white.opacity(isActiveCell ? 0.85 : 0.3))
             }
         }
@@ -178,7 +184,7 @@ struct ChordMelodyOverlayView: View {
                         isHeld ? Color.cyan.opacity(0.8) :
                         isCurrent ? Color.cyan.opacity(0.4) :
                         Color.white.opacity(0.05),
-                        lineWidth: isHeld ? 2 : 1
+                        lineWidth: (isHeld ? 2 : 1) * scale
                     )
             )
             .frame(maxWidth: .infinity)

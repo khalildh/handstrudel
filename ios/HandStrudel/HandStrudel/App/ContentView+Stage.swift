@@ -198,7 +198,8 @@ extension ContentView {
                     melodyLane: engine.chordMelodyMelodyLane,
                     melodyHandPinching: engine.chordMelodyModeManager.isMelodyHandPinching,
                     melodyLaneCount: engine.wheelMelodyLanes(degree: engine.chordMelodyCurrentDegree ?? 0).count,
-                    swapHands: engine.chordMelodySwapHands
+                    swapHands: engine.chordMelodySwapHands,
+                    lanePadding: chordMelodyLanePadding
                 )
                 .stageFrame(stage.canvas)
             }
@@ -321,7 +322,9 @@ extension ContentView {
                     },
                     onPickSong: { showLearnPicker = true },
                     onTapLane: engine.tapLearnLane,
-                    onViewportChange: engine.updateLearnViewport
+                    onViewportChange: engine.updateLearnViewport,
+                    laneTop: Double(stage.laneTop),
+                    laneBottom: Double(stage.laneBottom)
                 )
                 .stageFrame(stage.canvas)
             }
@@ -517,6 +520,13 @@ extension ContentView {
             .padding(.trailing, stage.panel.width)
     }
 
+    /// The padding of the chord-melody lanes. Every iPhone keeps the symmetric 0.15 it has always drawn (the
+    /// engine maps the melody hand with 0.15 / 0.20 there; changing the iPhone picture needs a decision in
+    /// section 1.12). Everywhere else the lanes are drawn with the layout's padding, which the engine uses.
+    var chordMelodyLanePadding: (top: CGFloat, bottom: CGFloat) {
+        layout.isCompact && stage.barsOverCanvas ? (0.15, 0.15) : (stage.laneTop, stage.laneBottom)
+    }
+
     /// The part of the canvas a take records (section 2.7): the canvas, or the centred square around a wheel
     /// in a landscape canvas.
     var takeRegion: CGRect {
@@ -589,34 +599,24 @@ extension ContentView {
         GeometryReader { geo in
             let notes = scaleNotes(key: engine.selectedKey, scale: engine.selectedScale, baseOctave: engine.gridBaseOctave, octaveRange: engine.gridOctaveRange)
             let count = notes.count
-            // Pad top/bottom 15% to avoid dead zones where camera can't see hands
-            let topPad = geo.size.height * 0.15
-            let bottomPad = geo.size.height * 0.2  // more bottom padding for UI controls
+            // The lanes keep the layout's padding clear (0.15 / 0.20 on every iPhone; 0.10 / 0.16 when the
+            // bars are beside the canvas), the same padding the engine maps hands with.
+            let topPad = geo.size.height * stage.laneTop
+            let bottomPad = geo.size.height * stage.laneBottom
             let usableHeight = geo.size.height - topPad - bottomPad
             let laneHeight = usableHeight / CGFloat(max(1, count))
 
-            // Apply same aspect fill correction as HandOverlayView
-            let vidAspect = engine.handTracker.videoWidth / engine.handTracker.videoHeight
-            let scrAspect = geo.size.width / geo.size.height
-
-            let correctedY: (Double) -> CGFloat = { vy in
-                if vidAspect > scrAspect {
-                    return CGFloat(vy) * geo.size.height
-                } else {
-                    let vis = vidAspect / scrAspect
-                    let off = (1 - vis) / 2
-                    return (CGFloat(vy) - off) / vis * geo.size.height
-                }
+            // The same aspect-fill correction as the hand skeleton and the engine.
+            let projection = StageProjection(
+                videoSize: CGSize(width: engine.handTracker.videoWidth, height: engine.handTracker.videoHeight),
+                canvasSize: geo.size)
+            let visualLane: (Double) -> Int = { pinchY in
+                let y = projection.stage(fromCamera: CGPoint(x: 0.5, y: pinchY)).y
+                return StageLanes.row(stageY: y, count: count, top: stage.laneTop, bottom: stage.laneBottom)
             }
 
-            let leftVisualLane: Int? = engine.handsState.left.map { hand in
-                let screenY = correctedY(hand.pinchY) - topPad
-                return max(0, min(count - 1, Int(screenY / laneHeight)))
-            }
-            let rightVisualLane: Int? = engine.handsState.right.map { hand in
-                let screenY = correctedY(hand.pinchY) - topPad
-                return max(0, min(count - 1, Int(screenY / laneHeight)))
-            }
+            let leftVisualLane: Int? = engine.handsState.left.map { visualLane($0.pinchY) }
+            let rightVisualLane: Int? = engine.handsState.right.map { visualLane($0.pinchY) }
 
             VStack(spacing: 0) {
                 Spacer().frame(height: topPad)
@@ -707,8 +707,8 @@ extension ContentView {
 
     var drumZoneOverlay: some View {
         GeometryReader { geo in
-            let topPad = geo.size.height * 0.15
-            let bottomPad = geo.size.height * 0.20
+            let topPad = geo.size.height * stage.laneTop
+            let bottomPad = geo.size.height * stage.laneBottom
             let usableHeight = geo.size.height - topPad - bottomPad
             let laneHeight = usableHeight / CGFloat(drumLanes.count)
 

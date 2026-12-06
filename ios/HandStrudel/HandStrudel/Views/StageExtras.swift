@@ -19,6 +19,28 @@ extension EnvironmentValues {
     }
 }
 
+// MARK: - Lanes
+
+/// The note lanes of the grid, drums and Learn as the views draw them, normalised to the canvas. The engine
+/// maps hands with the same padding: `EngineController.updateStageLayout` copies `StageLayout.laneTop` and
+/// `laneBottom` into every lane manager, and the views read them from the same layout (section 2.3).
+enum StageLanes {
+    /// The drawn row (0 is the top lane) under a canvas-normalised `y`, clamped to the lanes.
+    static func row(stageY: CGFloat, count: Int, top: CGFloat, bottom: CGFloat) -> Int {
+        guard count > 0 else { return 0 }
+        let usable = max(0.0001, 1 - top - bottom)
+        let position = (stageY - top) / usable * CGFloat(count)
+        guard position.isFinite else { return 0 }
+        return max(0, min(count - 1, Int(position)))
+    }
+
+    /// The drawn rectangle of row `row` (0 is the top lane), normalised to the canvas.
+    static func rowRect(_ row: Int, count: Int, top: CGFloat, bottom: CGFloat) -> CGRect {
+        let height = (1 - top - bottom) / CGFloat(max(1, count))
+        return CGRect(x: 0, y: top + CGFloat(row) * height, width: 1, height: height)
+    }
+}
+
 // MARK: - Canvas framing
 
 extension StageLayout {

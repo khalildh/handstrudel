@@ -21,11 +21,17 @@ struct LearnOverlayView: View {
     var onPickSong: () -> Void
     var onTapLane: (Int) -> Void
     var onViewportChange: (CGSize) -> Void
+    /// The share of the canvas above and below the lanes: the stage layout's lane padding, which the engine
+    /// maps hands with too (0.15 / 0.20 on every iPhone).
+    var laneTop: Double = LearnLaneLayout.top
+    var laneBottom: Double = LearnLaneLayout.bottom
+    /// `StageLayout.scale` for labels and strokes; exactly 1 on iPhone.
+    @Environment(\.stageScale) private var scale
 
     var body: some View {
         GeometryReader { geo in
-            let topPad = geo.size.height * LearnLaneLayout.top
-            let bottomPad = geo.size.height * LearnLaneLayout.bottom
+            let topPad = geo.size.height * laneTop
+            let bottomPad = geo.size.height * laneBottom
             let usableHeight = geo.size.height - topPad - bottomPad
             let laneHeight = usableHeight / CGFloat(max(1, noteCount))
             let hitLineX = geo.size.width * 0.25
@@ -43,10 +49,12 @@ struct LearnOverlayView: View {
             }
 
             let leftLane = leftPinchY.flatMap { py in
-                LearnLaneLayout.cameraLane(y: py, noteCount: noteCount, videoAspect: videoAspect, viewportAspect: scrAspect)
+                LearnLaneLayout.cameraLane(y: py, noteCount: noteCount, videoAspect: videoAspect, viewportAspect: scrAspect,
+                                           top: laneTop, bottom: laneBottom)
             }
             let rightLane = rightPinchY.flatMap { py in
-                LearnLaneLayout.cameraLane(y: py, noteCount: noteCount, videoAspect: videoAspect, viewportAspect: scrAspect)
+                LearnLaneLayout.cameraLane(y: py, noteCount: noteCount, videoAspect: videoAspect, viewportAspect: scrAspect,
+                                           top: laneTop, bottom: laneBottom)
             }
 
             ZStack {
@@ -87,7 +95,7 @@ struct LearnOverlayView: View {
                 // MARK: - Hit Line (vertical glowing cyan line)
                 Rectangle()
                     .fill(Color.cyan)
-                    .frame(width: 2, height: usableHeight)
+                    .frame(width: 2 * scale, height: usableHeight)
                     .position(x: hitLineX, y: topPad + usableHeight / 2)
                     .shadow(color: .cyan.opacity(0.6), radius: 8)
                     .shadow(color: .cyan.opacity(0.3), radius: 16)
@@ -160,7 +168,8 @@ struct LearnOverlayView: View {
                             let note = midiNoteName(scaleNotes[lane])
                             Button { onTapLane(lane) } label: {
                                 Text(note)
-                                    .font(.caption2.monospaced().weight(.semibold))
+                                    .font(scale == 1 ? Font.caption2.monospaced().weight(.semibold)
+                                          : Font.system(size: 11 * scale, weight: .semibold, design: .monospaced))
                                     .foregroundStyle(.white)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                                     .background(.black.opacity(0.47), in: RoundedRectangle(cornerRadius: 5))
@@ -180,29 +189,29 @@ struct LearnOverlayView: View {
                     HStack(spacing: 12) {
                         HStack(spacing: 4) {
                             Image(systemName: "star.fill")
-                                .font(.system(size: 10))
+                                .font(.system(size: 10 * scale))
                                 .foregroundColor(.yellow)
                             Text("\(score.perfectHits + score.goodHits)")
-                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .font(.system(size: 12 * scale, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
                         }
 
                         HStack(spacing: 4) {
                             Image(systemName: "target")
-                                .font(.system(size: 10))
+                                .font(.system(size: 10 * scale))
                                 .foregroundColor(.cyan)
                             Text("\(Int(score.accuracy * 100))%")
-                                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                .font(.system(size: 12 * scale, weight: .bold, design: .monospaced))
                                 .foregroundColor(.white)
                         }
 
                         if score.currentStreak > 0 {
                             HStack(spacing: 4) {
                                 Image(systemName: "flame.fill")
-                                    .font(.system(size: 10))
+                                    .font(.system(size: 10 * scale))
                                     .foregroundColor(.orange)
                                 Text("\(score.currentStreak)")
-                                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                                    .font(.system(size: 12 * scale, weight: .bold, design: .monospaced))
                                     .foregroundColor(.white)
                             }
                         }
