@@ -28,7 +28,8 @@ class RemoteConfigUITestCase: XCTestCase {
         safari.terminate()
         button.tap()
         let appStore = XCUIApplication(bundleIdentifier: "com.apple.AppStore")
-        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 10) || appStore.state == .runningForeground,
+        // Safari's first launch on a fresh CI simulator can take well over 10 s.
+        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 30) || appStore.state == .runningForeground,
                       "tapping Update leaves the app for the App Store link", file: file, line: line)
         safari.terminate()
         app.activate()
@@ -87,6 +88,10 @@ class RemoteConfigUITestCase: XCTestCase {
         let chord = app.buttons["wheel-chord-0"].firstMatch
         return chord.frame.midX > app.windows.firstMatch.frame.midX
     }
+
+    /// One past the newest instrument format this app reads (`InstrumentSpec.formatVersion`,
+    /// 2 since grids, keys, pads and orbs), so the catalog must skip it.
+    static let newerFormatVersion = 3
 
     static func catalogRow(id: String, name: String, formatVersion: Int = 1, chordSide: String = "right",
                            body override: [String: Any]? = nil) -> [String: Any] {
@@ -192,7 +197,7 @@ final class RemoteConfigUITests: RemoteConfigUITestCase {
     func testDownloadedInstrumentPlaysTheWheel() throws {
         let rows: [[String: Any]] = [
             Self.catalogRow(id: "community.big-wheel", name: "Big Wheel", chordSide: "right"),
-            Self.catalogRow(id: "community.future", name: "Future Wheel", formatVersion: 2),
+            Self.catalogRow(id: "community.future", name: "Future Wheel", formatVersion: Self.newerFormatVersion),
             Self.catalogRow(id: "community.broken", name: "Broken", body: ["format_version": 1, "id": "community.broken"]),
             Self.catalogRow(id: "demo.wide-wheel", name: "Hijacked Wide"),
         ]
@@ -278,7 +283,7 @@ final class RemoteConfigLiveUITests: RemoteConfigUITestCase {
         ].map { base.merging($0) { $1 } }) as? [[String: Any]]
         let feedRow = try XCTUnwrap(rows?.first { $0["key"] as? String == "feed.enabled" }?["id"] as? Int)
         var catalog = [Self.catalogRow(id: "community.live-wheel", name: "Live Wheel", chordSide: "right"),
-                       Self.catalogRow(id: "community.next-format", name: "Next Format", formatVersion: 2),
+                       Self.catalogRow(id: "community.next-format", name: "Next Format", formatVersion: Self.newerFormatVersion),
                        Self.catalogRow(id: "community.broken", name: "Broken", body: ["format_version": 1, "id": "community.broken"])]
         for index in catalog.indices {
             catalog[index]["body"] = try JSONSerialization.jsonObject(with: Data((catalog[index]["body"] as! String).utf8))

@@ -2553,10 +2553,28 @@ final class HandStrudelUITests: XCTestCase {
         XCTAssertTrue(played, "\(instrument) zone \(index) (\(zone.label), \(value), \(zone.frame)) → \(engineLog().suffix(12))")
     }
 
-    /// Every starter instrument, on every surface: pick it in the Instrument
-    /// picker, tap zones like a player, and check the notes, chords, hits and
-    /// parameters that actually reached the engine.
-    func testEveryStarterInstrumentPlaysFromTouch() {
+    /// Every starter instrument, on every surface, with the zones each one is played on.
+    /// The tests below split this list in order so each fits CI's per-test time
+    /// allowance (a CI simulator plays about two starters a minute); together
+    /// they cover every entry.
+    private static let starterInstruments: [(name: String, zones: [Int])] = [
+        ("Note Grid", [6, 4, 2]),
+        ("Chord Grid", [0, 1]),
+        ("Scale Keys", [0, 3, 6]),
+        ("Strum Ladder", [1, 4, 8]),
+        ("Drum Pads", [4, 5, 0]),
+        ("Beat Box", [2, 5]),
+        ("Synth Pads", [3, 0, 5]),
+        ("Halo", [0, 3]),
+        ("Chord Ring", [2, 3]),
+        ("Rainbow Arc", [0, 6]),
+        ("Floating Orbs", [4, 1]),
+        ("Pulse Chords", [0, 3]),
+    ]
+
+    /// Pick each starter in the Instrument picker, tap zones like a player, and
+    /// check the notes, chords, hits and parameters that actually reached the engine.
+    private func playStartersFromTouch(_ range: Range<Int>) {
         app.launchArguments = ["--uitesting", "--reset-studio-input", "--uitest-camera-denied", "-hasSeenOnboarding", "YES"]
         app.launch()
         let start = element("start-button")
@@ -2566,28 +2584,24 @@ final class HandStrudelUITests: XCTestCase {
         if !element("close-button").waitForExistence(timeout: 5), start.exists { start.tap() }
         XCTAssertTrue(element("close-button").waitForExistence(timeout: 10))
 
-        let starters: [(name: String, zones: [Int])] = [
-            ("Note Grid", [6, 4, 2]),
-            ("Chord Grid", [0, 1]),
-            ("Scale Keys", [0, 3, 6]),
-            ("Strum Ladder", [1, 4, 8]),
-            ("Drum Pads", [4, 5, 0]),
-            ("Beat Box", [2, 5]),
-            ("Synth Pads", [3, 0, 5]),
-            ("Halo", [0, 3]),
-            ("Chord Ring", [2, 3]),
-            ("Rainbow Arc", [0, 6]),
-            ("Floating Orbs", [4, 1]),
-            ("Pulse Chords", [0, 3]),
-        ]
         // `TEST_RUNNER_STARTERS="Halo,Drum Pads"` runs a subset while iterating.
         let only = ProcessInfo.processInfo.environment["STARTERS"].map { Set($0.split(separator: ",").map(String.init)) }
-        for starter in starters where only?.contains(starter.name) ?? true {
+        for starter in Self.starterInstruments[range] where only?.contains(starter.name) ?? true {
             pickInstrument(starter.name)
             for zone in starter.zones { playZone(zone, on: starter.name) }
             add(screenshotAttachment("surface-\(starter.name)"))
         }
+    }
 
+    func testStarterGridsPlayFromTouch() { playStartersFromTouch(0..<2) }
+    func testStarterKeysAndLadderPlayFromTouch() { playStartersFromTouch(2..<4) }
+    func testStarterDrumsPlayFromTouch() { playStartersFromTouch(4..<6) }
+    func testStarterPadsAndHaloPlayFromTouch() { playStartersFromTouch(6..<8) }
+    func testStarterRingAndArcPlayFromTouch() { playStartersFromTouch(8..<10) }
+
+    func testStarterOrbsAndPulsePlayFromTouchThenTheWheelComesBack() {
+        XCTAssertEqual(Self.starterInstruments.count, 12, "a new starter needs a place in the tests above")
+        playStartersFromTouch(10..<12)
         // Back to the built-in wheel: its own touch zones take over again.
         pickInstrument("Scale Wheel")
         XCTAssertTrue(app.buttons["wheel-note-0"].waitForExistence(timeout: 5))
