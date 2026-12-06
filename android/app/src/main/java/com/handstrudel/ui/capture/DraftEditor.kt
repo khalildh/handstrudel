@@ -82,6 +82,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -95,6 +96,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.handstrudel.R
 import com.handstrudel.capture.CaptureControllerImpl
 import com.handstrudel.capture.drafts.DraftException
 import com.handstrudel.capture.drafts.DraftExport
@@ -150,6 +152,7 @@ internal fun DraftEditor(
     var scrubPosition by remember { mutableStateOf<Double?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     var exportJob by remember { mutableStateOf<Job?>(null) }
+    var exportingAudio by remember { mutableStateOf(false) }
     var showNameEditor by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf(false) }
     var posting by remember { mutableStateOf<DraftExport?>(null) }
@@ -248,6 +251,7 @@ internal fun DraftEditor(
         player.pause()
         playUntil = null
         message = null
+        exportingAudio = audioOnly
         exportJob = scope.launch {
             try {
                 val copy = DraftExport.make(context, controller.drafts, draft, audioOnly)
@@ -294,7 +298,7 @@ internal fun DraftEditor(
         message?.let { Text(it, fontSize = 13.sp, color = palette.muted, modifier = Modifier.testTag("draft-message")) }
         if (busy) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = palette.accent)
-            Text("Preparing video", color = palette.muted)
+            Text(stringResource(if (exportingAudio) R.string.draft_preparing_audio else R.string.draft_preparing_video), color = palette.muted)
         }
         if (controller.canPost) {
             PostAction(
@@ -338,6 +342,29 @@ internal fun DraftEditor(
                 },
                 modifier = Modifier.testTag("draft-save-gallery"),
             )
+            // Same M4A as "Share audio (M4A)" (trimmed, half-speed takes at normal tempo), kept in Music/HandStrudel.
+            BorderedButton(
+                stringResource(R.string.draft_save_audio), StudioIcons.Waveform,
+                enabled = canExport && !busy,
+                onClick = {
+                    export(audioOnly = true) { copy ->
+                        try {
+                            DraftExport.saveAudio(context, copy, draft)
+                            message = context.getString(R.string.draft_saved_audio)
+                            controller.recordSuccessfulTake(draft.id)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            message = context.getString(R.string.draft_save_audio_failed)
+                        } finally {
+                            copy.remove()
+                        }
+                    }
+                },
+                modifier = Modifier.testTag("draft.saveAudio"),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box {
                 var menu by remember { mutableStateOf(false) }
                 BorderedButton("Share", StudioIcons.SquareAndArrowUp, enabled = canExport && !busy, onClick = { menu = true }, modifier = Modifier.testTag("draft-share"))

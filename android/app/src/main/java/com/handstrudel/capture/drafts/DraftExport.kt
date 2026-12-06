@@ -23,6 +23,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -91,23 +95,93 @@ class DraftExport private constructor(val file: File, val audioOnly: Boolean) {
         }
 
         /** Android "Save to Photos": `Movies/HandStrudel` through MediaStore (no storage permission on API 29+). */
-        suspend fun saveToGallery(context: Context, export: DraftExport) = withContext(Dispatchers.IO) {
+        suspend fun saveToGallery(context: Context, export: DraftExport) =
+            saveToMediaStore(context, export.file, MediaStoreEntry.video(export.file.name))
+
+        /**
+         * "Save audio": the M4A copy from [make] with `audioOnly` (the share-audio pipeline, so
+         * trimmed and at normal tempo) into `Music/HandStrudel` through MediaStore.Audio. minSdk is
+         * 29, so like [saveToGallery] this needs no storage permission and always uses IS_PENDING.
+         */
+        suspend fun saveAudio(context: Context, export: DraftExport, draft: RecordingDraft) {
+            check(export.audioOnly) { "saveAudio needs an audio-only export" }
+            saveToMediaStore(context, export.file, MediaStoreEntry.audio(MediaStoreEntry.audioFileName(draft.title, draft.createdAt)))
+        }
+
+        private suspend fun saveToMediaStore(context: Context, file: File, entry: MediaStoreEntry) = withContext(Dispatchers.IO) {
             val resolver = context.contentResolver
-            val values = ContentValues().apply {
-                put(MediaStore.Video.Media.DISPLAY_NAME, export.file.name)
-                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
-                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/HandStrudel")
-                put(MediaStore.Video.Media.IS_PENDING, 1)
+            val collection = when (entry.collection) {
+                MediaStoreEntry.Collection.VIDEO -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                MediaStoreEntry.Collection.AUDIO -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             }
-            val collection = MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-            val uri = resolver.insert(collection, values) ?: throw DraftException(DraftError.UNREADABLE)
+            val uri = resolver.insert(collection, entry.pendingValues().toContentValues()) ?: throw DraftException(DraftError.UNREADABLE)
             try {
-                resolver.openOutputStream(uri)!!.use { out -> export.file.inputStream().use { it.copyTo(out) } }
-                resolver.update(uri, ContentValues().apply { put(MediaStore.Video.Media.IS_PENDING, 0) }, null, null)
+                val out = resolver.openOutputStream(uri) ?: throw DraftException(DraftError.UNREADABLE)
+                out.use { stream -> file.inputStream().use { it.copyTo(stream) } }
+                resolver.update(uri, MediaStoreEntry.publishedValues().toContentValues(), null, null)
             } catch (e: Exception) {
                 resolver.delete(uri, null, null)
                 throw e
             }
+        }
+
+        private fun Map<String, Any>.toContentValues() = ContentValues().also { values ->
+            for ((key, value) in this) when (value) {
+                is String -> values.put(key, value)
+                is Int -> values.put(key, value)
+                else -> error("Unsupported MediaStore value for $key")
+            }
+        }
+    }
+}
+
+/**
+ * Where a saved copy goes in shared storage, and the MediaStore columns written for it. Plain
+ * values (no Android types) so naming and columns are unit-tested on the JVM.
+ */
+data class MediaStoreEntry(val collection: Collection, val displayName: String, val mimeType: String, val relativePath: String) {
+    enum class Collection { VIDEO, AUDIO }
+
+    /** Columns for the insert: the row stays hidden from other apps (IS_PENDING) until written. */
+    fun pendingValues(): Map<String, Any> = linkedMapOf(
+        MediaStore.MediaColumns.DISPLAY_NAME to displayName,
+        MediaStore.MediaColumns.MIME_TYPE to mimeType,
+        MediaStore.MediaColumns.RELATIVE_PATH to relativePath,
+        MediaStore.MediaColumns.IS_PENDING to 1,
+    )
+
+    companion object {
+        const val VIDEO_PATH = "Movies/HandStrudel"
+        const val AUDIO_PATH = "Music/HandStrudel"
+        const val TITLE_LIMIT = 80
+
+        fun video(displayName: String) = MediaStoreEntry(Collection.VIDEO, displayName, "video/mp4", VIDEO_PATH)
+        fun audio(displayName: String) = MediaStoreEntry(Collection.AUDIO, displayName, "audio/mp4", AUDIO_PATH)
+
+        /** Columns for the update once the file is written: the copy becomes visible. */
+        fun publishedValues(): Map<String, Any> = mapOf(MediaStore.MediaColumns.IS_PENDING to 0)
+
+        private const val UNSAFE_CHARACTERS = "/\\:*?\"<>|"
+
+        /**
+         * "HandStrudel - <private name>.m4a", or "HandStrudel 2026-12-06 14.05.09.m4a" from the
+         * take's start (local time) when it has no usable name. Characters file systems reject become
+         * spaces; MediaStore adds " (1)" itself when the name is already taken.
+         */
+        fun audioFileName(title: String?, createdAtMs: Long, zone: TimeZone = TimeZone.getDefault()): String {
+            var name = title.orEmpty()
+                .map { if (it.isISOControl() || it in UNSAFE_CHARACTERS) ' ' else it }
+                .joinToString("")
+                .replace(Regex("\\s+"), " ")
+                .trim(' ', '.')
+            if (name.length > TITLE_LIMIT) {
+                name = name.take(TITLE_LIMIT)
+                if (Character.isHighSurrogate(name.last())) name = name.dropLast(1)
+                name = name.trimEnd(' ', '.')
+            }
+            if (name.isNotEmpty()) return "HandStrudel - $name.m4a"
+            val format = SimpleDateFormat("yyyy-MM-dd HH.mm.ss", Locale.US).apply { timeZone = zone }
+            return "HandStrudel ${format.format(Date(createdAtMs))}.m4a"
         }
     }
 }
