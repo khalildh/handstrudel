@@ -53,9 +53,13 @@ class AISongCenter(
     private val _accountId = MutableStateFlow<UUID?>(null)
     val accountId: StateFlow<UUID?> = _accountId
 
-    /** Bumped to ask the root host to open the library. */
-    private val _libraryRequest = MutableStateFlow(0)
-    val libraryRequest: StateFlow<Int> = _libraryRequest
+    /**
+     * True while the root host should show the library: set by [openLibrary], cleared by
+     * [libraryClosed]. Kept here, not in the host, so a host composed again (activity recreated
+     * after a font-size or locale change) shows the library only if it is still open.
+     */
+    private val _libraryOpen = MutableStateFlow(false)
+    val libraryOpen: StateFlow<Boolean> = _libraryOpen
 
     /** An alert the root host shows ("AI songs" title). */
     private val _alert = MutableStateFlow<String?>(null)
@@ -146,7 +150,12 @@ class AISongCenter(
     }
 
     fun openLibrary() {
-        _libraryRequest.value += 1
+        _libraryOpen.value = true
+    }
+
+    /** The library was closed (Done, Back). */
+    fun libraryClosed() {
+        _libraryOpen.value = false
     }
 
     fun dismissAlert() {

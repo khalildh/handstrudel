@@ -130,12 +130,14 @@ internal fun AISongLibraryScreen(onDismiss: () -> Unit) {
     LaunchedEffect(active, account) {
         val id = account ?: return@LaunchedEffect
         val jobId = active ?: return@LaunchedEffect
-        pollAISongJob(center.service, id, jobId, status?.pollSeconds ?: 5) { update, _ ->
+        val last = pollAISongJob(center.service, id, jobId, status?.pollSeconds ?: 5) { update, _ ->
             if (update != null) {
                 val index = jobs.indexOfFirst { it.id == update.id }
                 if (index >= 0) jobs[index] = update
             }
         }
+        // Null only on NOT_FOUND (deleted elsewhere or removed): 2.15 removes it from the list.
+        if (last == null) jobs.removeAll { it.id == jobId }
         center.refreshInBackground()
     }
 
@@ -227,11 +229,7 @@ internal fun AISongPrivacyScreen(onDismiss: () -> Unit) {
             } else {
                 Text(consent.title, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
                 consent.body.forEach { BodyText(it) }
-                consent.links.filter { it.isOpenable }.forEach { link ->
-                    TextButton(onClick = { openHttps(context, link.url) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                        Text(link.label, color = palette.accent, fontSize = 17.sp)
-                    }
-                }
+                consent.links.filter { it.isOpenable }.forEach { link -> AISongBrowserLink(link.label) { openHttps(context, link.url) } }
                 if (consent.accepted) {
                     SecondaryText(AISongText.agreedOn(consent.acceptedAt))
                     message?.let { AnnouncedText(it, error = true) }
@@ -280,10 +278,10 @@ fun AISongRootHost() {
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    val request by center.libraryRequest.collectAsState()
-    // Starts at 0, so a request made before the host was composed (a push that launched the app) still opens.
-    var shownRequest by remember { mutableStateOf(0) }
-    if (request != shownRequest) AISongLibraryScreen(onDismiss = { shownRequest = request })
+    // The flag lives in the holder, so a request made before the host was composed (a push that
+    // launched the app) still opens, and a host composed again does not reopen a closed library.
+    val libraryOpen by center.libraryOpen.collectAsState()
+    if (libraryOpen) AISongLibraryScreen(onDismiss = { center.libraryClosed() })
     val alert by center.alert.collectAsState()
     alert?.let { AISongAlert(it, title = AISongText.FEATURE) { center.dismissAlert() } }
 }

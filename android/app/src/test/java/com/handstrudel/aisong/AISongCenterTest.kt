@@ -157,8 +157,23 @@ class AISongCenterTest {
         settle()
         center.openFromLink()
         settle()
-        assertEquals(1, center.libraryRequest.value)
+        assertTrue(center.libraryOpen.value)
         assertNull(center.alert.value)
+    }
+
+    @Test fun aClosedLibraryStaysClosedForAHostComposedAgain() = runTest {
+        val center = AISongCenter(FakeAISongService(), InMemoryPrefsStore(), backgroundScope)
+        assertFalse(center.libraryOpen.value)
+        center.openLibrary()
+        assertTrue(center.libraryOpen.value)
+        center.openLibrary()
+        assertTrue("a second request while open keeps one library", center.libraryOpen.value)
+        center.libraryClosed()
+        // The root host keeps no counter of its own: a new composition (activity recreated)
+        // reads this flag and finds nothing to open.
+        assertFalse(center.libraryOpen.value)
+        center.openLibrary()
+        assertTrue("it opens again on the next request", center.libraryOpen.value)
     }
 
     @Test fun theLinkDoesNothingWhenTheLibraryRuleDoesNotHold() = runTest {
@@ -168,7 +183,7 @@ class AISongCenterTest {
         settle()
         center.openFromLink()
         settle()
-        assertEquals(0, center.libraryRequest.value)
+        assertFalse(center.libraryOpen.value)
         assertNull(center.alert.value)
     }
 
@@ -182,7 +197,7 @@ class AISongCenterTest {
         assertNull(center.alert.value)
         advanceTimeBy(2); runCurrent()
         assertEquals(AISongText.LINK_LOAD_FAILED, center.alert.value)
-        assertEquals(0, center.libraryRequest.value)
+        assertFalse(center.libraryOpen.value)
         center.dismissAlert()
         assertNull(center.alert.value)
     }
@@ -196,7 +211,7 @@ class AISongCenterTest {
         runCurrent()
         service.onStatus = { signedIn }
         advanceTimeBy(2_001); runCurrent()
-        assertEquals(1, center.libraryRequest.value)
+        assertTrue(center.libraryOpen.value)
         assertNull(center.alert.value)
     }
 }
