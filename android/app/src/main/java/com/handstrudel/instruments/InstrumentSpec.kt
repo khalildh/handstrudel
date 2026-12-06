@@ -21,11 +21,13 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.withSign
 
-// Owner: format (docs/android-1.0.3-parity.md 1.1, 3.2). Created by the 1.0.3 seams commit with
-// the complete types, JSON coding, the loader and the format-1 (wheel) checks. Format 2 layouts
-// are checked by `InstrumentLayout.validated()`, which is a stub until format fills it.
+// Owner: format (docs/android-1.0.3-parity.md 1.1, 3.2). A port of `iOS/Models/InstrumentSpec.swift`:
+// the types, JSON coding, the loader and the format-1 (wheel) checks. Format 2 layouts are
+// checked by `InstrumentLayout.validated()`.
 
 /**
  * iOS `InstrumentIssue`: why an instrument was rejected or changed while loading. [code] is the
@@ -315,8 +317,15 @@ data class InstrumentSpec(
          * like 0.5 + 0.25 stay exact and repaired files round-trip. `kotlin.math.round` rounds
          * half to even and must not be used here.
          */
-        fun rounded(value: Double): Double =
-            (if (value < 0) -floor(-value * 1_000_000 + 0.5) else floor(value * 1_000_000 + 0.5)) / 1_000_000
+        fun rounded(value: Double): Double {
+            val scaled = value * 1_000_000
+            val magnitude = abs(scaled)
+            // Past 2^52 every double is whole already. Below it `magnitude - whole` is exact, so
+            // the half is decided exactly (adding 0.5 first can round the sum up by itself).
+            val whole = floor(magnitude)
+            val nearest = if (magnitude < 4_503_599_627_370_496.0 && magnitude - whole >= 0.5) whole + 1 else whole
+            return nearest.withSign(scaled) / 1_000_000
+        }
 
         private fun rejected(issue: InstrumentIssue) = Loaded(null, listOf(issue))
     }

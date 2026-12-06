@@ -1,10 +1,10 @@
 package com.handstrudel.instruments
 
 import android.content.Context
+import android.util.Log
+import com.handstrudel.BuildConfig
 
-// Owner: format (docs/android-1.0.3-parity.md 1.1 "Library and built-ins", 3.2). Created by the
-// 1.0.3 seams commit: the two code fallbacks and `installFrom` are complete; reading the bundled
-// assets in `install` is format's.
+// Owner: format (docs/android-1.0.3-parity.md 1.1 "Library and built-ins", 3.2).
 
 /**
  * iOS `InstrumentLibrary`: the instruments shipped in the app. The files are
@@ -50,14 +50,37 @@ object InstrumentLibrary {
     fun builtIn(id: String): InstrumentSpec? = installed.firstOrNull { it.id == id }
 
     /**
-     * Reads every `.json` file in the assets folder [ASSET_DIRECTORY]. Called once per process from
-     * `InstrumentsLaunch.start`. Never throws.
+     * Reads every `.json` file in the assets folder [ASSET_DIRECTORY] (iOS: the bundle's `library`
+     * folder). Called once per process from `InstrumentsLaunch.start`. Never throws: a file that
+     * cannot be read is skipped, and with nothing readable [all] stays the two code fallbacks.
      *
-     * Stub at the seams commit: does nothing, so [all] stays the two code fallbacks.
-     * TODO(format): list [ASSET_DIRECTORY], read each `*.json` and pass the bytes to [installFrom].
+     * The fifteen files are under 2 KB each, so this is a few milliseconds on the launch path.
      */
-    @Suppress("UNUSED_PARAMETER")
-    fun install(context: Context) = Unit
+    fun install(context: Context) {
+        val sources = try {
+            val assets = context.assets
+            (assets.list(ASSET_DIRECTORY) ?: emptyArray())
+                .filter { it.endsWith(".json") }
+                .sorted()
+                .mapNotNull { name ->
+                    try {
+                        name to assets.open("$ASSET_DIRECTORY/$name").use { it.readBytes() }
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+        } catch (_: Exception) {
+            emptyList()
+        }
+        publish(sources.mapNotNull { (name, bytes) ->
+            val result = InstrumentSpec.load(bytes)
+            // iOS prints the same line in DEBUG builds only.
+            if (BuildConfig.DEBUG && result.issues.isNotEmpty()) {
+                Log.d(TAG, "$name: ${result.issues.map { it.code }}")
+            }
+            result.spec
+        })
+    }
 
     /**
      * iOS `loadAll`: loads each file, drops the rejected ones, sorts by
@@ -65,11 +88,17 @@ object InstrumentLibrary {
      * loadable file the code fallbacks stay.
      */
     internal fun installFrom(sources: List<ByteArray>) {
-        val specs = sources.mapNotNull { InstrumentSpec.load(it).spec }
+        publish(sources.mapNotNull { InstrumentSpec.load(it).spec })
+    }
+
+    private fun publish(specs: List<InstrumentSpec>) {
+        val sorted = specs
             .sortedWith(compareBy<InstrumentSpec>({ if (it.isBuiltIn) 0 else 1 }, { if (it.isSurfaceInstrument) 1 else 0 }, { it.name }))
-        installed = specs.ifEmpty { listOf(fallbackScaleWheel, fallbackSplitWheel) }
+        installed = sorted.ifEmpty { listOf(fallbackScaleWheel, fallbackSplitWheel) }
         InstalledInstruments.libraryChanged()
     }
+
+    private const val TAG = "Instruments"
 
     /** Tests only: back to the code fallbacks. */
     internal fun resetForTests() {
