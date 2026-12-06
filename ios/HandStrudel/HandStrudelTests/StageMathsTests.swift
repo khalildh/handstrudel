@@ -284,12 +284,25 @@ final class StageMathsTests: XCTestCase {
     /// gestures and rotation, tilted 0, 30 and 90 degrees.
     func testHandDataIsTheSameInPortraitAndLandscapeBuffers() {
         // A hand in buffer pixels around its wrist: four rows of five landmarks, about 60 px across.
-        let shape: [CGPoint] = (0..<21).map { i in CGPoint(x: Double(i % 5) * 9 - 18, y: -Double(i / 5) * 14) }
-        for degrees in [0.0, 30, 90] {
-            let a = degrees * .pi / 180
-            let turned = shape.map { CGPoint(x: $0.x * cos(a) - $0.y * sin(a), y: $0.x * sin(a) + $0.y * cos(a)) }
-            let portrait = turned.map { HandLandmark(x: Double(180 + $0.x) / 360, y: Double(260 + $0.y) / 480, z: 0) }
-            let landscape = turned.map { HandLandmark(x: Double(240 + $0.x) / 480, y: Double(200 + $0.y) / 360, z: 0) }
+        // Kept in plain Doubles with one operation per line: the type checker gives up on the mixed expressions.
+        var shape: [(x: Double, y: Double)] = []
+        for i in 0..<21 {
+            let x: Double = Double(i % 5) * 9 - 18
+            let y: Double = Double(i / 5) * -14
+            shape.append((x: x, y: y))
+        }
+        for degrees in [0.0, 30.0, 90.0] {
+            let a: Double = degrees * Double.pi / 180
+            let c: Double = cos(a)
+            let sn: Double = sin(a)
+            var portrait: [HandLandmark] = []
+            var landscape: [HandLandmark] = []
+            for point in shape {
+                let tx: Double = point.x * c - point.y * sn
+                let ty: Double = point.x * sn + point.y * c
+                portrait.append(HandLandmark(x: (180 + tx) / 360, y: (260 + ty) / 480, z: 0))
+                landscape.append(HandLandmark(x: (240 + tx) / 480, y: (200 + ty) / 360, z: 0))
+            }
             let p = HandTrackingManager.makeHandData(landmarks: portrait, videoAspect: 0.75)
             let l = HandTrackingManager.makeHandData(landmarks: landscape, videoAspect: 4.0 / 3.0)
             let context = "tilted \(degrees) degrees"
@@ -301,7 +314,9 @@ final class StageMathsTests: XCTestCase {
             XCTAssertEqual(p.middleCurl, l.middleCurl, accuracy: 0.01, context)
             XCTAssertEqual(p.ringCurl, l.ringCurl, accuracy: 0.01, context)
             XCTAssertEqual(p.pinkyCurl, l.pinkyCurl, accuracy: 0.01, context)
-            XCTAssertEqual(p.rotation * 2 * .pi, l.rotation * 2 * .pi, accuracy: 0.01, context)
+            let portraitTurn: Double = p.rotation * 2 * Double.pi
+            let landscapeTurn: Double = l.rotation * 2 * Double.pi
+            XCTAssertEqual(portraitTurn, landscapeTurn, accuracy: 0.01, context)
             XCTAssertGreaterThan(p.spread, 0.05, "the fixture is not degenerate")
             XCTAssertLessThan(p.spread, 1, "the fixture is not clamped")
         }
