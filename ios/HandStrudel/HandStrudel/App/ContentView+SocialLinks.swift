@@ -29,6 +29,7 @@ extension ContentView {
                 linkedChallenge = nil
                 trySharedSound(sound)
             })
+            .socialFormSheet()
         }
         .sheet(item: $linkedPerformance) { video in
             CreatorVideoView(video: video, auth: auth, onPlayAlong: { source in
@@ -38,11 +39,13 @@ extension ContentView {
                 linkedPerformance = nil
                 trySharedSound(sound)
             })
+            .socialFormSheet()
         }
         .sheet(item: $linkedComments) { video in
             CommentsView(video: video, auth: auth) { author in
                 if author == video.userId { linkedComments = nil }
             }
+            .socialFormSheet()
         }
     }
 

@@ -64,6 +64,9 @@ struct PostComposerView: View {
     @State private var commentsEnabled = true
     @State private var hasAudio: Bool?
     @State private var postAsReply = true
+    @Environment(\.layoutContext) private var layout
+    /// The clip's own shape (width / height), read from its video track; used in regular width.
+    @State private var clipAspect: CGFloat?
 
     private var submission: DraftPostSubmission? {
         auth.userId.flatMap { drafts.postSubmission(for: draftID, accountID: $0) }
@@ -77,8 +80,9 @@ struct PostComposerView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    // The clip's real shape in every width (docs/ipad-native.md, 1.12 item 3); a phone take is 9:19.5.
                     VideoPlayer(player: player)
-                        .aspectRatio(9 / 19.5, contentMode: .fit)
+                        .aspectRatio(clipAspect ?? 9 / 19.5, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .frame(maxHeight: 360)
 
@@ -155,6 +159,7 @@ struct PostComposerView: View {
                         Text(postLabel).font(.headline).frame(maxWidth: .infinity).padding()
                     }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(uploader.isBusy || auth.userId == nil || (submission == nil && checkingAudio)
                               || (submission != nil && submission?.isPending == false))
                     Text("We check your video and thumbnail before they appear publicly.")
@@ -184,7 +189,19 @@ struct PostComposerView: View {
             let tracks = try? await AVURLAsset(url: clip).loadTracks(withMediaType: .audio)
             if !Task.isCancelled { hasAudio = tracks?.isEmpty == false }
         }
+        .task(id: clip) { clipAspect = await Self.aspect(of: clip) }
         .interactiveDismissDisabled(uploader.isBusy)
+        .socialFormSheet()
+    }
+
+    /// Width over height of the clip as it is shown (its transform applied), or nil when it cannot be read.
+    private static func aspect(of url: URL) async -> CGFloat? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let loaded = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
+        let shown = loaded.0.applying(loaded.1)
+        let width = abs(shown.width), height = abs(shown.height)
+        guard width > 0, height > 0 else { return nil }
+        return width / height
     }
 
     private var postLabel: String {

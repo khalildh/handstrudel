@@ -3,7 +3,7 @@ import XCTest
 @testable import HandStrudel
 
 // Owner: social (written by the foundation). The table of docs/ipad-native.md, section 3.3.
-// Still to be added by social, with the type it tests: `FeedInspectorState.afterPageChange`.
+// Also `FeedInspectorState.afterPageChange`: what the open inspector becomes when the feed pages.
 
 final class FeedLayoutTests: XCTestCase {
     private func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
@@ -91,5 +91,129 @@ final class FeedLayoutTests: XCTestCase {
         XCTAssertEqual(FeedLayout.gravity(clipAspect: nil, viewportAspect: 0.4621, requestedFit: true), .fit)
         XCTAssertEqual(FeedLayout.gravity(clipAspect: 0.4615, viewportAspect: 0.4621, requestedFit: true), .fit)
         XCTAssertEqual(FeedLayout.gravity(clipAspect: 1.778, viewportAspect: 0.4621, requestedFit: true), .fit)
+    }
+
+    // MARK: The inspector when the feed pages
+
+    private let first = UUID()
+    private let second = UUID()
+
+    private func state(_ kind: FeedInspectorKind, on clip: UUID) -> FeedInspectorState {
+        FeedInspectorState(kind: kind, clipID: clip, presentedInline: true)
+    }
+
+    func testTheSameClipKeepsTheInspector() {
+        for kind in [FeedInspectorKind.comments, .creator, .sound, .instrument] {
+            let open = state(kind, on: first)
+            XCTAssertEqual(open.afterPageChange(to: first, composerHasText: false, wideDefault: false), open)
+            XCTAssertEqual(open.afterPageChange(to: first, composerHasText: true, wideDefault: true), open)
+        }
+    }
+
+    func testCommentsFollowTheNewClip() {
+        for wide in [false, true] {
+            XCTAssertEqual(state(.comments, on: first).afterPageChange(to: second, composerHasText: false, wideDefault: wide),
+                           state(.comments, on: second))
+        }
+    }
+
+    func testUnsentTextKeepsCommentsOnThePreviousClip() {
+        for wide in [false, true] {
+            XCTAssertEqual(state(.comments, on: first).afterPageChange(to: second, composerHasText: true, wideDefault: wide),
+                           state(.comments, on: first))
+        }
+    }
+
+    func testOtherScreensCloseOrGiveWayToComments() {
+        for kind in [FeedInspectorKind.creator, .sound, .instrument] {
+            let open = state(kind, on: first)
+            XCTAssertNil(open.afterPageChange(to: second, composerHasText: false, wideDefault: false))
+            XCTAssertNil(open.afterPageChange(to: second, composerHasText: true, wideDefault: false))
+            XCTAssertEqual(open.afterPageChange(to: second, composerHasText: false, wideDefault: true),
+                           state(.comments, on: second))
+        }
+    }
+
+    func testPresentationStyleIsKept() {
+        let sheet = FeedInspectorState(kind: .sound, clipID: first, presentedInline: false)
+        XCTAssertEqual(sheet.afterPageChange(to: second, composerHasText: false, wideDefault: true)?.presentedInline, false)
+    }
+
+    func testAClipEndingAdvancesOnlyPastComments() {
+        // No inspector, or one shown as a sheet (which pauses the feed anyway): the feed advances as on iPhone.
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(nil, commentsEngaged: false))
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(nil, commentsEngaged: true))
+        let sheet = FeedInspectorState(kind: .sound, clipID: first, presentedInline: false)
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(sheet, commentsEngaged: false))
+        // Comments follow the clips unless the user is reading or writing them.
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(state(.comments, on: first), commentsEngaged: false))
+        XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(.comments, on: first), commentsEngaged: true))
+        // A creator, sound or instrument column is never taken away by a clip ending.
+        for kind in [FeedInspectorKind.creator, .sound, .instrument] {
+            XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(kind, on: first), commentsEngaged: false))
+            XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(kind, on: first), commentsEngaged: true))
+        }
+    }
+
+    func testClipGridColumns() {
+        XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: false).count, 3)
+        XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: true).count, 2)
+        XCTAssertEqual(ClipGrid.columns(adaptive: true, accessibilitySize: false).count, 1, "one adaptive item")
+    }
+
+    func testDailyTakeThumbnailsFillTheRow() {
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 200), 4, "never fewer than today's four")
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 368), 5, "the 400 pt home column")
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 600), 6, "never more than six")
+    }
+}
+
+/// Account settings: one array drawn as the gear menu (compact) and as the list (regular), section 3.1.
+final class AccountSettingsTests: XCTestCase {
+    private func ids(signedIn: Bool, moderator: Bool, regular: Bool) -> [String] {
+        AccountSettings.items(signedIn: signedIn, moderator: moderator, regular: regular, handlers: .init()).map(\.id)
+    }
+
+    func testCompactIsTodaysMenu() {
+        XCTAssertEqual(ids(signedIn: true, moderator: true, regular: false), [
+            "account-appearance", "account-analytics", "account-notifications", "account-blocked",
+            "account-sign-out", "account-delete", "profile-moderation",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+        XCTAssertEqual(ids(signedIn: false, moderator: false, regular: false), [
+            "account-appearance", "account-analytics", "account-notifications",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+    }
+
+    func testTheListAddsStoreAndEndsWithSignOutAndDelete() {
+        XCTAssertEqual(ids(signedIn: true, moderator: true, regular: true), [
+            "account-appearance", "account-analytics", "account-notifications", "account-store", "account-blocked",
+            "profile-moderation", "account-guidelines", "account-terms", "account-review", "account-help",
+            "account-sign-out", "account-delete",
+        ])
+    }
+
+    func testAGuestListHasNoAccountItems() {
+        XCTAssertEqual(ids(signedIn: false, moderator: true, regular: true), [
+            "account-appearance", "account-analytics", "account-notifications", "account-store",
+            "account-guidelines", "account-terms", "account-review", "account-help",
+        ])
+    }
+
+    func testBothRenderingsHaveTheSameItemsApartFromStore() {
+        for signedIn in [false, true] {
+            for moderator in [false, true] {
+                let menu = Set(ids(signedIn: signedIn, moderator: moderator, regular: false))
+                let list = Set(ids(signedIn: signedIn, moderator: moderator, regular: true))
+                XCTAssertEqual(list.subtracting(menu), ["account-store"])
+                XCTAssertTrue(menu.isSubset(of: list))
+            }
+        }
+    }
+
+    func testOnlyDeleteIsDestructive() {
+        let items = AccountSettings.items(signedIn: true, moderator: true, regular: true, handlers: .init())
+        XCTAssertEqual(items.filter(\.destructive).map(\.id), ["account-delete"])
     }
 }
