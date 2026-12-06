@@ -24,6 +24,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,6 +85,35 @@ internal fun AnnouncedText(text: String, modifier: Modifier = Modifier, error: B
         fontWeight = if (error) FontWeight.SemiBold else FontWeight.Normal,
         modifier = modifier.semantics { liveRegion = LiveRegionMode.Polite },
     )
+}
+
+/**
+ * A page title (2.17): a heading, announced once when the page appears, so the switch from the
+ * create page to the job page and from waiting to ready or failed is heard. A live region on a
+ * node that is newly composed is not reliably announced, so this announces on entry instead.
+ */
+@Composable
+internal fun AISongPageTitle(text: String, modifier: Modifier = Modifier) {
+    val palette = LocalStudioPalette.current
+    val view = LocalView.current
+    LaunchedEffect(text) {
+        @Suppress("DEPRECATION") // still the way to post an announcement from a view; no replacement below API 36
+        view.announceForAccessibility(text)
+    }
+    Text(text, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = modifier.semantics { heading() })
+}
+
+/**
+ * A link that opens the system browser (2.6, 2.13, 2.17): a 48 dp target whose label says that
+ * it opens the browser. Used by the consent page and the privacy page alike.
+ */
+@Composable
+internal fun AISongBrowserLink(label: String, onOpen: () -> Unit) {
+    val palette = LocalStudioPalette.current
+    TextButton(
+        onClick = onOpen,
+        modifier = Modifier.heightIn(min = 48.dp).semantics { contentDescription = "$label, link, opens in your browser" },
+    ) { Text(label, color = palette.accent, fontSize = 17.sp) }
 }
 
 @Composable

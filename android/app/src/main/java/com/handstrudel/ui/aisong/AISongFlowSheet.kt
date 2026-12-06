@@ -205,6 +205,12 @@ internal fun AISongFlowSheet(
     StudioSheet(
         title = title,
         onDismiss = { if (!running) onDismiss() },
+        // While the create page works the sheet cannot be swiped away (iOS interactiveDismissDisabled):
+        // a hidden but composed sheet would keep its window over the editor and take every touch.
+        canDismiss = { !running },
+        // Back acts as the page's Cancel while preparing or uploading, is ignored while starting
+        // (2.9: no cancel then), and otherwise closes the sheet.
+        onBack = { cancel.onCancel?.invoke() == true || running },
         leadingAction = if (isCreate) AISongText.CANCEL to { if (cancel.onCancel?.invoke() != true) onDismiss() } else null,
         trailingAction = if (isCreate) null else AISongText.DONE to onDismiss,
         trailingTag = "ai-song-done",
@@ -265,12 +271,7 @@ private fun ConsentPage(onNext: (AISongFlow.Page) -> Unit, onDecline: () -> Unit
     AISongPage(tag = "ai-song-consent") {
         Text(consent.title, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
         consent.body.forEach { BodyText(it) }
-        consent.links.filter { it.isOpenable }.forEach { link ->
-            TextButton(
-                onClick = { openHttps(context, link.url) },
-                modifier = Modifier.heightIn(min = 48.dp).semantics { role = Role.Button; contentDescription = "${link.label}, opens in your browser" },
-            ) { Text(link.label, color = palette.accent, fontSize = 17.sp) }
-        }
+        consent.links.filter { it.isOpenable }.forEach { link -> AISongBrowserLink(link.label) { openHttps(context, link.url) } }
         error?.let { AnnouncedText(it, error = true) }
         StudioActionButton(Modifier.testTag("ai-song-consent-agree"), enabled = !saving, onClick = {
             saving = true
@@ -392,7 +393,9 @@ private fun CreatePage(
     )
 
     fun submit() {
-        if (!canSubmit) return
+        // `phase` is set only once the launched coroutine runs; `job` is set right here, so a
+        // second tap before that dispatch cannot start a second attempt.
+        if (!canSubmit || job != null) return
         message = null
         plusIssue = false
         backgrounded = false
@@ -438,13 +441,16 @@ private fun CreatePage(
                 null -> false
                 AISongCreateRunner.Phase.PREPARING, AISongCreateRunner.Phase.UPLOADING -> {
                     job?.cancel()
-                    scope.launch { runner.cancelled() }
+                    // Drop the request id now; close the reservation in the holder's scope, which
+                    // outlives this page (a second Cancel dismisses the sheet straight away).
+                    runner.cancel()?.let { created -> holder.social.scope.launch { runner.abandon(created) } }
                     true
                 }
                 AISongCreateRunner.Phase.STARTING -> true
             }
         }
     }
+    DisposableEffect(cancel) { onDispose { cancel.onCancel = null } }
 
     AISongPage(tag = "ai-song-create") {
         val take = draft.displayTitle + (AISongText.duration(outputSeconds)?.let { " · $it" } ?: "")
