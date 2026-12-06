@@ -1,12 +1,64 @@
 # HandStrudel on iPad: native layout spec
 
-Status: the foundation (section 4) is built and is the head of `ipad/native`. Sections 1 to 3 and 6 are the plan the three workstreams build. Where the foundation's code differs from the plan, this file has been corrected, and the differences are listed in "Foundation status" below.
+Status: the foundation (section 4) and the three workstreams are built and merged into `ipad/native` ("Integration status" below). Sections 1 to 3 and 6 are the plan they built. Where the foundation's code differs from the plan, this file has been corrected, and the differences are listed in "Foundation status" below.
 Base: `origin/release/1.0.3` at commit `487962a`. All line numbers refer to that commit.
 Paths are relative to `ios/HandStrudel/HandStrudel/` unless they start with another folder.
 Integration branch: `ipad/native`. Workstream branches: `ipad/native-stage`, `ipad/native-social`, `ipad/native-home`.
 A review of the draft raised 30 issues (R-01 to R-30). What was decided for each is in "Decisions reviewed" at the end.
 
-## Foundation status (read this first)
+## Integration status (read this first)
+
+`ipad/native` now holds the foundation, the three workstreams and the AI songs work of `release/1.0.3`, merged in this order: `origin/release/1.0.3` at `24b53f2`, `ipad/native-stage` at `85f769b`, `ipad/native-social` at `557c0d0`, `ipad/native-home` at `395b1f3`. Each workstream head was green on both CI jobs before the merge. The CI result of the merged head is in "CI and screenshots" below.
+
+**What the integration changed**
+
+- AI songs (`release/1.0.3`) carried into the split root: the `AISongCenter` holder, the instrument pause and resume closures and the jam mark live in `App/ContentView.swift`; `.aiSongs(...)` and the AI song link in `ContentView+SocialLinks.swift`; the library shortcut in `AppShell.swift`; the capture context of a take in `ContentView+Recording.swift`; the sample take in `ContentView+DebugHooks.swift`. `RecordingDraft` keeps both the AI song fields (`includesMicrophone`, `recordedInJam`) and the reframe fields. `LoopSharingManager.swift` stays deleted, as the foundation decided.
+- Music home: the AI songs shortcut (shown only when `AISongCenter.showsLibrary`) is a fifth library tile in regular width, as it is a fifth shortcut on the phone. The AI song library, its link alert and its dialogs count as root presentations, so Store, Open Instrument and Start Session wait for them (`rootSheetOpen`).
+- AI song dialogs (delete, remove, withdraw) are attached to the buttons that open them, so on iPad their popovers point at the control (section 4.4).
+- `DailySoundCard.thumbnailCount(rowWidth:)` counts through `HomeColumns.dailyThumbnailCount(cardWidth:mode:)`: one rule, the seam of 5.2. Results unchanged: 4 on phones, 4 to 6 in regular width.
+- The Account settings Store row already sends `AppCommand.openStore` (social), so the Store opens the same way from the menu and from Account.
+- CI: the "Screenshots" job is now four jobs that run side by side, "Screenshots (iPad smoke tests)", "Screenshots (iPhone, portrait)", "Screenshots (iPad 11-inch, portrait)" and "Screenshots (iPad 11-inch, landscape)", each 75 minutes at most, and a "Publish screenshots" job (Ubuntu) that collects their images, writes `index.md` and replaces `ci-screens/<branch>` as before. One after the other, the merged suite no longer fit in 90 minutes (each workstream's single job already took 70 to 80).
+- `Tools/screenshot_pass.sh` starts `scripts/daily-sound-ui-fixture.mjs` on the port after the feed fixture and passes `TEST_RUNNER_HANDSTRUDEL_DAILY_FIXTURE_URL`, so `Daily-Sound-Card` is shot.
+- `Tools/screenshot_nongating.txt` lists every moving screen the workstreams named (live stage, playing clip, dated content, countdown).
+
+**Done**
+
+- Universal app, every orientation, every window size from 320 x 480 up, no `UIRequiresFullScreen`; one layout tree driven by `LayoutContext` (compact, regular, wide), never by device checks.
+- Navigation: the rail in regular width, the bottom bar in compact. Menu bar and Command-key list through `AppCommands`; each owner (shell, home, stage, feed) enables only what it can do right now. The shortcuts do not clash: one table in `Layout/AppCommands.swift`, plus Command-Return in the comment field and the post composer, and `.cancelAction` / `.defaultAction` on Done, Cancel and Start.
+- Stage (section 2): `StageLayout`, `StageProjection` for every landmark consumer, camera rotation and mirroring by `CameraOrientation`, rails in landscape, the inline settings panel and popovers instead of sheets over the stage, take framing (`TakeFramer`) with reframing to a portrait video and the scaled watermark.
+- Feed and social (section 3.3): `FeedLayout` stage with the rail outside or inside, the inspector column with comments, creator and sound, theater mode, anchored share and confirmation popovers.
+- Home, store and account (section 3.1): Music home in one, one-with-panel and two columns, library tiles, the store and paywall in form sheets, popovers for the pickers, drag and drop of instrument files and loops.
+
+**Partial or not done** (each is also in the workstream notes; none blocks a TestFlight build)
+
+1. Stage: the optional iOS 26 orientation lock during a take and the Funnel event `take_reframe_fallback` are not built. `DemoDirector` (promo only) still reads `UIScreen` and corrects x only.
+2. Stage: the iPhone chord-melody overlay draws its lanes with padding 0.15 / 0.15 while the engine maps 0.15 / 0.20. This predates the iPad work and the iPhone pixels were kept on purpose (`chordMelodyLanePadding`). **Needs a decision.**
+3. Decision 1.12 item 8 (condensed stage top bar under 375 pt, which also reaches iPhones in Display Zoom) **still needs the user's sign-off.**
+4. Social: a two-column `PerformanceDetail` in wide width, a Share context menu on one's own profile tiles, and the single header of `SoundPageView` inside the inspector are not done.
+5. Social: the screens `Performance-Detail-Share`, `Feed-Wide-Clip` (S68, needs the fixture server to serve `wide-clip.mp4`), `Post-Instrument` (S66, needs `FIXTURE_INSTRUMENTS=1`, which would also change the sound of the feed fixture's clip on every other screen) and `Stage-Instrument-Surface` (S19, needs an instrument fixture file) have no screenshot. `Deep-Link-Comments` checks that the sheet opens, not that the fixture's root comment shows: for a signed-out viewer the thread loads empty in the simulator, cause unknown.
+6. Home: in wide landscape the draft notice, centred on the content area, overlaps the top of the trailing column while it is shown (spec 3.1 asks for top centre). In regular width with one column, Music home shows the sound panel and the library inline and keeps a "Change sound" button that scrolls to the panel (the frozen `ScreenshotSuite.test11` taps it); section 3.1 said wide has no such button. The code is the reference.
+7. `AdaptivePresentation` has no arrow-edge or minimum-height option: a popover anchored low on the screen (the Chords chip in the portrait sound sheet) can push its navigation bar out of view.
+8. `IPadSmokeTests.testRotateOnEveryTab` failed once at `25ec29a` and passed on the next runs; treated as a flake, watch it.
+
+**CI and screenshots**
+
+See the last paragraph of this section, updated after each integration push.
+
+**Checklist for a person with a real iPad, in order**
+
+Run section 6.3 in its order: Gate A (items 1 to 4) first, and stop at the first failure. Then add these, which only a device shows:
+
+1. Gate A items 1 to 4 (camera upright and mirrored, landmarks on the fingertips, `take-capture-readout` full screen and windowed). Also turn the iPad end over end during a session (`RotationCoordinator`, item 9).
+2. Hardware keyboard attached: the software-keyboard lift on the stage (Make an instrument, preset name) and in the feed composer; then every shortcut of 1.8 and the menu bar of 1.9 (items 16, 23, 27). Check Return on Music home starts a session only when nothing covers it, and that Escape closes the inline panel without ending the session.
+3. Inline settings panel: pause and resume while it opens and closes, and popover arrows on the rails (items 13 to 15).
+4. Record and post from portrait, landscape wheel and landscape grid; open each on an iPhone (items 18 to 21).
+5. Every share sheet and confirmation dialog points at its control, including the AI song delete, remove and withdraw dialogs and the AI song share (items 24, 25).
+6. AI songs on iPad (when the feature is switched on for the tester): open the library from the Music home tile in landscape and portrait, make one from a draft, play, share, export, delete. The sheets are form sheets and nothing covers the stage while it plays.
+7. Drag an instrument file onto the app and a loop out of the shelf; Cmd-O; arrow keys on the carousel (items 31, 32).
+8. Pointer hover on rail items, tiles and rows (item 29).
+9. The rest of 6.3 in order, finishing with the Mac pass (item 38) and the iPhone pass (item 39).
+
+## Foundation status
 
 What exists on `ipad/native` after the foundation, and where it differs from the plan that was written before any code. The rest of the document has been corrected to match; this list is the summary.
 
