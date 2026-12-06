@@ -378,49 +378,59 @@ extension ContentView {
             Spacer()
 
             // Settings button
+            // In regular width the inline panel opens beside the stage; the button shows that it is open.
+            // In compact width (iPhone) the panel is a sheet and `panelOpen` stays false: unchanged.
             Button(action: openStageSettings) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(stageUI.panelOpen ? palette.mediaOnAccent : .white)
                     .frame(width: 44, height: 44)
-                    .background(.black.opacity(0.55), in: Circle())
+                    .background(stageUI.panelOpen ? AnyShapeStyle(palette.mediaAccent) : AnyShapeStyle(Color.black.opacity(0.55)),
+                                in: Circle())
             }
             .accessibilityLabel("Music settings")
+            .accessibilityValue(stageUI.panelOpen ? "Open" : "")
             .accessibilityIdentifier("settings-button")
             .disabled(activeAudioLoop != nil || isRecording || recorderBusy || recordCountdown > 0)
         }
     }
 
-    var loopRecordButton: some View {
-        Button(action: toggleAudioLoop) {
+    var loopRecordButton: some View { loopRecordControl(diameter: 44) }
+
+    /// 44 pt in the bottom bar (unchanged on iPhone); `StageRailMetrics.button` with the rail icons' fill and
+    /// glyph size on the trailing rail.
+    func loopRecordControl(diameter: CGFloat) -> some View {
+        let onRail = diameter != 44
+        let k = diameter / 44
+        return Button(action: toggleAudioLoop) {
             ZStack {
                 Circle()
-                    .fill(.black.opacity(0.55))
-                    .frame(width: 44, height: 44)
+                    .fill(onRail ? Color.white.opacity(0.1) : Color.black.opacity(0.55))
+                    .frame(width: diameter, height: diameter)
 
                 if engine.isLoopRecording {
                     Circle()
                         .trim(from: 0, to: engine.loopRecordingProgress)
-                        .stroke(Color.red, style: StrokeStyle(lineWidth: 3, lineCap: .round))
-                        .frame(width: 44, height: 44)
+                        .stroke(Color.red, style: StrokeStyle(lineWidth: 3 * k, lineCap: .round))
+                        .frame(width: diameter, height: diameter)
                         .rotationEffect(.degrees(-90))
                     Image(systemName: "stop.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 13 * k, weight: .semibold))
                         .foregroundStyle(palette.recording)
                 } else {
                     Image(systemName: "repeat")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: onRail ? 21 : 17, weight: .semibold))
                         .foregroundStyle(.white)
                 }
 
                 // Loop count badge
                 if !engine.savedLoops.isEmpty && !engine.isLoopRecording {
                     Text("\(engine.savedLoops.count)")
-                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .font(.system(size: 10 * k, weight: .bold, design: .rounded))
                         .foregroundStyle(palette.mediaOnAccent)
-                        .frame(width: 18, height: 18)
+                        .frame(width: 18 * k, height: 18 * k)
                         .background(Circle().fill(palette.mediaAccent))
-                        .offset(x: 16, y: -16)
+                        .offset(x: 16 * k, y: -16 * k)
                 }
             }
         }
@@ -775,8 +785,7 @@ extension ContentView {
                     .disabled(stageControlsLocked)
                     .popoverAnchorSource(StageAnchor.loops)
 
-                loopRecordButton
-                    .frame(width: StageRailMetrics.button, height: StageRailMetrics.button)
+                loopRecordControl(diameter: StageRailMetrics.button)
                     .hoverHighlight(Circle())
 
                 Button { recordAtHalfSpeed.toggle() } label: {
