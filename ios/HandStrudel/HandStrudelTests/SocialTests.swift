@@ -2386,9 +2386,12 @@ final class SocialTests: XCTestCase {
         defer { saved.remove() }
         XCTAssertEqual(saved.url.lastPathComponent, "Evening take.m4a")
         let asset = AVURLAsset(url: saved.url)
-        XCTAssertEqual(try await asset.load(.duration).seconds, 2, accuracy: 0.1)
-        XCTAssertFalse(try await asset.loadTracks(withMediaType: .audio).isEmpty)
-        XCTAssertTrue(try await asset.loadTracks(withMediaType: .video).isEmpty)
+        let duration = try await asset.load(.duration).seconds
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(duration, 2, accuracy: 0.1)
+        XCTAssertFalse(audio.isEmpty)
+        XCTAssertTrue(video.isEmpty)
     }
 
     @MainActor
