@@ -69,7 +69,7 @@ export class ApnsTokenCache {
 /** One row from `claim_push_notifications`. */
 export type ClaimedPush = {
   id: string;
-  kind: "remix" | "take_reply" | "like" | "comment" | "following_post" | "challenge";
+  kind: "remix" | "take_reply" | "like" | "comment" | "following_post" | "challenge" | "ai_song_ready" | "ai_song_failed";
   actor_username: string | null;
   actor_count: number | null;
   video_id: string | null;
@@ -135,6 +135,16 @@ export function pushMessage(n: ClaimedPush): PushMessage {
     case "challenge":
       title = "New weekly challenge";
       body = `${clip(n.challenge_title, 60) || "This week's challenge"} is live. Play along now.`;
+      break;
+    case "ai_song_ready":
+      title = "Your AI song is ready";
+      body = "Tap to listen to the versions made from your take.";
+      link = "handstrudel://ai-songs";
+      break;
+    case "ai_song_failed":
+      title = "Your AI song didn't work";
+      body = "Tap to see what happened.";
+      link = "handstrudel://ai-songs";
       break;
     default:
       throw new Error(`Unknown notification kind: ${(n as { kind: string }).kind}`);
