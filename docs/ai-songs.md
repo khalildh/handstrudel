@@ -2103,11 +2103,20 @@ events, withdrawal and the re-check; one push per job and none for a job that wa
 purge trigger leaving the day count unchanged; the three scheduler conditions; client roles
 denied. Four concurrency scenarios (11.1) held in five rounds each. Applied but not exercised:
 the success path of `ai_song_delete`, a second page of `ai_song_list`, the two membership
-functions. **Not written or run**: the worker functions that appear only in the table above
+functions. At the time of the draft the worker functions that appear only in the table above
 (`ai_song_claim`, `ai_song_record_submission`, `ai_song_release`, `ai_song_reserve_result`,
 `ai_song_record_result`, `ai_song_finish`, `ai_song_pause`, `ai_song_report`, `ai_song_sweep`,
-`ai_song_swept`), the extra block-list rows of 8.4, and all TypeScript. The real migration
-still has to pass the tests of 11.1 against the real schema.
+`ai_song_swept`), the extra block-list rows of 8.4 and all TypeScript were not written.
+
+**As built** (backend workstream, `release/1.0.2-songs`): all of section 5 is in
+`supabase/migrations/20261206000000_ai_songs.sql` and passes `supabase/tests/database/ai_songs.test.sql`
+(484 assertions) and the four scenarios of `supabase/tests/concurrency/ai_song_reserve.sh` five
+times each, in the "Database Tests" workflow against a fresh local Supabase. Two small additions
+to the reference SQL above: `ai_song_reserve` (replay and real call) and `ai_song_get` also
+return `"source": { "format", "bytes" }` so the function can sign the upload link and check the
+stored object; and `ai_song_claim` returns the job's stored results
+(`results: [{ n, id, stored }]`) and `submit_age_seconds`, which `advance` needs. The
+TypeScript of section 6 is described in section 15.
 
 ## 6. The provider seam
 
@@ -2392,6 +2401,14 @@ it may be taken from unofficial resellers or wrappers):
 7. `resultHosts`: the documented download hosts, nothing wider.
 8. Never log request or response bodies, links or the key. Log the HTTP status and a short code.
 9. Tests with fixtures copied from the documentation's own examples; then set `IMPLEMENTED`.
+   The adapter's only network access is `deps.fetch` and `deps.download` (built in
+   `providers.ts`; `download` is `safeDownload` bound to `resultHosts`), so the tests inject
+   a fetch that answers with the fixtures, the way `safe-fetch_test.ts` does. The shipped
+   `provider-suno_test.ts` asserts the unimplemented state (not ready, calls nothing, no
+   `http` string, `IMPLEMENTED = false`); in the same change, replace those assertions with
+   the fixture tests and keep the one that `providerFor("suno", …)` without `SUNO_API_KEY`
+   is not ready. Test files matching `_shared/ai-songs/*_test.ts` run in the "Function
+   Tests" workflow without further wiring. `callbackUrl` is always null (6.9).
 10. Revisit the settings with the documented facts: `source_format`, `max_source_seconds`,
     `generation_timeout_minutes`, `allow_vocals`, `allow_save`, `allow_share`, the caps and the
     slack, the consent text and links, `copy`, and the 25 MiB / four-version result limits.
@@ -3182,11 +3199,11 @@ function, secret or Suno call was touched.
     switching on before step 10 shows the button to everyone and every attempt answers "AI
     songs aren't available right now."
 13. **Standing work while it is on**: read open reports at least every 48 hours and clear or
-    remove them (8.7); watch the queries in `docs/ai-songs.md`, the credit balance at Suno and
-    `paused_reason` (a pause needs you to look and clear it).
+    remove them (8.7); watch the queries in section 15.3, the credit balance at Suno and
+    `paused_reason` (a pause needs you to look and clear it; 15.5).
 14. **Switches for a bad day**: `enabled = false` stops new AI songs at once (jobs already sent
     finish; jobs not yet sent fail as `unavailable`); `library_enabled = false` stops serving
-    results; the purge statement in `docs/ai-songs.md` removes them. After more than 30 days
+    results; the purge statement in section 15.6 removes them. After more than 30 days
     off, raise `consent_version` before switching on again.
 
 ## 14. Open questions for Suno, and what the spec does until they are answered
@@ -3224,6 +3241,160 @@ unfavourable one.
 | 26 | Will Suno give a short written authorization for Apple and Google? | Owner step 1; submitting with the feature described is the owner's call (step 2) |
 | 27 | May Suno be named as a partner in announcements, and does Suno want to review them? | No announcement, no "partner" wording (9.5) |
 | 28 | With vocals on, how are generated lyrics moderated; and how should an app report offensive or infringing output back to Suno? | Vocals are off; reports stay inside HandStrudel and hide the version; nothing is sent to Suno about them |
+
+## 15. As built, and operating notes
+
+### 15.1 What the backend workstream built
+
+On `release/1.0.2-songs`:
+
+- `supabase/migrations/20261206000000_ai_songs.sql`, `supabase/tests/database/ai_songs.test.sql`,
+  `supabase/tests/concurrency/ai_song_reserve.sh` (section 5; see the note after 5.5).
+- `supabase/functions/_shared/ai-songs/`: `types.ts`, `style.ts`, `media-sniff.ts`,
+  `source-audio.ts`, `safe-fetch.ts`, `plus.ts`, `provider-fake.ts`, `provider-suno.ts`
+  (exactly 6.7: not ready, no wire details), `providers.ts`, `advance.ts` (6.5, the worker
+  loop and the sweep), `api.ts` (section 4 actions, request parsing, errors), `store.ts` (the
+  only file that touches Supabase, R2 and RevenueCat), `contract-v1.json` (Appendix A, same
+  bytes), `test-support.ts` (in-memory database, storage, clock and provider for tests), and
+  one `*_test.ts` per module.
+- `supabase/functions/ai-songs/index.ts` and `supabase/functions/ai-songs-worker/index.ts`,
+  both `verify_jwt = false` in `config.toml` (`ai-songs` checks the session itself, the worker
+  its secret in `x-ai-song-worker-secret`).
+- `_shared/apns.ts`: the kinds `ai_song_ready` and `ai_song_failed` (7.3), with a test against
+  the contract's push fixtures.
+- `.env.example`: `SUNO_API_KEY`, `AI_SONG_WORKER_SECRET`. `supabase/README.md`: deploy steps.
+- `.github/workflows/functions-tests.yml` ("Function Tests"): runs `_shared/ai-songs/*_test.ts`
+  and `_shared/apns_test.ts` under Node 22 through `_shared/node-deno-test-shim.mjs`. The
+  "Database Tests" workflow now also runs on `release/**` and runs the concurrency script.
+- `src/app/privacy/page.tsx`: the AI songs section of 9.3.
+
+Run the function tests locally with
+`node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`
+(Node 22.18 or newer). The files they cover import nothing from npm or jsr, so they run
+unchanged under Deno too. `store.ts` and the two `index.ts` files are not covered by tests:
+they were type-checked but never run against a real Supabase project or R2 bucket, so the
+fake-provider rehearsal (owner step 6) is their first real run.
+
+### 15.2 Settings
+
+All settings are one row; change them in the SQL Editor. They take effect on the next request.
+
+```sql
+select * from public.ai_song_settings;
+-- rehearsal for one account (owner step 6)
+update public.ai_song_settings
+   set provider = 'fake', tester_ids = array['<your account id>']::uuid[], updated_at = now();
+-- back to dormant
+update public.ai_song_settings set provider = 'none', tester_ids = '{}', updated_at = now();
+-- switch on for everyone (owner step 12, last)
+update public.ai_song_settings set enabled = true, updated_at = now();
+-- stop new AI songs at once
+update public.ai_song_settings set enabled = false, updated_at = now();
+```
+
+Change `consent_version` and `consent_text` in one statement. A trigger records every
+version and text pair in `ai_song_consent_texts`, so earlier agreements can still be shown
+as the text that was agreed to.
+
+### 15.3 Rehearsing with the fake provider
+
+With `provider = 'fake'`, a job whose style is the player's own text starting with one of
+these words behaves as named (a preset's prompt never starts with them, so presets give the
+normal case: two versions about 15 seconds after the submit, plus the worker's polling
+interval):
+
+| Style text | What happens |
+|---|---|
+| `fake-one` | one version after about 15 s |
+| `fake-slow` | two versions after about 2 minutes |
+| `fake-steps` | submit takes three steps (`continue`), then the normal case |
+| `fake-reject` | refused at submit: failed `rejected` |
+| `fake-busy` | "busy" three times, about 30 s and 60 s apart: failed `provider_error`, marked as nothing started, so it does not count against the day's cap |
+| `fake-fail` | failed `provider_error` after about 15 s |
+| `fake-stuck` | never finishes: failed `timeout` after `generation_timeout_minutes` |
+
+The fake's versions are short sine-wave WAV files made on the server; nothing leaves Supabase.
+
+### 15.4 Watching it
+
+```sql
+-- jobs by status and failure, last 7 days
+select status, failure, count(*) from public.ai_song_jobs
+ where created_at > now() - interval '7 days' group by 1, 2 order by 1, 2;
+-- today's count against the global cap (the same function the cap uses)
+select ai_song_internal.day_count() as today,
+       (select daily_global_cap from public.ai_song_settings) as cap;
+-- anything stuck: unfinished and not looked at for 10 minutes
+select id, status, submit_attempts, checks, copy_failures, next_check_at, claimed_at
+  from public.ai_song_jobs
+ where status in ('queued', 'generating') and next_check_at < now() - interval '10 minutes';
+-- objects still waiting to be deleted
+select count(*) from public.ai_song_jobs
+ where (status = 'failed' or deleted_at is not null) and objects_deleted_at is null;
+-- the scheduler's last runs
+select status, start_time, return_message from cron.job_run_details
+ where jobid = (select jobid from cron.job where jobname = 'advance-ai-song-jobs')
+ order by start_time desc limit 10;
+```
+
+Function logs carry one JSON line per event with the fields of 8.8 only (event, job, user,
+status, failure, provider, step, HTTP status, duration). Search them by job id.
+
+### 15.5 A pause
+
+`paused_reason` is set by the breaker (`'breaker'`: the last `breaker_failures` Suno jobs
+that reached the provider all failed with `provider_error` or `timeout`; 0 turns the breaker
+off) or by the worker (`'no_credit'`: Suno said it is out of credit). Both apply only to
+`provider = 'suno'`. While paused the feature is unavailable to everyone but `tester_ids`:
+new AI songs are refused, jobs not yet sent fail as `unavailable`, and jobs already sent
+finish. Look at the logs and the provider, then clear it:
+
+```sql
+update public.ai_song_settings set paused_reason = null, paused_at = null, updated_at = now();
+```
+
+### 15.6 Reports, removal and purge
+
+```sql
+-- open reports, oldest first
+select r.id, r.created_at, r.job_id, r.version_n, r.reason, r.note, j.style_label, j.style_text
+  from public.ai_song_reports r join public.ai_song_jobs j on j.id = r.job_id
+ where r.status = 'open' order by r.created_at;
+-- clear one (the version is served again)
+update public.ai_song_reports set status = 'cleared', reviewed_at = now() where id = '<report id>';
+-- remove: the whole AI song goes; the sweep deletes its files within minutes
+with r as (
+  update public.ai_song_reports set status = 'removed', reviewed_at = now()
+   where id = '<report id>' returning job_id)
+update public.ai_song_jobs j
+   set deleted_at = coalesce(j.deleted_at, now()), style_text = null, style_prompt = null
+  from r where j.id = r.job_id;
+-- purge every finished AI song (after enabled = false and library_enabled = false;
+-- run again once jobs still in flight have finished)
+update public.ai_song_jobs
+   set deleted_at = now(), style_text = null, style_prompt = null
+ where deleted_at is null and status in ('ready', 'failed');
+```
+
+Deleted jobs keep their row without style text for 90 days so the day's cap and the month's
+allowance keep counting, then the sweep removes them. Account deletion is automatic (the
+`ai_song_purge_account` trigger on `profiles`, 5.10).
+
+### 15.7 Where the build departs from the text above
+
+- No callback path exists (6.9), so the "forged callback" test of 11.1 became tests that the
+  worker refuses a missing or wrong `x-ai-song-worker-secret` (401) and answers 503 when
+  `AI_SONG_WORKER_SECRET` is unset.
+- `source-audio.ts` also accepts WAVE_FORMAT_EXTENSIBLE files whose sub-format is PCM, still
+  16-bit, mono or stereo, 44.1 or 48 kHz (some recorders write that header for plain PCM).
+- The envelope is checked in this order: an object with a string `action` and an integer `v`
+  (else `BAD_REQUEST`), then `v` (`UPDATE_REQUIRED`), then the action name (`BAD_REQUEST`).
+- Error messages for codes whose wording 4.9 leaves open were chosen in `types.ts`
+  (`ERROR_CODES`); the apps show their own text per code and do not display these.
+- `style.ts` treats a `preset` of `null` the same as a missing one.
+- `test-support.ts` is an extra file, used only by tests.
+- `ai_song_reserve`, `ai_song_get` and `ai_song_claim` return a few more fields than 5.5's
+  reference (see the note there).
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
