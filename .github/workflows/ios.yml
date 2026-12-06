@@ -24,7 +24,7 @@ jobs:
   test:
     name: Build & Test
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 40
     defaults:
       run:
         working-directory: ios/HandStrudel
@@ -69,6 +69,11 @@ jobs:
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsHiddenByDefault \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongCreateAsksBeforeSending \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testWheelPlaysFromAnInstrumentFile \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testEveryStarterInstrumentPlaysFromTouch \
+            -only-testing:HandStrudelUITests/RemoteConfigUITests \
+            -only-testing:HandStrudelUITests/AIInstrumentUITests \
+            -only-testing:HandStrudelUITests/PostInstrumentUITests \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \
             -default-test-execution-time-allowance 90 \

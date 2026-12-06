@@ -1,7 +1,10 @@
 # iOS release checks
 
-The iOS CI job runs the unit target and seven signed-out Studio, Store and Feed
-journeys on a simulator. The shared `HandStrudel` scheme also includes the
+The iOS CI job runs the unit target, seven signed-out Studio, Store and Feed
+journeys, the three AI song journeys (with a fake), the two instrument-file
+wheel journeys, and the remote config, AI instrument and post instrument UI
+classes on a simulator (post instruments and the live remote config test skip
+without their local fixtures). The shared `HandStrudel` scheme also includes the
 full UI target. Some UI tests need local fixtures and deliberately skip
 without them; read the `.xcresult` skip messages before calling a run complete.
 

@@ -3548,6 +3548,29 @@ allowance keep counting, then the sweep removes them. Account deletion is automa
   90 days; the scheduler has partial indexes, fails visibly without its Vault secrets and
   records its calls for 15.4.
 
+### 15.8 1.0.3
+
+AI songs was merged into `release/1.0.3` unchanged in behaviour: it still ships switched off
+(`enabled = false`, `provider = 'none'`, the Suno adapter not ready). What the merge changed:
+
+- **Music tab shortcuts (iOS).** 1.0.3 adds a fourth shortcut, **Instruments**
+  (`my-instruments-button`), so the 2.3 rule now reads: without AI songs the layout is 1.0.3's
+  single row (three or four shortcuts); with AI songs and no Instruments shortcut the four form
+  the 2 x 2 grid; with both, five shortcuts sit three over two (Drafts, Presets, Loops /
+  Instruments, AI songs). At accessibility sizes every shortcut is one column.
+- **Links (iOS).** `openSocialLink` checks an opened instrument file first, then
+  `handstrudel://ai-songs`, then invites and post links; the two new kinds of link cannot
+  overlap (a file URL vs the `handstrudel` scheme).
+- **Remote config.** AI songs is not a remote config key. Its availability stays the server's
+  `ai_song_status` (5.3, 5.4); 1.0.3's `app_config` flags neither gate nor reveal it.
+- **Drafts.** A take keeps 1.0.3's `playedInstrument` next to `includesMicrophone` and
+  `recordedInJam`; eligibility (2.4) ignores the instrument.
+- **Backend.** `20261206000000_ai_songs.sql` sorts after the 1.0.3 migrations (remote config,
+  AI instruments, post instruments) and touches none of their functions; `config.toml` and
+  `.env.example` list `generate-instrument` and both AI song functions.
+- **CI.** `ios.yml` runs the AI song UI tests next to 1.0.3's instrument and remote config UI
+  tests.
+
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
 One example of every request and response of section 4, one per line. The file is the text of
