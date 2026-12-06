@@ -11,6 +11,7 @@ struct CameraView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> CameraPreviewView {
         let view = CameraPreviewView()
+        view.tracker = handTracker
         view.backgroundColor = .black
         attachPreviewLayer(to: view)
         return view
@@ -23,6 +24,7 @@ struct CameraView: UIViewRepresentable {
         if uiView.previewLayer == nil {
             attachPreviewLayer(to: uiView)
         }
+        uiView.tracker = handTracker
         uiView.rotation = handTracker.cameraRotation
         uiView.layoutPreview()
     }
@@ -38,10 +40,22 @@ struct CameraView: UIViewRepresentable {
 class CameraPreviewView: UIView {
     var previewLayer: AVCaptureVideoPreviewLayer?
     var rotation: CameraImageRotation = .upright
+    weak var tracker: HandTrackingManager?
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // A rotation or a new window size lays the preview out again: the capture follows the window (iPad).
+        if let orientation = window?.windowScene?.interfaceOrientation {
+            tracker?.followInterfaceOrientation(orientation)
+        }
         layoutPreview()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if let orientation = window?.windowScene?.interfaceOrientation {
+            tracker?.followInterfaceOrientation(orientation)
+        }
     }
 
     func layoutPreview() {

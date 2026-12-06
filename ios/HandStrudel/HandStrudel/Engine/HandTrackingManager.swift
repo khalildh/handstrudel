@@ -89,6 +89,8 @@ enum CameraImageRotation: Int, CaseIterable {
 final class HandTrackingManager: NSObject, ObservableObject {
     enum CameraIssue {
         case permissionDenied, restricted, unavailable, interrupted
+        /// iPad: the camera stops while another app shares the screen (docs/ipad-native.md 1.12 item 4).
+        case multitasking
 
         var message: String {
             switch self {
@@ -96,6 +98,8 @@ final class HandTrackingManager: NSObject, ObservableObject {
             case .restricted: return "Camera use is restricted. You can still play by touch."
             case .unavailable: return "Camera unavailable. You can still play by touch."
             case .interrupted: return "Camera in use. You can still play by touch."
+            case .multitasking:
+                return "The camera pauses while another app is on screen. You can still play by touch."
             }
         }
     }
@@ -122,6 +126,9 @@ final class HandTrackingManager: NSObject, ObservableObject {
     @Published var isRunning = false
     var videoWidth: CGFloat = 480
     var videoHeight: CGFloat = 640
+    /// The window's interface orientation, which the capture connections follow on iPad (section 2.2).
+    /// iPhone is portrait only, so it stays `.portrait` there.
+    private(set) var interfaceOrientation: UIInterfaceOrientation = .portrait
 
     override init() {
         super.init()
@@ -197,6 +204,11 @@ final class HandTrackingManager: NSObject, ObservableObject {
             cameraIssue = .unavailable
             return
         }
+        if !runsOnMac, device.activeFormat.isCenterStageSupported {
+            // Center Stage would crop and pan the picture under the player's hands.
+            AVCaptureDevice.centerStageControlMode = .app
+            AVCaptureDevice.isCenterStageEnabled = false
+        }
         if runsOnMac {
             let key = "mac.camera.rotation.\(device.uniqueID)"
             rotationPreferenceKey = key
@@ -264,12 +276,32 @@ final class HandTrackingManager: NSObject, ObservableObject {
         if let horizonAngle, #available(iOS 17.0, *), connection.isVideoRotationAngleSupported(horizonAngle) {
             connection.videoRotationAngle = horizonAngle
         } else if connection.isVideoOrientationSupported {
-            connection.videoOrientation = runsOnMac ? .landscapeRight : .portrait
+            connection.videoOrientation = runsOnMac
+                ? .landscapeRight : CameraOrientation.videoOrientation(for: interfaceOrientation)
         }
         if connection.isVideoMirroringSupported {
             connection.automaticallyAdjustsVideoMirroring = false
             connection.isVideoMirrored = mirrored
         }
+    }
+
+    /// Turn the captured picture and the preview with the window (iPad). Called by the preview view on
+    /// layout; does nothing on iPhone, on the Mac, or when the orientation has not changed.
+    func followInterfaceOrientation(_ orientation: UIInterfaceOrientation) {
+        guard UIDevice.current.userInterfaceIdiom == .pad, !ProcessInfo.processInfo.isiOSAppOnMac,
+              orientation != .unknown, orientation != interfaceOrientation else { return }
+        interfaceOrientation = orientation
+        let video = CameraOrientation.videoOrientation(for: orientation)
+        if let connection = previewLayer?.connection, connection.isVideoOrientationSupported {
+            connection.videoOrientation = video
+        }
+        captureQueue.async { [weak self] in
+            guard let connection = self?.videoOutput.connection(with: .video),
+                  connection.isVideoOrientationSupported else { return }
+            connection.videoOrientation = video
+        }
+        // Landmarks from the old orientation no longer line up with the picture.
+        onHandsUpdate?(HandsState())
     }
 
     func rotateMacCamera() {
@@ -317,7 +349,9 @@ final class HandTrackingManager: NSObject, ObservableObject {
     @objc private func captureInterrupted(_ notification: Notification) {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.wantsCamera else { return }
-            self.cameraIssue = .interrupted
+            let raw = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+            let reason = raw.flatMap(AVCaptureSession.InterruptionReason.init(rawValue:))
+            self.cameraIssue = reason == .videoDeviceNotAvailableWithMultipleForegroundApps ? .multitasking : .interrupted
             self.onHandsUpdate?(HandsState())
         }
     }
@@ -360,21 +394,27 @@ final class HandTrackingManager: NSObject, ObservableObject {
             landmarks.append(HandLandmark(x: point.location.x, y: 1 - point.location.y, z: 0))
         }
 
-        return HandTrackingManager.makeHandData(landmarks: landmarks)
+        return HandTrackingManager.makeHandData(landmarks: landmarks,
+                                                videoAspect: videoWidth / max(1, videoHeight))
     }
 
     /// Derive every gesture axis from 21 normalized landmarks (top-left origin).
     /// Shared by Vision tracking and the DEBUG demo driver so both feed the
-    /// engine identical data.
-    static func makeHandData(landmarks: [HandLandmark]) -> HandData {
+    /// engine identical data. Differences between landmarks are scaled by the
+    /// buffer's aspect (section 2.3) so a landscape buffer reads the same hand
+    /// the same way; with the portrait 0.75 buffer both factors are 1.
+    static func makeHandData(landmarks: [HandLandmark], videoAspect: CGFloat = 0.75) -> HandData {
+        let aspect = videoAspect > 0 && videoAspect.isFinite ? Double(videoAspect) : 0.75
+        let kx = max(1, aspect)
+        let ky = min(1, 1 / aspect)
         func dist(_ a: HandLandmark, _ b: HandLandmark) -> Double {
-            sqrt(pow(a.x - b.x, 2) + pow(a.y - b.y, 2) + pow(a.z - b.z, 2))
+            sqrt(pow((a.x - b.x) * kx, 2) + pow((a.y - b.y) * ky, 2) + pow(a.z - b.z, 2))
         }
         let wristX = landmarks[0].x
         let wristY = landmarks[0].y
 
         // Spread: thumb tip to pinky tip distance
-        let sp = sqrt(pow(landmarks[4].x - landmarks[20].x, 2) + pow(landmarks[4].y - landmarks[20].y, 2))
+        let sp = sqrt(pow((landmarks[4].x - landmarks[20].x) * kx, 2) + pow((landmarks[4].y - landmarks[20].y) * ky, 2))
         let spread = min(1, sp * 2.8)
 
         // Finger curls (1 = extended)
@@ -391,8 +431,8 @@ final class HandTrackingManager: NSObject, ObservableObject {
         let fist = max(0, min(1, 1 - (thumbCurl + indexCurl + middleCurl + ringCurl + pinkyCurl) / 5))
 
         // Rotation: atan2 from wrist to middle MCP
-        let dx = landmarks[9].x - landmarks[0].x
-        let dy = landmarks[9].y - landmarks[0].y
+        let dx = (landmarks[9].x - landmarks[0].x) * kx
+        let dy = (landmarks[9].y - landmarks[0].y) * ky
         let rotation = (atan2(dy, dx) / .pi + 1) / 2
 
         // Pinch point: midpoint of thumb tip (4) and index tip (8)
