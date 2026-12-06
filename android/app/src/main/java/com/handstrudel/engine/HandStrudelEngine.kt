@@ -19,6 +19,8 @@ import com.handstrudel.app.SharedPrefsStore
 import com.handstrudel.engine.audio.SoundFontEngine
 import com.handstrudel.engine.instruments.EngineInstrumentSink
 import com.handstrudel.engine.instruments.EngineInstruments
+import com.handstrudel.engine.instruments.WheelManagerCache
+import com.handstrudel.engine.instruments.WheelManagerRules
 import com.handstrudel.engine.loops.AudioLoopStore
 import com.handstrudel.engine.modes.ChordMelodyModeController
 import com.handstrudel.engine.modes.DrumModeController
@@ -35,6 +37,7 @@ import com.handstrudel.engine.strudel.StrudelBridge
 import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.instruments.InstrumentSpec
 import com.handstrudel.instruments.PostedInstrument
+import com.handstrudel.instruments.WheelRules
 import com.handstrudel.instruments.surface.InstrumentSoundSink
 import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
 import com.handstrudel.models.CIRCLE_OF_FIFTHS
@@ -65,9 +68,7 @@ import com.handstrudel.models.learnSong
 import com.handstrudel.models.midiNoteName
 import com.handstrudel.models.midiToStrudelNote
 import com.handstrudel.models.scaleNotes
-import com.handstrudel.models.scaleNotesOneOctave
 import com.handstrudel.models.soundFontInstrument
-import com.handstrudel.models.wheelMelodyLanes as voicedMelodyLanes
 import com.handstrudel.store.StoreGate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -420,15 +421,36 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         refreshChordVoicing()
     }
 
+    /** Memo of [toneRules] and [wheelManagerConfig], which the tick path reads several times a frame. */
+    private val wheelManagerCache = WheelManagerCache()
+
+    /**
+     * iOS `chordMelodyTones`' rules (1.0.3): in Split and Scale modes the playing instrument
+     * file's (`wheelRules`), elsewhere the Split built-in's; always with the player's voicing.
+     */
+    internal val toneRules: WheelRules
+        get() = wheelManagerCache.toneRules(_mode.value, wheelInstrument, _chordVoicing.value)
+
     /** iOS `wheelChordTones(degree:)`: hand-tracked pads, accents, auto-strum and touch chords all use this. */
-    override fun wheelChordTones(degree: Int): List<Int> = _chordVoicing.value.notes(_key.value, _scale.value, degree)
+    override fun wheelChordTones(degree: Int): List<Int> = toneRules.chordTones(_key.value, _scale.value, degree)
 
-    /** iOS `wheelMelodyLanes(degree:)`: the melody hand's notes on the chord-tone wheels. */
+    /**
+     * iOS `wheelMelodyLanes(degree:)`: the voiced chord across three octaves (9 lanes, 12 with
+     * 7ths), deduplicated, in every mode. The Scale wheel's one scale octave is not this: it
+     * reaches the manager through [toneRules] (iOS `chordMelodyTones`), see [wheelNoteLanes].
+     */
     override fun wheelMelodyLanes(degree: Int): List<Int> =
-        voicedMelodyLanes(_key.value, _scale.value.intervals, degree, _chordVoicing.value)
+        com.handstrudel.models.wheelMelodyLanes(_key.value, _scale.value.intervals, degree, _chordVoicing.value)
 
-    /** iOS `wheelChordName(degree:)`. */
-    override fun wheelChordName(degree: Int): String = chordName(degree) + _chordVoicing.value.chordNameSuffix
+    /**
+     * The melody hand's lanes as the manager plays them (iOS `chordMelodyTones(...).melody`):
+     * the instrument file's `noteLanes` in Split and Scale modes (one scale octave on the Scale
+     * wheel), the voiced chord across three octaves elsewhere.
+     */
+    internal fun wheelNoteLanes(degree: Int): List<Int> = toneRules.noteLanes(_key.value, _scale.value, degree)
+
+    /** iOS `wheelChordName(degree:)` (the suffix is the player's voicing's in every mode). */
+    override fun wheelChordName(degree: Int): String = chordName(degree) + toneRules.chordNameSuffix
 
     private val melodicMode = MelodicModeController()
     private val gridMode = GridModeController()
@@ -493,13 +515,21 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         updateLearnPause()
     }
 
+    /**
+     * iOS `configureWheelManager()` (1.0.3): layout, wheel radii, note band and hand swap for the
+     * chord+melody manager this tick. In Split and Scale modes they come from the playing
+     * instrument file.
+     */
+    internal val wheelManagerConfig: WheelManagerRules.Config
+        get() = wheelManagerCache.config(_mode.value, wheelInstrument, _swapHands.value)
+
     /** The current chord+melody layout (iOS sets `manager.layout` each tick). */
     internal val layout: CoreLayout
-        get() = when (_mode.value) {
-            StudioMode.SCALE -> CoreLayout.SCALE
-            StudioMode.SPLIT -> CoreLayout.SPLIT
-            StudioMode.RADIAL -> CoreLayout.RADIAL
-            else -> CoreLayout.GRID
+        get() = when (wheelManagerConfig.layout) {
+            WheelManagerRules.Layout.SCALE -> CoreLayout.SCALE
+            WheelManagerRules.Layout.SPLIT -> CoreLayout.SPLIT
+            WheelManagerRules.Layout.RADIAL -> CoreLayout.RADIAL
+            WheelManagerRules.Layout.GRID -> CoreLayout.GRID
         }
 
     /** True when the active path voices through the native sampler (iOS `activeSoundFontRouting`). */
@@ -563,7 +593,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     internal val waveform: String get() = _waveform.value
     internal val padVolume: Double get() = _padVolume.value
     internal val autoStrum: Boolean get() = _autoStrum.value
-    internal val swapHandsOn: Boolean get() = _swapHands.value
+    /** The manager's hand swap: `wheelSwapHands` in Split and Scale modes (1.0.3), the player's elsewhere. */
+    internal val swapHandsOn: Boolean get() = wheelManagerConfig.swapHands
     internal val chordModeOn: Boolean get() = _chordMode.value
     internal val instrumentProgram: Int get() = _instrument.value.program
     internal val quantizeOn: Boolean get() = _quantizeEnabled.value
@@ -634,7 +665,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
 
     override fun setSwapHands(swap: Boolean) {
         _swapHands.value = swap
-        chordMelodyManager.setSwapHands(swap)
+        // The manager's swap: on an instrument wheel the file's chord side mirrored by this (1.0.3).
+        chordMelodyManager.setSwapHands(swapHandsOn)
     }
 
     override fun setAutoStrum(enabled: Boolean) { _autoStrum.value = enabled }
@@ -1019,8 +1051,8 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         wheelTouchExit(touchId)
         val native = touchNative()
         val degree = chordMelodyManager.degreeForZone(zone)
-        // The player's voicing: 7ths in Scale mode by default, else triads.
-        val tones = WheelTouch.chordTones(wheelChordTones(degree), octave)
+        // Voicing comes from the music, not the instrument (the Scale wheel plays 7ths).
+        val tones = WheelTouch.chordTones(toneRules.chordTones(_key.value, _scale.value, degree), octave)
         val subs = tones.mapIndexed { i, note -> WheelTouch.chordVoice(touchId, i).also { touchNoteOn(it, note, 0.7, native) } }
         touchVoices[touchId] = TouchVoices(native, subs)
         touchChordStack += TouchChord(touchId, degree, octave, tones)
@@ -1031,23 +1063,25 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     }
 
     /**
-     * A finger on a melody lane: one voice snapped to the held chord (Scale: the scale octave).
-     * [octave] is Scale mode's outer band (−1, 0, +1; iOS 1.0.2 #106), which shifts the note an
-     * octave like the chord side and the hand-tracked melody. Other layouts always play 0.
-     * The note itself is [WheelTouch.melody]'s decision, which is unit-tested.
+     * A finger on a melody lane: one voice from the wheel's note lanes (iOS 1.0.3
+     * `rules.noteLanes`: the scale octave, or the chord tones snapped to the held chord).
+     * [octave] is the notes' outer band (−1, 0, +1), which shifts the note an octave like the
+     * chord side and the hand-tracked melody, only when the instrument has a note octave band
+     * (`rules.notesOctaveBand`, the Scale wheel's). The note itself is [WheelTouch.melody]'s
+     * decision, which is unit-tested.
      */
     private fun wheelTouchEnterMelody(touchId: String, lane: Int, octave: Int = 0) {
         if (!touchEnabled) return
         wheelTouchExit(touchId)
         val native = touchNative()
-        val scaleMode = _mode.value == StudioMode.SCALE
-        val lanes = if (scaleMode) scaleNotesOneOctave(_key.value, _scale.value)
-        else wheelMelodyLanes(
+        val rules = toneRules
+        val lanes = rules.noteLanes(
+            _key.value, _scale.value,
             WheelTouch.snapDegree(touchChordStack.lastOrNull()?.degree, _chordMelody.value.currentDegree) {
                 chordMelodyManager.zoneDegrees()
             },
         )
-        val touched = WheelTouch.melody(lanes, lane, octave, scaleMode) ?: return
+        val touched = WheelTouch.melody(lanes, lane, octave, rules.notesOctaveBand) ?: return
         val voice = WheelTouch.melodyVoice(touchId)
         touchNoteOn(voice, touched.midi, 0.75, native)
         touchVoices[touchId] = TouchVoices(native, listOf(voice))

@@ -3,14 +3,18 @@ package com.handstrudel.engine.modes
 import com.handstrudel.engine.HandStrudelEngine
 import com.handstrudel.engine.HandsState
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.engine.instruments.WheelManagerPreparer
+import com.handstrudel.engine.instruments.WheelManagerRules
+import com.handstrudel.engine.instruments.WheelManagerSink
+import com.handstrudel.instruments.InstrumentSpec
+import com.handstrudel.instruments.WheelRules
 import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.NoteCaptureRole
 import com.handstrudel.models.PARAM_MAP
 import com.handstrudel.models.ScaleSelection
-import com.handstrudel.models.scaleNotesOneOctave
-import com.handstrudel.models.wheelMelodyLanes
 import uniffi.handstrudel_core.ChordMelodyAction
+import uniffi.handstrudel_core.ChordMelodyModeManager
 import uniffi.handstrudel_core.ChordToneTables
 import uniffi.handstrudel_core.Layout
 
@@ -23,7 +27,7 @@ internal class ChordMelodyModeController : ModeController {
 
     override fun tick(engine: HandStrudelEngine) {
         val manager = engine.chordMelodyManager
-        prepareManager(engine)
+        val config = prepareManager(engine)
         val actions = manager.tick(
             engine.currentHands.core(), toneTables(engine), engine.quantizeOn,
             engine.quantize.boundaryCrossed(engine.nowSeconds()),
@@ -60,8 +64,9 @@ internal class ChordMelodyModeController : ModeController {
         }
         publishZonesIfNeeded(engine, actions.isNotEmpty())
 
-        // Melody-hand X → low-pass cutoff (timbre).
-        val melodyHand = if (engine.swapHandsOn) engine.currentHands.left else engine.currentHands.right
+        // Melody-hand X → low-pass cutoff (timbre). The hand is chosen with the manager's swap
+        // (iOS 1.0.3 `chordMelodyModeManager.swapHands`: the wheel instrument's chord side).
+        val melodyHand = if (config.swapHands) engine.currentHands.left else engine.currentHands.right
         val lpf = PARAM_MAP["lpf"]
         if (melodyHand != null && lpf != null) {
             val mapped = lpf.min + melodyHand.pinchX.coerceIn(0.0, 1.0) * (lpf.max - lpf.min)
@@ -78,59 +83,66 @@ internal class ChordMelodyModeController : ModeController {
         engine.evaluateDrumLoopsIfChanged("chordmelody")
     }
 
-    companion object {
-        private var preparedManager: Any? = null
-        private var preparedLayout: Any? = null
-        private var preparedSwap: Boolean? = null
-        private var preparedVideoAspect = Double.NaN
-        private var preparedScreenAspect = Double.NaN
+    /** [WheelManagerSink] over the native manager (the only place the setters reach UniFFI). */
+    private class CoreManagerSink(val manager: ChordMelodyModeManager) : WheelManagerSink {
+        override fun setLayout(layout: WheelManagerRules.Layout) = manager.setLayout(coreLayout(layout))
+        override fun setGeometry(restRadius: Double, octaveBandRadius: Double) = manager.setGeometry(restRadius, octaveBandRadius)
+        override fun setMelodyOctaveBand(enabled: Boolean) = manager.setMelodyOctaveBand(enabled)
+        override fun setSwapHands(swap: Boolean) = manager.setSwapHands(swap)
+        override fun setAspects(videoAspect: Double, screenAspect: Double) = manager.setAspects(videoAspect, screenAspect)
+    }
 
-        /**
-         * Push layout, hand swap and aspects into the manager when they change. They are plain
-         * setters in Rust, and each Rust call costs a slow phone a noticeable slice of a frame.
-         */
-        fun prepareManager(engine: HandStrudelEngine) {
-            val manager = engine.chordMelodyManager
-            if (manager !== preparedManager) {
-                preparedManager = manager; preparedLayout = null; preparedSwap = null
-                preparedVideoAspect = Double.NaN; preparedScreenAspect = Double.NaN
-            }
-            val layout = engine.layout
-            if (layout != preparedLayout) { manager.setLayout(layout); preparedLayout = layout }
-            val swap = engine.swapHandsOn
-            if (swap != preparedSwap) { manager.setSwapHands(swap); preparedSwap = swap }
-            val video = engine.handTracker.videoAspect
-            val screen = engine.screenAspect
-            if (video != preparedVideoAspect || screen != preparedScreenAspect) {
-                manager.setAspects(video, screen); preparedVideoAspect = video; preparedScreenAspect = screen
-            }
+    companion object {
+        private val preparer = WheelManagerPreparer()
+        private var sink: CoreManagerSink? = null
+
+        fun coreLayout(layout: WheelManagerRules.Layout): Layout = when (layout) {
+            WheelManagerRules.Layout.SCALE -> Layout.SCALE
+            WheelManagerRules.Layout.SPLIT -> Layout.SPLIT
+            WheelManagerRules.Layout.RADIAL -> Layout.RADIAL
+            WheelManagerRules.Layout.GRID -> Layout.GRID
         }
 
         /**
-         * iOS chordTones/melodyTones closures as tables per degree: the wheel chord in the
-         * player's voicing (`wheelChordTones`) and the melody snap targets (`wheelMelodyLanes`:
-         * the voiced chord × 3 octaves, or one scale octave in Scale mode).
+         * iOS `configureWheelManager()`: push layout, wheel radii, note band, hand swap and
+         * aspects into the manager when they change ([WheelManagerPreparer], unit-tested). In
+         * Split and Scale modes the first four come from the playing instrument file (1.0.3).
+         * Returns this tick's config, so the caller reads the swap from it instead of again.
          */
-        private data class TablesKey(val key: MusicKey, val scale: ScaleSelection, val scaleMode: Boolean, val voicing: ChordVoicing)
+        fun prepareManager(engine: HandStrudelEngine): WheelManagerRules.Config {
+            val manager = engine.chordMelodyManager
+            val sink = sink?.takeIf { it.manager === manager } ?: CoreManagerSink(manager).also { sink = it }
+            val config = engine.wheelManagerConfig
+            preparer.prepare(manager, sink, config, engine.handTracker.videoAspect, engine.screenAspect)
+            return config
+        }
+
+        /**
+         * iOS `chordMelodyTones` (1.0.3) as tables per degree: chord = `rules.chordTones` (the
+         * player's voicing), melody = `rules.noteLanes` (the voiced chord × 3 octaves, or one
+         * scale octave), where the rules are the wheel instrument's in Split and Scale modes and
+         * the Split built-in's elsewhere ([HandStrudelEngine.toneRules]).
+         */
+        private data class TablesKey(
+            val key: MusicKey, val scale: ScaleSelection, val noteSource: InstrumentSpec.NoteSource, val voicing: ChordVoicing,
+        )
 
         private var tablesKey: TablesKey? = null
         private var tables: ChordToneTables? = null
 
-        /** [buildToneTables], rebuilt only when the key, scale, mode or chord voicing changes (ticks every frame). */
+        /** [buildToneTables], rebuilt only when the key, scale, note source or chord voicing changes (ticks every frame). */
         fun toneTables(engine: HandStrudelEngine): ChordToneTables {
-            val key = TablesKey(engine.key, engine.scale, engine.mode.value == StudioMode.SCALE, engine.voicing)
+            val rules = engine.toneRules
+            val key = TablesKey(engine.key, engine.scale, rules.noteSource, rules.voicing)
             if (key == tablesKey) tables?.let { return it }
-            return buildToneTables(key).also { tablesKey = key; tables = it }
+            return buildToneTables(key, rules).also { tablesKey = key; tables = it }
         }
 
-        private fun buildToneTables(k: TablesKey): ChordToneTables {
+        private fun buildToneTables(k: TablesKey, rules: WheelRules): ChordToneTables {
             // Progressions use degrees 0–6; chordNotes wraps them for shorter scales (iOS closures do too).
             val degrees = 0 until maxOf(7, k.scale.intervals.size)
-            val chord = degrees.map { d -> k.voicing.notes(k.key, k.scale, d) }
-            val melody = if (k.scaleMode) {
-                val octave = scaleNotesOneOctave(k.key, k.scale)
-                degrees.map { octave }
-            } else degrees.map { d -> wheelMelodyLanes(k.key, k.scale.intervals, d, k.voicing) }
+            val chord = degrees.map { d -> rules.chordTones(k.key, k.scale, d) }
+            val melody = degrees.map { d -> rules.noteLanes(k.key, k.scale, d) }
             return ChordToneTables(chord, melody)
         }
 
@@ -166,14 +178,13 @@ internal class ChordMelodyModeController : ModeController {
          */
         private fun melodyLaneCount(engine: HandStrudelEngine, degree: Int?, zoneDegrees: List<Int>): Int {
             val fallback = if (engine.layout == Layout.GRID) 0 else zoneDegrees.firstOrNull() ?: 0
-            return engine.wheelMelodyLanes(degree ?: fallback).size
+            return engine.wheelNoteLanes(degree ?: fallback).size
         }
 
         fun publishZones(engine: HandStrudelEngine) {
             val manager = engine.chordMelodyManager
             val zones = manager.currentZones(engine.currentHands.core())
             val degree = manager.currentChordDegree()
-            val scaleMode = engine.mode.value == StudioMode.SCALE
             engine.updateChordMelodyDisplay { d ->
                 var next = d.copy(
                     chordHandLane = zones.chordZoneIndex,
@@ -186,10 +197,10 @@ internal class ChordMelodyModeController : ModeController {
                     isMelodyHandPinching = manager.isMelodyHandPinching(),
                     chordResting = zones.chordResting,
                     melodyResting = zones.melodyResting,
-                    // Scale: one lane per scale note. The chord-tone wheels: the voiced chord × 3 octaves
-                    // (iOS `wheelMelodyLanes(degree:).count`: 9 with triads, 12 with 7ths).
-                    melodyLaneCount = if (scaleMode) engine.scale.intervals.size
-                    else melodyLaneCount(engine, degree ?: d.currentDegree, manager.zoneDegrees()),
+                    // The instrument's note lanes (1.0.3 `rules.noteLanes`): one per scale note on
+                    // the Scale wheel; the voiced chord × 3 octaves on the chord-tone wheels
+                    // (9 with triads, 12 with 7ths).
+                    melodyLaneCount = melodyLaneCount(engine, degree ?: d.currentDegree, manager.zoneDegrees()),
                 )
                 if (degree != null) next = next.copy(currentDegree = degree, currentChordName = engine.chordName(degree))
                 else if (zones.chordZoneIndex != null && d.currentDegree == null) {

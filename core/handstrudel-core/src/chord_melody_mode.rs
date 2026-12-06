@@ -142,7 +142,8 @@ pub fn split_wedge_index(side: Side, angle: f64, count: i32) -> Option<i32> {
 /// wedge. Inside the inner band (radius < `SPLIT_OCTAVE_BAND_THRESHOLD`) the
 /// chord plays at the base octave. In the outer band, the half closer to the
 /// top of the arc lifts an octave; the half closer to the bottom drops one.
-/// Mirrors Swift `splitOctaveShift(side:angle:radius:wedgeIndex:)`.
+/// Mirrors Swift `splitOctaveShift(side:angle:radius:wedgeIndex:)` with the
+/// built-in wheels' rim.
 #[uniffi::export]
 pub fn split_octave_shift(
     side: Side,
@@ -151,7 +152,20 @@ pub fn split_octave_shift(
     wedge_index: i32,
     zone_count: i32,
 ) -> i32 {
-    if radius < SPLIT_OCTAVE_BAND_THRESHOLD { return 0; }
+    split_octave_shift_at(side, angle, radius, wedge_index, zone_count, SPLIT_OCTAVE_BAND_THRESHOLD)
+}
+
+/// `split_octave_shift` with the rim radius given: the manager passes the
+/// playing instrument's `octave_band_radius` (iOS 1.0.3 `geometry.octaveBandRadius`).
+fn split_octave_shift_at(
+    side: Side,
+    angle: f64,
+    radius: f64,
+    wedge_index: i32,
+    zone_count: i32,
+    threshold: f64,
+) -> i32 {
+    if radius < threshold { return 0; }
     if zone_count <= 0 { return 0; }
     let a = angle.rem_euclid(360.0);
     let offset_from_top = match side {
@@ -222,6 +236,14 @@ struct ChordMelodyState {
     touch_chord_midi: Vec<i32>,
     video_aspect: f64,
     screen_aspect: f64,
+    // Split/Scale wheel radii, from the playing instrument file (iOS 1.0.3
+    // `geometry`). `SPLIT_DEADZONE` and `SPLIT_OCTAVE_BAND_THRESHOLD` are the
+    // built-in wheels' values.
+    rest_radius: f64,
+    octave_band_radius: f64,
+    // Scale layout: whether the notes' outer rim shifts the note by ±1 octave
+    // (iOS 1.0.3 `melodyOctaveBand`).
+    melody_octave_band: bool,
 }
 
 impl Default for ChordMelodyState {
@@ -254,6 +276,9 @@ impl Default for ChordMelodyState {
             touch_chord_midi: Vec::new(),
             video_aspect: 0.75,
             screen_aspect: 0.46,
+            rest_radius: SPLIT_DEADZONE,
+            octave_band_radius: SPLIT_OCTAVE_BAND_THRESHOLD,
+            melody_octave_band: true,
         }
     }
 }
@@ -320,6 +345,24 @@ impl ChordMelodyModeManager {
         let mut s = self.inner.lock().unwrap();
         s.video_aspect = video_aspect;
         s.screen_aspect = screen_aspect;
+    }
+
+    /// Split/Scale wheel radii from the playing instrument file, as fractions
+    /// of the wheel radius: the rest hole and the octave rim. The defaults are
+    /// the built-in wheels' (`SPLIT_DEADZONE`, `SPLIT_OCTAVE_BAND_THRESHOLD`).
+    /// Mirrors iOS 1.0.3 `ChordMelodyModeManager.geometry`. The file's own
+    /// `radius` only drives drawing and touch: the hand radius stays
+    /// `RADIAL_RADIUS_FRACTION` for every wheel, as on iOS.
+    pub fn set_geometry(&self, rest_radius: f64, octave_band_radius: f64) {
+        let mut s = self.inner.lock().unwrap();
+        s.rest_radius = rest_radius;
+        s.octave_band_radius = octave_band_radius;
+    }
+
+    /// Scale layout: whether the notes' outer rim shifts the note by ±1 octave.
+    /// Mirrors iOS 1.0.3 `ChordMelodyModeManager.melodyOctaveBand` (default true).
+    pub fn set_melody_octave_band(&self, enabled: bool) {
+        self.inner.lock().unwrap().melody_octave_band = enabled;
     }
 
     pub fn current_chord_degree(&self) -> Option<i32> {
@@ -465,14 +508,16 @@ impl ChordMelodyState {
                     octave: self.pad_octave_shift,
                     resting: true,
                 };
-                if v.radius < SPLIT_DEADZONE {
+                if v.radius < self.rest_radius {
                     return hold;
                 }
                 let side = self.chord_side();
                 match split_wedge_index(side, v.angle, self.zone_count()) {
                     Some(zone) => ChordReading {
                         degree: self.degree_for_zone(zone),
-                        octave: split_octave_shift(side, v.angle, v.radius, zone, self.zone_count()),
+                        octave: split_octave_shift_at(
+                            side, v.angle, v.radius, zone, self.zone_count(), self.octave_band_radius,
+                        ),
                         resting: false,
                     },
                     None => hold,
@@ -501,13 +546,13 @@ impl ChordMelodyState {
             }
             Layout::Split | Layout::Scale => {
                 let v = self.radial(h);
-                if v.radius < SPLIT_DEADZONE {
+                if v.radius < self.rest_radius {
                     return rest();
                 }
                 let side = self.melody_side();
                 let Some(wedge) = split_wedge_index(side, v.angle, note_count) else { return rest() };
-                let octave = if self.layout == Layout::Scale {
-                    split_octave_shift(side, v.angle, v.radius, wedge, note_count)
+                let octave = if self.layout == Layout::Scale && self.melody_octave_band {
+                    split_octave_shift_at(side, v.angle, v.radius, wedge, note_count, self.octave_band_radius)
                 } else {
                     0
                 };
@@ -738,7 +783,7 @@ impl ChordMelodyState {
                     }
                     Layout::Split | Layout::Scale => {
                         let v = self.radial(h);
-                        if v.radius < SPLIT_DEADZONE {
+                        if v.radius < self.rest_radius {
                             self.chord_resting = true;
                         } else if let Some(zone) = split_wedge_index(self.chord_side(), v.angle, self.zone_count()) {
                             self.last_chord_zone_index = Some(zone);
@@ -768,7 +813,7 @@ impl ChordMelodyState {
                 }
                 Layout::Split => {
                     let v = self.radial(h);
-                    if v.radius < SPLIT_DEADZONE {
+                    if v.radius < self.rest_radius {
                         self.melody_resting = true;
                     } else if let Some(wedge) = split_wedge_index(self.melody_side(), v.angle, melody_count) {
                         // Same inversion as read_melody_hand: top of arc = highest pitch.
@@ -781,14 +826,19 @@ impl ChordMelodyState {
                 Layout::Scale => {
                     let v = self.radial(h);
                     let count = self.last_melody_target_count.max(1);
-                    if v.radius < SPLIT_DEADZONE {
+                    if v.radius < self.rest_radius {
                         self.melody_resting = true;
                         self.current_melody_octave_shift = 0;
                     } else if let Some(wedge) = split_wedge_index(self.melody_side(), v.angle, count) {
                         self.last_melody_lane = Some(count - 1 - wedge);
                         self.melody_resting = false;
-                        self.current_melody_octave_shift =
-                            split_octave_shift(self.melody_side(), v.angle, v.radius, wedge, count);
+                        self.current_melody_octave_shift = if self.melody_octave_band {
+                            split_octave_shift_at(
+                                self.melody_side(), v.angle, v.radius, wedge, count, self.octave_band_radius,
+                            )
+                        } else {
+                            0
+                        };
                     } else {
                         self.melody_resting = true;
                         self.current_melody_octave_shift = 0;
@@ -1226,6 +1276,152 @@ mod tests {
         let (x, y) = polar(10.0, 0.6);
         let a = m.tick_at(HandsState { left: None, right: Some(hand(x, y, 0.9)) }, t, false, false, 0.0);
         assert!(a.iter().any(is_pad_on), "{a:?}");
+    }
+
+    // ---- wheel radii from the playing instrument file (iOS 1.0.3, #107) ----
+    #[test]
+    fn manager_defaults_are_the_built_in_wheels() {
+        let s = ChordMelodyState::default();
+        assert_eq!(s.rest_radius, SPLIT_DEADZONE);
+        assert_eq!(s.octave_band_radius, SPLIT_OCTAVE_BAND_THRESHOLD);
+        assert!(s.melody_octave_band);
+        // The exported free function still uses the built-in rim.
+        assert_eq!(split_octave_shift(Side::Right, 5.0, 0.85, 0, 7), 1);
+        assert_eq!(split_octave_shift(Side::Right, 5.0, 0.79, 0, 7), 0);
+        assert_eq!(
+            split_octave_shift_at(Side::Right, 5.0, 0.85, 0, 7, SPLIT_OCTAVE_BAND_THRESHOLD),
+            split_octave_shift(Side::Right, 5.0, 0.85, 0, 7)
+        );
+    }
+
+    /// Port of iOS `testHandTrackedOctaveRimFollowsTheInstrumentGeometry`.
+    #[test]
+    fn hand_tracked_octave_rim_follows_the_instrument_geometry() {
+        assert_eq!(split_octave_shift_at(Side::Right, 5.0, 0.85, 0, 7, 0.80), 1);
+        // The rim starts where the instrument says.
+        assert_eq!(split_octave_shift_at(Side::Right, 5.0, 0.85, 0, 7, 0.9), 0);
+
+        // Through the manager: the Scale wheel's melody at radius 0.85, top half of wedge 0.
+        let t = scale_tables();
+        let (x, y) = polar(3.0, 0.85);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let m = scale_manager();
+        let a = m.tick_at(h.clone(), t.clone(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(83), "{a:?}");
+        let m = scale_manager();
+        m.set_geometry(0.3, 0.9);
+        let a = m.tick_at(h.clone(), t, false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(71), "{a:?}");
+        m.current_zones(h);
+        assert_eq!(m.current_melody_octave_shift(), 0);
+    }
+
+    #[test]
+    fn a_wider_rest_hole_rests_a_hand_the_standard_wheel_plays() {
+        let t = scale_tables();
+        // Radius 0.40 is outside the built-in rest hole (0.36)…
+        let (x, y) = polar(90.0, 0.40);
+        let melody = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let m = scale_manager();
+        let a = m.tick_at(melody.clone(), t.clone(), false, false, 0.0);
+        assert!(a.iter().any(is_on), "{a:?}");
+        assert!(!m.current_zones(melody.clone()).melody_resting);
+        // …and inside a 0.45 one: the melody hand rests.
+        let m = scale_manager();
+        m.set_geometry(0.45, 0.80);
+        m.tick_at(melody.clone(), t.clone(), false, false, 0.0);
+        let z = m.current_zones(melody);
+        assert!(z.melody_resting);
+        assert_eq!(m.current_melody_octave_shift(), 0);
+
+        // The chord hand too, in both wheel layouts.
+        for layout in [Layout::Scale, Layout::Split] {
+            let (x, y) = polar(270.0, 0.40);
+            let chord = HandsState { left: Some(hand(x, y, 0.0)), right: None };
+            let m = scale_manager();
+            m.set_layout(layout);
+            assert!(!m.current_zones(chord.clone()).chord_resting);
+            m.set_geometry(0.45, 0.80);
+            assert!(m.current_zones(chord).chord_resting);
+        }
+
+        // A smaller rest hole plays where the built-in wheel rests.
+        let (x, y) = polar(90.0, 0.30);
+        let melody = HandsState { left: None, right: Some(hand(x, y, 0.0)) };
+        let m = scale_manager();
+        assert!(m.current_zones(melody.clone()).melody_resting);
+        m.set_geometry(0.26, 0.70);
+        assert!(!m.current_zones(melody).melody_resting);
+    }
+
+    #[test]
+    fn chord_octave_rim_follows_the_instrument_geometry() {
+        let t = scale_tables();
+        // Left arc, 4 wedges of 45°: 312° is the top half of wedge 1 (degree 4, V7).
+        let (x, y) = polar(312.0, 0.75);
+        let h = HandsState { left: Some(hand(x, y, 0.9)), right: None };
+        // Built-in rim at 0.80: radius 0.75 is still the base octave.
+        let m = scale_manager();
+        m.set_zone_degrees(vec![0, 4, 5, 3]);
+        let a = m.tick_at(h.clone(), t.clone(), false, false, 0.0);
+        assert!(a.contains(&ChordMelodyAction::PadOn { midi_notes: vec![55, 59, 62, 65], degree: 4 }), "{a:?}");
+        assert_eq!(m.current_octave_shift(), 0);
+        // A rim at 0.70: the same hand lifts the chord an octave.
+        let m = scale_manager();
+        m.set_zone_degrees(vec![0, 4, 5, 3]);
+        m.set_geometry(0.36, 0.70);
+        let a = m.tick_at(h, t, false, false, 0.0);
+        assert!(a.contains(&ChordMelodyAction::PadOn { midi_notes: vec![67, 71, 74, 77], degree: 4 }), "{a:?}");
+        assert_eq!(m.current_octave_shift(), 1);
+    }
+
+    #[test]
+    fn melody_octave_band_off_keeps_the_scale_layout_rim_at_the_base_octave() {
+        let t = scale_tables();
+        let (x, y) = polar(3.0, 0.9);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let m = scale_manager();
+        m.set_melody_octave_band(false);
+        let a = m.tick_at(h.clone(), t.clone(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(71), "{a:?}");
+        m.current_zones(h.clone());
+        assert_eq!(m.current_melody_octave_shift(), 0);
+        // The chord side keeps its rim.
+        let (cx, cy) = polar(312.0, 0.95);
+        let m2 = scale_manager();
+        m2.set_melody_octave_band(false);
+        m2.set_zone_degrees(vec![0, 4, 5, 3]);
+        m2.tick_at(HandsState { left: Some(hand(cx, cy, 0.9)), right: None }, t.clone(), false, false, 0.0);
+        assert_eq!(m2.current_octave_shift(), 1);
+        // Back on: the rim shifts again.
+        m.set_melody_octave_band(true);
+        m.current_zones(h);
+        assert_eq!(m.current_melody_octave_shift(), 1);
+    }
+
+    #[test]
+    fn split_layout_melody_never_shifts_whatever_the_band_flag() {
+        // The Split layout has no note rim (a chord-tone wheel with a rim runs in the Scale layout).
+        let m = ChordMelodyModeManager::new();
+        m.set_layout(Layout::Split);
+        m.set_aspects(0.5, 0.5);
+        m.set_melody_octave_band(true);
+        let (x, y) = polar(5.0, 0.95);
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let a = m.tick_at(h.clone(), seventh_tables(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(83), "{a:?}");
+        m.current_zones(h);
+        assert_eq!(m.current_melody_octave_shift(), 0);
+    }
+
+    #[test]
+    fn scale_layout_with_chord_tone_lanes_shifts_the_rim() {
+        // A chord-tone wheel with `octave_band: true`: twelve lanes in the Scale layout.
+        let m = scale_manager();
+        let (x, y) = polar(3.0, 0.9); // wedge 0 of 12 (15° each), top half → +1
+        let h = HandsState { left: None, right: Some(hand(x, y, 0.95)) };
+        let a = m.tick_at(h, seventh_tables(), false, false, 0.0);
+        assert_eq!(melody_on_midi(&a), Some(95), "{a:?}");
     }
 
     // ---- chord voicing: the melody fans 12 lanes with 7ths (iOS 1.0.2, #108) ----

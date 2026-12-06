@@ -47,9 +47,16 @@ object WheelGeometry {
         return (t * count).toInt().coerceIn(0, count - 1)
     }
 
-    /** iOS `splitOctaveShift(side:angle:radius:wedgeIndex:count:)`. */
-    fun splitOctaveShift(side: Side, angle: Double, radius: Double, wedgeIndex: Int, count: Int): Int {
-        if (radius < SPLIT_OCTAVE_BAND_THRESHOLD || count <= 0) return 0
+    /**
+     * iOS `splitOctaveShift(side:angle:radius:wedgeIndex:count:)`. [octaveBandRadius] is the rim
+     * of the playing instrument file (1.0.3 `geometry.octaveBandRadius`); the default is the
+     * built-in wheels'.
+     */
+    fun splitOctaveShift(
+        side: Side, angle: Double, radius: Double, wedgeIndex: Int, count: Int,
+        octaveBandRadius: Double = SPLIT_OCTAVE_BAND_THRESHOLD,
+    ): Int {
+        if (radius < octaveBandRadius || count <= 0) return 0
         val a = wrap(angle)
         val offsetFromTop = when (side) {
             Side.LEFT -> if (a >= 180 && a < 360) 360.0 - a else return 0
@@ -60,8 +67,12 @@ object WheelGeometry {
         return if (within < wedgeLen / 2) 1 else -1
     }
 
-    /** Wheel radius in px for a view of [width]×[height] (iOS: shorter half-dimension × fraction). */
-    fun splitOuterRadius(width: Float, height: Float): Float = min(width, height) / 2f * SPLIT_RADIUS_FRACTION.toFloat()
+    /**
+     * Wheel radius in px for a view of [width]×[height] (iOS: shorter half-dimension × fraction).
+     * [radius] is the instrument file's `surface.radius` (1.0.3); the default is the built-in wheels'.
+     */
+    fun splitOuterRadius(width: Float, height: Float, radius: Double = SPLIT_RADIUS_FRACTION): Float =
+        min(width, height) / 2f * radius.toFloat()
 
     /** Point → (angle clockwise from top, radius as a fraction of [outerR], unclamped). */
     fun polarOf(x: Float, y: Float, cx: Float, cy: Float, outerR: Float): Pair<Double, Double> {
@@ -75,24 +86,30 @@ object WheelGeometry {
      * iOS `SplitTouchUIView.zone(at:)`. Null inside the rest hole or with no geometry.
      * [melodyOctaveBand] (Scale mode only, iOS 1.0.2 #106): the notes side has the same outer
      * up/down band as the chords, so a touch there reports octave ±1.
+     *
+     * 1.0.3: the wheel's radii come from the playing instrument file ([wheelRadius],
+     * [restRadius], [octaveBandRadius]; iOS `SplitTouchUIView.geometry`), and [melodyOctaveBand]
+     * is the file's `notes.octave_band`. The defaults are the built-in wheels'.
      */
     fun splitZoneForPoint(
         x: Float, y: Float, width: Float, height: Float,
         zoneCount: Int, melodyCount: Int, swapHands: Boolean, melodyOctaveBand: Boolean = false,
+        wheelRadius: Double = SPLIT_RADIUS_FRACTION, restRadius: Double = SPLIT_DEADZONE,
+        octaveBandRadius: Double = SPLIT_OCTAVE_BAND_THRESHOLD,
     ): Zone? {
-        val outerR = splitOuterRadius(width, height)
+        val outerR = splitOuterRadius(width, height, wheelRadius)
         if (outerR <= 0f) return null
         val (deg, raw) = polarOf(x, y, width / 2f, height / 2f, outerR)
         val radius = min(1.0, raw)
-        if (radius < SPLIT_DEADZONE) return null
+        if (radius < restRadius) return null
         val cs = chordSide(swapHands)
         splitWedgeIndex(cs, deg, zoneCount)?.let { wedge ->
-            return Zone.Chord(ChordSubzone(wedge, splitOctaveShift(cs, deg, radius, wedge, zoneCount)))
+            return Zone.Chord(ChordSubzone(wedge, splitOctaveShift(cs, deg, radius, wedge, zoneCount, octaveBandRadius)))
         }
         val ms = melodySide(swapHands)
         splitWedgeIndex(ms, deg, melodyCount)?.let { wedge ->
             // Inverted so the top of the arc is the highest pitch.
-            val octave = if (melodyOctaveBand) splitOctaveShift(ms, deg, radius, wedge, melodyCount) else 0
+            val octave = if (melodyOctaveBand) splitOctaveShift(ms, deg, radius, wedge, melodyCount, octaveBandRadius) else 0
             return Zone.Melody(melodyCount - 1 - wedge, octave)
         }
         return null
@@ -132,14 +149,17 @@ object WheelGeometry {
      * `wheel-chord-i`) then per melody lane ("Note Y", `wheel-note-i`), centred on the base
      * band at radius `outerR·(deadzone + octave band)/2`, sized `π·r/count` clamped to
      * [minSize]…[maxSize] (22…44 pt on iOS). Sizes and positions are in px.
+     * 1.0.3: the radii are the playing instrument file's (defaults: the built-in wheels').
      */
     fun splitAccessibleWedges(
         width: Float, height: Float, chordLabels: List<String>, melodyLabels: List<String>, swapHands: Boolean,
         minSize: Float, maxSize: Float,
+        wheelRadius: Double = SPLIT_RADIUS_FRACTION, restRadius: Double = SPLIT_DEADZONE,
+        octaveBandRadius: Double = SPLIT_OCTAVE_BAND_THRESHOLD,
     ): List<AccessibleWedge> {
-        val outerR = splitOuterRadius(width, height)
+        val outerR = splitOuterRadius(width, height, wheelRadius)
         if (outerR <= 0f) return emptyList()
-        val radius = outerR * ((SPLIT_DEADZONE + SPLIT_OCTAVE_BAND_THRESHOLD) / 2).toFloat()
+        val radius = outerR * ((restRadius + octaveBandRadius) / 2).toFloat()
         val cx = width / 2f
         val cy = height / 2f
         fun size(count: Int) = (Math.PI.toFloat() * radius / count).coerceIn(minSize, maxSize)
