@@ -146,6 +146,7 @@ extension ContentView {
         showDrafts || showLoops || showSetups || showInstruments || lockedSound != nil || reviewingDraft != nil
             || homeUI.showStore || homeUI.showInstrumentImporter || soundError != nil || linkedComments != nil
             || linkedPerformance != nil || linkedChallenge != nil || jamInvitation != nil
+            || aiSongs.libraryPresented || aiSongs.linkAlert != nil
     }
 
     /// The notice shown after a draft's post finished or failed while its sheet was closed. In regular width
