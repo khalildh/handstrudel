@@ -68,14 +68,11 @@ extension IPadSmokeTests {
         XCTAssertEqual(app.state, .runningForeground)
     }
 
-    /// A tap outside a popover closes it (a dialog shown as a popover has no Cancel button).
+    /// A tap outside a popover closes it (a dialog shown as a popover has no Cancel button). The tap goes to
+    /// the window's leading edge, outside both the loop shelf's form sheet and the popover; the centre of the
+    /// "PopoverDismissRegion" element can fall inside the sheet, where it closes nothing.
     private func dismissPopover() {
-        let region = app.otherElements["PopoverDismissRegion"].firstMatch
-        if region.waitForExistence(timeout: 2) {
-            region.tap()
-        } else {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.03, dy: 0.97)).tap()
-        }
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
         Thread.sleep(forTimeInterval: 0.8)
     }
 }

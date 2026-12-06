@@ -100,6 +100,13 @@ extension ScreenshotSuite {
         shot("Update-Banner")
     }
 
+    /// Launch arguments and environment that drop the remote config cached by test92 and test93 and serve an
+    /// empty one, so the update banner or blocker of those tests does not cover the screens after them.
+    static let noRemoteUpdate: (arguments: [String], environment: [String: String]) = (
+        ["--reset-remote-content"],
+        ["HANDSTRUDEL_REMOTE_CONFIG_FIXTURE": "[]", "HANDSTRUDEL_INSTRUMENT_CATALOG_FIXTURE": "[]"]
+    )
+
     func test93_UpdateRequired() {
         launch(["--reset-remote-content"], environment: [
             "HANDSTRUDEL_REMOTE_CONFIG_FIXTURE": """
@@ -109,11 +116,15 @@ extension ScreenshotSuite {
         ])
         guard expect(element("update-required"), "the update blocker", timeout: 10) else { return }
         shot("Update-Required")
+        // Leave the app as the next screens expect it: no blocker.
+        launch(Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
+        XCTAssertTrue(element("start-button").waitForExistence(timeout: 10), "Music home without the blocker")
     }
 
     /// Make an instrument on the stage (the panel is home's; its slot on the canvas is the stage's).
     func test94_MakeInstrument() {
-        launch(["--force-ai-instruments", "--reset-studio-input", "--uitest-camera-denied"])
+        launch(["--force-ai-instruments", "--reset-studio-input", "--uitest-camera-denied"] + Self.noRemoteUpdate.arguments,
+               environment: Self.noRemoteUpdate.environment)
         guard startSession() else { return }
         guard tap(element("make-instrument-button"), "make-instrument-button") else { return }
         guard expect(element("make-instrument-panel"), "the make-an-instrument panel") else { return }
@@ -133,13 +144,13 @@ extension ScreenshotSuite {
     /// app inside the real window).
     func test96_NarrowWindows() throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Window sizes are an iPad matter.")
-        launch(["--uitest-window=375x812"])
+        launch(["--uitest-window=375x812"] + Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
         guard expect(element("start-button"), "Music home in a 375 pt window") else { return }
         shot("W375-Music-Home")
-        launch(["--uitest-window=320x480"])
+        launch(["--uitest-window=320x480"] + Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
         guard expect(element("start-button"), "Music home in a 320 x 480 window") else { return }
         shot("W320-Music-Home")
-        launch(["--uitest-window=700x600"])
+        launch(["--uitest-window=700x600"] + Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
         guard expect(element("start-button"), "Music home in a 700 x 600 window") else { return }
         shot("W700-Music-Home")
     }
