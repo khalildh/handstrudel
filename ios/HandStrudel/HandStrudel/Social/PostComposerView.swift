@@ -80,8 +80,9 @@ struct PostComposerView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    // The clip's real shape in every width (docs/ipad-native.md, 1.12 item 3); a phone take is 9:19.5.
                     VideoPlayer(player: player)
-                        .aspectRatio(layout.isRegular ? (clipAspect ?? 9 / 19.5) : 9 / 19.5, contentMode: .fit)
+                        .aspectRatio(clipAspect ?? 9 / 19.5, contentMode: .fit)
                         .clipShape(RoundedRectangle(cornerRadius: 14))
                         .frame(maxHeight: 360)
 

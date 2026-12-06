@@ -161,6 +161,7 @@ struct DailySoundCard: View {
                     ForEach(payload.takes.prefix(takeThumbnailCount)) { take in
                         Button { watching = take } label: { DailyTakeThumbnail(video: take) }
                             .buttonStyle(.plain)
+                            .hoverLift()
                             .accessibilityLabel("Take by @\(take.username ?? "creator")")
                     }
                     Spacer(minLength: 0)

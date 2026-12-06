@@ -153,6 +153,7 @@ struct FeedSoundRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverHighlight(Capsule())
         .accessibilityLabel("Sound: \(text)")
         .accessibilityHint("Opens the sound page")
         .accessibilityIdentifier("feed-sound-options")
@@ -457,6 +458,7 @@ private struct SoundTakeTile: View {
                 .clipShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
+        .hoverLift()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(.isButton)

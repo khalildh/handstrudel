@@ -189,8 +189,10 @@ struct ProfileView: View {
         .sheet(isPresented: $showSignIn) { SignInView(auth: auth).socialFormSheet() }
         .sheet(isPresented: $showBlocked) { BlockedUsersView(auth: auth).socialFormSheet() }
         .anchoredPresentation(to: layout.isRegular ? "account-appearance" : nil) { source in
-            // Regular: a popover on the settings row. Compact: today's sheet.
-            source.adaptivePopover(isPresented: $showAppearance, size: CGSize(width: 360, height: 460)) {
+            // Regular: a popover beside the settings row, opening into the free space to its right (the row sits
+            // low in the leading column, so a popover below it would be squeezed). Compact: today's sheet.
+            source.adaptivePopover(isPresented: $showAppearance, size: CGSize(width: 360, height: 460),
+                                   arrowEdge: .leading) {
                 StudioThemePicker()
             }
         }
@@ -796,6 +798,7 @@ struct CreatorPortfolio: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverLift()
         .accessibilityLabel("Watch \(clipTitle(video))" + (creditCreator ? video.username.map { " by @\($0)" } ?? "" : ""))
         .accessibilityValue(tileAccessibilityValue(video))
     }
