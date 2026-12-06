@@ -917,7 +917,8 @@ extension ContentView {
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
-                .padding(.bottom, 16)
+                // Above the software keyboard, which covers the bottom of the canvas; the canvas does not move.
+                .padding(.bottom, 16 + max(0, canvas.maxY - (stageUI.keyboardTop ?? .infinity)))
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
             .stageHUDFrame(canvas)
