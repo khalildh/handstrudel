@@ -1,5 +1,6 @@
 package com.handstrudel.ui.store
 
+import com.handstrudel.remote.RemoteValues
 import com.handstrudel.store.Entitlements
 import com.handstrudel.store.LockedSoundOffer
 import com.handstrudel.store.ProductIds
@@ -150,6 +151,37 @@ fun proCardState(ownsPro: Boolean, hasProAccess: Boolean): ProCardState = when {
     hasProAccess -> ProCardState.INCLUDED
     else -> ProCardState.AVAILABLE
 }
+
+// 1.0.3 (#114, owner remote): the Pro card's title, bullets and note are remote copy
+// (`store.pro_title`, `store.pro_features`, `store.pro_note`; iOS `StoreView.proCard`). The
+// defaults are the 1.0.2 card. The "One-time" tag, prices and buttons never come from remote
+// config.
+
+/** The icon of a Pro bullet, by position (iOS `proFeatureIcons(count:)`). */
+enum class ProFeatureIcon {
+    /** `pianokeys`. */
+    PIANO_KEYS,
+    /** `music.quarternote.3`. */
+    QUARTER_NOTE_TRIPLET,
+    /** `arrow.triangle.2.circlepath`. */
+    CIRCULAR_ARROWS,
+    /** `square.stack.3d.up`. */
+    SQUARE_STACK,
+    /** `checkmark`: bullets 5 and 6, which only remote copy can add. */
+    CHECKMARK,
+}
+
+data class ProCardCopy(val title: String, val features: List<Pair<ProFeatureIcon, String>>, val note: String?)
+
+private val PRO_FEATURE_ICONS = listOf(
+    ProFeatureIcon.PIANO_KEYS, ProFeatureIcon.QUARTER_NOTE_TRIPLET, ProFeatureIcon.CIRCULAR_ARROWS, ProFeatureIcon.SQUARE_STACK,
+)
+
+fun proCardCopy(values: RemoteValues): ProCardCopy = ProCardCopy(
+    title = values.proTitle,
+    features = values.proFeatures.mapIndexed { index, text -> (PRO_FEATURE_ICONS.getOrNull(index) ?: ProFeatureIcon.CHECKMARK) to text },
+    note = values.proNote,
+)
 
 /** `Unlock Pro` is the filled button unless the store was opened for HandStrudel+. */
 fun isProButtonProminent(highlight: StoreOffer?): Boolean = highlight != StoreOffer.PLUS
