@@ -77,8 +77,11 @@ extension ScreenshotSuite {
         let matches = app.buttons.matching(NSPredicate(format: "label == %@", label))
         let deadline = Date().addingTimeInterval(timeout)
         repeat {
-            if let item = matches.allElementsBoundByIndex.first(where: {
-                $0.exists && $0.isHittable && !$0.frame.equalTo(openerFrame)
+            // Not `isHittable`: a toolbar menu's button reports no activation point while its menu is open.
+            let candidates = matches.allElementsBoundByIndex.filter { $0.exists }
+            print("SOCIAL-MENU \(label): opener \(openerFrame), items \(candidates.map(\.frame))")
+            if let item = candidates.first(where: {
+                !$0.frame.isEmpty && !$0.frame.contains(CGPoint(x: openerFrame.midX, y: openerFrame.midY))
             }) {
                 item.tap()
                 return true
@@ -143,7 +146,7 @@ extension ScreenshotSuite {
             guard tapMenuItem("Share video", openedFrom: share) else { return }
         }
         let appeared = expectShareSheet()
-        shot("Feed-Share", settle: 1)
+        shot("Feed-Share", settle: 2.5)
         guard appeared else { return }
         dismissPopoverOrSheet()
     }
@@ -211,10 +214,14 @@ extension ScreenshotSuite {
         let share = app.navigationBars.buttons["Share video"].firstMatch
         guard tap(share, "the toolbar's share control") else { return }
         if app.buttons["Challenge a friend"].waitForExistence(timeout: 2) {
-            guard tapMenuItem("Share video", openedFrom: share) else { return }
+            guard tapMenuItem("Share video", openedFrom: share) else {
+                shot("Performance-Detail-Share", settle: 0.5)
+                return
+            }
         }
-        guard expectShareSheet() else { return }
+        let appeared = expectShareSheet()
         shot("Performance-Detail-Share", settle: 1)
+        guard appeared else { return }
         dismissPopoverOrSheet()
     }
 
@@ -243,8 +250,10 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(environment: ["HANDSTRUDEL_TEST_OPEN_URL": "handstrudel://comments/30000000-0000-0000-0000-000000000001"],
                fixture: true)
-        guard expect(app.staticTexts["Which octave?"], "the linked comments", timeout: 15) else { return }
+        let comments = app.staticTexts["Which octave?"]
+        let appeared = comments.waitForExistence(timeout: 15)
         shot("Deep-Link-Comments", settle: 1)
+        XCTAssertTrue(appeared, "the linked comments did not appear")
     }
 
     /// Username setup with the invite field (`--uitest-invite-setup`, no account needed).
