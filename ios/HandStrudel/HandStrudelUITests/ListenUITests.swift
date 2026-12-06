@@ -82,8 +82,12 @@ final class ListenUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Refresh feed"].waitForExistence(timeout: 5))
         XCTAssertFalse(element("listen-options-item").exists, "no Listen item in the feed options")
         app.buttons["Refresh feed"].tap()
+        // The menu must be gone before the tab bar can take a tap.
+        XCTAssertTrue(app.buttons["Refresh feed"].waitForNonExistence(timeout: 5))
 
-        element("tab-account").tap()
+        let account = element("tab-account")
+        XCTAssertTrue(account.waitForExistence(timeout: 5))
+        account.tap()
         let gear = app.buttons["Account settings"]
         XCTAssertTrue(gear.waitForExistence(timeout: 10))
         gear.tap()
