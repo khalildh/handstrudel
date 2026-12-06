@@ -78,6 +78,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.app.Funnel
 import com.handstrudel.app.LocalAppServices
+import com.handstrudel.remote.RemoteKeys
 import com.handstrudel.store.ProductIds
 import com.handstrudel.store.PurchaseResult
 import com.handstrudel.store.StoreCopy
@@ -347,14 +348,20 @@ private fun PurchasesUnavailable(palette: StudioPalette) {
 @Composable
 private fun ProCard(product: StoreProduct?, state: ProCardState, highlight: StoreOffer?, buttons: BuyButtons) {
     val price = product?.displayPrice
+    // Title, bullets and the optional note are remote-config copy (`store.pro_*`); the defaults
+    // are the copy this build ships with. Prices always come from the store.
+    val remote by RemoteKeys.values.collectAsState()
+    val copy = proCardCopy(remote)
+    val palette = LocalStudioPalette.current
     OfferCard(featured = isCardFeatured(StoreOffer.PRO, highlight), tag = "store-pro") {
-        CardHeader(title = "Pro", tag = "One-time", price = price)
-        Features(
-            StudioIcons.PianoKeys to "128 instruments",
-            StudioIcons.MusicQuarterNote3 to "Every scale, from modes to exotic",
-            StudioIcons.ArrowTriangle2Circlepath to "Every chord progression",
-            StudioIcons.SquareStack to "Every preset and drum pack",
-        )
+        CardHeader(title = copy.title, tag = "One-time", price = price)
+        Features(*copy.features.map { (icon, text) -> icon.vector to text }.toTypedArray())
+        copy.note?.let { note ->
+            Text(
+                note, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.accent,
+                modifier = Modifier.testTag("store-pro-note"),
+            )
+        }
         when (state) {
             ProCardState.OWNED -> Status("You own Pro", "store-pro-owned")
             ProCardState.INCLUDED -> {
@@ -544,6 +551,15 @@ private fun CardHeader(title: String, tag: String, price: String?) {
         }
     }
 }
+
+private val ProFeatureIcon.vector: ImageVector
+    get() = when (this) {
+        ProFeatureIcon.PIANO_KEYS -> StudioIcons.PianoKeys
+        ProFeatureIcon.QUARTER_NOTE_TRIPLET -> StudioIcons.MusicQuarterNote3
+        ProFeatureIcon.CIRCULAR_ARROWS -> StudioIcons.ArrowTriangle2Circlepath
+        ProFeatureIcon.SQUARE_STACK -> StudioIcons.SquareStack
+        ProFeatureIcon.CHECKMARK -> StudioIcons.Checkmark
+    }
 
 @Composable
 private fun Features(vararg items: Pair<ImageVector, String>) {
