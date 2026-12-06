@@ -4,6 +4,8 @@ import SwiftUI
 enum ListenPostSheetState: Equatable {
     case loading
     case failed
+    /// Nobody is signed in, so there is no owner to load the post for.
+    case signedOut
     /// Play-alongs carry another creator's backing and are never tracks.
     case playAlong
     /// The account setting is off, so no post is in Listen.
@@ -45,6 +47,10 @@ struct ListenPostSheet: View {
                         Text(ListenText.errorBody)
                         Button(ListenText.tryAgain) { Task { await load() } }
                     }
+                case .signedOut:
+                    Section {
+                        Text(ListenText.settingsSignedOut)
+                    }
                 case .playAlong:
                     Section {
                         Text(ListenText.postPlayAlong)
@@ -81,7 +87,7 @@ struct ListenPostSheet: View {
 
     private func load() async {
         guard let user = auth.userId else {
-            state = .failed
+            state = .signedOut
             return
         }
         do {

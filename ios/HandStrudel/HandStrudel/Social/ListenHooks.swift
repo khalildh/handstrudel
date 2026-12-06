@@ -43,6 +43,33 @@ enum ListenHooks {
         }
     }
 
+    /// The gates the hooks' bodies use, so tests can check them without rendering views.
+    static func showsEntryPoints(_ config: RemoteConfig) -> Bool { config.listenEnabled }
+
+    static func showsSettingsRow(_ config: RemoteConfig) -> Bool { config.listenCreatorControls }
+
+    /// Only a post that can be a track gets the item: a hidden post is never in Listen (D1).
+    static func showsPostItem(for video: Video, config: RemoteConfig) -> Bool {
+        config.listenCreatorControls && video.hidden != true
+    }
+
+    /// The header icon is dropped at accessibility text sizes in compact width, where the
+    /// header row has no room for it; the labelled options-menu item still opens Listen.
+    static func showsHeaderIcon(typeSize: DynamicTypeSize, sizeClass: UserInterfaceSizeClass?) -> Bool {
+        !(typeSize.isAccessibilitySize && sizeClass == .compact)
+    }
+
+    /// What Listen changed, applied to the feed when it closes: likes, and reported posts and
+    /// blocked creators removed the way the feed's own Report and Block remove them.
+    static func apply(_ changes: ListenCloseChanges, to model: FeedModel) {
+        applyLikes(changes.likes, to: &model.videos)
+        for creator in changes.blockedCreators { model.removeBlockedAuthor(creator) }
+        guard !changes.reported.isEmpty else { return }
+        let currentID = model.currentVideoID
+        model.videos.removeAll { changes.reported.contains($0.id) }
+        model.current = model.videos.firstIndex(where: { $0.id == currentID }) ?? min(model.current, max(model.videos.count - 1, 0))
+    }
+
     /// Likes made in Listen, applied to a host's loaded posts when Listen closes.
     static func applyLikes(_ changes: [UUID: ListenLikeChange], to videos: inout [Video]) {
         guard !changes.isEmpty else { return }
@@ -60,7 +87,7 @@ extension View {
     /// after Listen has closed; nil hides those buttons.
     @MainActor
     func listenHost(id: String, auth: AuthManager, onStart: ((PerformanceStart) -> Void)?,
-                    onListenClose: (([UUID: ListenLikeChange]) -> Void)? = nil) -> some View {
+                    onListenClose: ((ListenCloseChanges) -> Void)? = nil) -> some View {
         modifier(ListenHostModifier(id: id, auth: auth, onStart: onStart, onListenClose: onListenClose))
     }
 }
@@ -70,10 +97,10 @@ struct ListenHostModifier: ViewModifier {
     let id: String
     @ObservedObject var auth: AuthManager
     let onStart: ((PerformanceStart) -> Void)?
-    let onListenClose: (([UUID: ListenLikeChange]) -> Void)?
+    let onListenClose: ((ListenCloseChanges) -> Void)?
 
     init(id: String, auth: AuthManager, onStart: ((PerformanceStart) -> Void)?,
-         onListenClose: (([UUID: ListenLikeChange]) -> Void)?) {
+         onListenClose: ((ListenCloseChanges) -> Void)?) {
         self.id = id
         self.auth = auth
         self.onStart = onStart
@@ -83,7 +110,7 @@ struct ListenHostModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .fullScreenCover(isPresented: coverBinding, onDismiss: {
-                let changes = presence.takeLikeChanges()
+                let changes = presence.takeCloseChanges()
                 if !changes.isEmpty { onListenClose?(changes) }
                 presence.coverDidDismiss()
             }) {
@@ -120,6 +147,8 @@ struct ListenOpenButton: View {
     enum Style { case icon, menuItem }
 
     @ObservedObject var config = RemoteConfig.shared
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let host: String
     @ObservedObject var auth: AuthManager
     let beforeOpen: () -> Void
@@ -133,15 +162,17 @@ struct ListenOpenButton: View {
     }
 
     var body: some View {
-        if config.listenEnabled {
+        if ListenHooks.showsEntryPoints(config) {
             switch style {
-            case .icon:
+            case .icon where ListenHooks.showsHeaderIcon(typeSize: typeSize, sizeClass: sizeClass):
                 Button(action: open) {
                     Image(systemName: "headphones").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel(ListenText.openButtonLabel)
                 .accessibilityIdentifier("listen-open")
+            case .icon:
+                EmptyView()
             case .menuItem:
                 Button(action: open) {
                     Label(ListenText.openButtonLabel, systemImage: "headphones")
@@ -172,7 +203,7 @@ struct ListenPlayTracksButton: View {
     }
 
     var body: some View {
-        if config.listenEnabled {
+        if ListenHooks.showsEntryPoints(config) {
             Button {
                 ListenPresence.shared.open(.creator(creator, username: username), host: host, viewer: auth.userId)
             } label: {
@@ -190,7 +221,7 @@ struct ListenPostMenuItem: View {
     let host: String
 
     var body: some View {
-        if config.listenCreatorControls {
+        if ListenHooks.showsPostItem(for: video, config: config) {
             Button {
                 ListenPresence.shared.openPostSheet(video, host: host)
             } label: {
@@ -206,7 +237,7 @@ struct ListenSettingsRow: View {
     let host: String
 
     var body: some View {
-        if config.listenCreatorControls {
+        if ListenHooks.showsSettingsRow(config) {
             Button {
                 ListenPresence.shared.openSettings(host: host)
             } label: {

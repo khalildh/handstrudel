@@ -52,6 +52,9 @@ enum ListenText {
     static let settingsToggle = "Include my posts in Listen"
     static let settingsFooter = "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
     static let saveFailed = "Couldn't save. Try again."
+    // App strings reused in Listen (not in the contract).
+    static let settingsSignedOut = "Sign in to include your posts in Listen."
+    static let followSignInReason = "Sign in to follow this creator."
 
     /// Every string by its contract id, for the contract test.
     static let all: [String: String] = [
@@ -389,6 +392,8 @@ final class ListenFixtureService: ListenServicing {
     var postStates: [UUID: ListenPostState] = [:]
     var failWrites = false
     private(set) var calls: [String] = []
+    /// The cursors next-page requests were sent with.
+    private(set) var cursors: [ListenCursor] = []
 
     init(tracks: [ListenTrack], off: Bool = false) {
         pages = tracks
@@ -406,6 +411,7 @@ final class ListenFixtureService: ListenServicing {
 
     func tracks(_ request: ListenPageRequest) async throws -> [ListenTrack] {
         calls.append("tracks:\(request.mode.rawValue)\(request.after == nil ? "" : ":after")")
+        if let after = request.after { cursors.append(after) }
         if off { throw ListenError.off }
         // One page: everything after the first page is empty.
         guard request.after == nil else { return [] }

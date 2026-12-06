@@ -26,6 +26,7 @@ struct ListenSettingsForm: View {
     @State private var loaded = false
     @State private var alert: String?
     @State private var saveTask: Task<Void, Never>?
+    @State private var signIn = false
 
     var body: some View {
         Form {
@@ -39,7 +40,8 @@ struct ListenSettingsForm: View {
                 }
             } else {
                 Section {
-                    Text("Sign in to include your posts in Listen.")
+                    Text(ListenText.settingsSignedOut)
+                    Button(ListenText.signIn) { signIn = true }
                 }
             }
         }
@@ -51,6 +53,7 @@ struct ListenSettingsForm: View {
             Text(ListenText.errorBody)
         }
         .task(id: auth.userId) { await load() }
+        .sheet(isPresented: $signIn) { SignInView(auth: auth, reason: ListenText.settingsSignedOut) }
     }
 
     private func load() async {

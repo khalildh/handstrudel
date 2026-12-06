@@ -147,7 +147,10 @@ final class ListenUITests: XCTestCase {
         XCTAssertTrue(element("listen-close").waitForNonExistence(timeout: 10), "a link closes Listen first")
         XCTAssertFalse(element("listen-mini").exists)
         XCTAssertFalse(element("listen-player").exists)
-        // Offline, the link's post can't load: the app's own alert shows, so the link was handled.
-        XCTAssertTrue(app.alerts.firstMatch.waitForExistence(timeout: 15), "the link is handled after Listen closes")
+        // Offline, the linked post can't load, so the link's own alert shows: the link was routed
+        // after Listen closed.
+        let linkFailed = app.alerts.staticTexts
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Couldn't open this link")).firstMatch
+        XCTAssertTrue(linkFailed.waitForExistence(timeout: 15), "the link is handled after Listen closes")
     }
 }

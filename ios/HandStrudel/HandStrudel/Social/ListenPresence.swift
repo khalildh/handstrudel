@@ -46,6 +46,9 @@ final class ListenList: ObservableObject, ListenQueueSource {
     private let pageSize: Int
     private let viewer: () -> UUID?
     private var generation = 0
+    /// The keyset cursor after the last row the server sent, kept as it arrived: likes made in
+    /// Listen change a row's `likeCount`, and a cursor built from the edited row would skip rows.
+    private var nextCursor: ListenCursor?
 
     init(key: ListenListKey, service: ListenServicing, pageSize: Int, viewer: @escaping () -> UUID?) {
         self.key = key
@@ -87,6 +90,7 @@ final class ListenList: ObservableObject, ListenQueueSource {
                 guard request == generation else { return }
             }
             tracks = Self.merge([], page)
+            nextCursor = page.last.map { ListenCursor(after: $0, mode: key.mode) }
             hasMore = page.count >= pageSize
             noFollows = none
             phase = .loaded
@@ -102,15 +106,15 @@ final class ListenList: ObservableObject, ListenQueueSource {
     }
 
     func loadMore() async {
-        guard hasMore, !loadingMore, phase == .loaded, let last = tracks.last else { return }
+        guard hasMore, !loadingMore, phase == .loaded, let cursor = nextCursor else { return }
         let request = generation
         loadingMore = true
         do {
             let page = try await service.tracks(ListenPageRequest(mode: key.mode, creator: key.creator,
-                                                                  after: ListenCursor(after: last, mode: key.mode),
-                                                                  limit: pageSize))
+                                                                  after: cursor, limit: pageSize))
             guard request == generation else { return }
             tracks = Self.merge(tracks, page)
+            if let last = page.last { nextCursor = ListenCursor(after: last, mode: key.mode) }
             hasMore = page.count >= pageSize
             loadingMore = false
         } catch {
@@ -167,6 +171,17 @@ struct ListenLikeChange: Equatable {
     let count: Int
 }
 
+/// What Listen changed that the host's own lists should show once it closes: likes, and the
+/// posts reported and creators blocked inside Listen (removed as the feed's own Report and
+/// Block remove them).
+struct ListenCloseChanges: Equatable {
+    var likes: [UUID: ListenLikeChange] = [:]
+    var reported: Set<UUID> = []
+    var blockedCreators: Set<UUID> = []
+
+    var isEmpty: Bool { likes.isEmpty && reported.isEmpty && blockedCreators.isEmpty }
+}
+
 /// The owner's "Listen" post sheet, shown by the host it was opened from.
 struct ListenPostTarget: Identifiable {
     let host: String
@@ -204,6 +219,8 @@ final class ListenPresence: ObservableObject {
     private let defaults: UserDefaults
     private var lists: [ListenListKey: ListenList] = [:]
     private(set) var likeChanges: [UUID: ListenLikeChange] = [:]
+    private(set) var reportedIDs = Set<UUID>()
+    private(set) var blockedCreators = Set<UUID>()
     private var afterDismiss: [() -> Void] = []
     private var dismissing = false
     private var dismissToken = UUID()
@@ -261,10 +278,13 @@ final class ListenPresence: ObservableObject {
             if case .creator(let id, let username) = entry { push(id, username: username) }
             return
         }
+        // The cover is still animating out: presenting again now could be dropped by SwiftUI and
+        // leave Listen marked open with nothing on screen. The close finishes within 1.5 s.
+        guard !dismissing else { return }
         hostID = host
         isOff = false
         showsPlayer = false
-        dismissing = false
+        afterDismiss = []
         lists = [:]
         if case .creator(let id, let username) = entry {
             path = [ListenCreatorRoute(id: id, username: username)]
@@ -324,6 +344,8 @@ final class ListenPresence: ObservableObject {
     func markOff() {
         isOff = true
         showsPlayer = false
+        // A pushed creator screen would stay on top of the off state; go back to the root.
+        path = []
         player.stop()
     }
 
@@ -339,6 +361,14 @@ final class ListenPresence: ObservableObject {
     func takeLikeChanges() -> [UUID: ListenLikeChange] {
         let changes = likeChanges
         likeChanges = [:]
+        return changes
+    }
+
+    /// Everything the host should apply when Listen closes; cleared once taken.
+    func takeCloseChanges() -> ListenCloseChanges {
+        let changes = ListenCloseChanges(likes: takeLikeChanges(), reported: reportedIDs, blockedCreators: blockedCreators)
+        reportedIDs = []
+        blockedCreators = []
         return changes
     }
 
@@ -374,6 +404,7 @@ final class ListenPresence: ObservableObject {
     func report(_ track: ListenTrack, reason: FeedService.ReportReason) async throws {
         guard let user = viewer else { throw ListenError.signedOut }
         try await service.report(track.id, reason: reason, user: user)
+        reportedIDs.insert(track.id)
         removeEverywhere { $0.id == track.id }
     }
 
@@ -381,6 +412,7 @@ final class ListenPresence: ObservableObject {
         guard let user = viewer else { throw ListenError.signedOut }
         try await service.block(track.userId, user: user)
         let creator = track.userId
+        blockedCreators.insert(creator)
         removeEverywhere { $0.userId == creator }
     }
 

@@ -49,8 +49,10 @@ final class ListenTests: XCTestCase {
         }
     }
 
-    private func makePresence(_ service: ListenFixtureService, engine: FixturePlaybackEngine = FixturePlaybackEngine(),
+    // The engine defaults to nil: a default argument is evaluated outside the main actor.
+    private func makePresence(_ service: ListenFixtureService, engine: FixturePlaybackEngine? = nil,
                               pageSize: Int = 20) -> ListenPresence {
+        let engine = engine ?? FixturePlaybackEngine()
         let presence = ListenPresence(service: service, makeEngine: { engine }, defaults: defaults, pageSize: pageSize)
         presence.player.beforePlay = {}
         presence.isEnabled = { true }
@@ -432,6 +434,140 @@ final class ListenTests: XCTestCase {
         XCTAssertNil(presence.player.current)
     }
 
+    func testListenOffInCreatorModeShowsUnavailableAtTheRoot() async {
+        let service = ListenFixtureService(tracks: Self.tracks(2))
+        let presence = makePresence(service)
+        let creator = Self.tracks(1)[0].userId
+        presence.open(.creator(creator, username: "creator1"), host: "profile", viewer: nil)
+        XCTAssertEqual(presence.path.count, 1)
+        service.off = true
+        let list = presence.list(.creator(creator))
+        await list.refresh()
+        XCTAssertEqual(list.phase, .off)
+        XCTAssertTrue(presence.isOff)
+        XCTAssertTrue(presence.path.isEmpty, "the pushed creator screen goes, so the off state shows")
+    }
+
+    func testOpenWhileTheCoverIsStillGoingIsRefused() {
+        let presence = makePresence(ListenFixtureService(tracks: Self.tracks(2)))
+        presence.open(.browse, host: "feed", viewer: nil)
+        var ran = 0
+        XCTAssertTrue(presence.closeThen { ran += 1 })
+        presence.open(.browse, host: "feed", viewer: nil)
+        XCTAssertFalse(presence.isPresented, "no second presentation while the cover animates out")
+        presence.coverDidDismiss()
+        XCTAssertEqual(ran, 1)
+        presence.open(.browse, host: "feed", viewer: nil)
+        XCTAssertTrue(presence.isPresented)
+        presence.close()
+        presence.coverDidDismiss()
+        XCTAssertEqual(ran, 1, "an action queued by an earlier close runs once")
+    }
+
+    func testClosingListenReleasesThePlayer() async {
+        var made = 0
+        let presence = ListenPresence(service: ListenFixtureService(tracks: Self.tracks(2)),
+                                      makeEngine: { made += 1; return FixturePlaybackEngine() },
+                                      defaults: defaults, pageSize: 20)
+        presence.player.beforePlay = {}
+        presence.isEnabled = { true }
+        XCTAssertEqual(made, 0, "nothing is made until something plays")
+        presence.open(.browse, host: "feed", viewer: nil)
+        let list = presence.list(.segment(.top))
+        await list.refresh()
+        presence.play(list.tracks[0], in: list)
+        XCTAssertEqual(made, 1)
+        presence.close()
+        presence.coverDidDismiss()
+        presence.open(.browse, host: "feed", viewer: nil)
+        let again = presence.list(.segment(.top))
+        await again.refresh()
+        presence.play(again.tracks[0], in: again)
+        XCTAssertEqual(made, 2, "closing let go of the engine; the next play makes a new one")
+    }
+
+    func testReportsAndBlocksAreHandedToTheFeedWhenListenCloses() async throws {
+        let tracks = Self.tracks(3)
+        let presence = makePresence(ListenFixtureService(tracks: tracks))
+        presence.open(.browse, host: "feed", viewer: UUID())
+        let list = presence.list(.segment(.top))
+        await list.refresh()
+        try await presence.report(list.tracks[0], reason: .spam)
+        try await presence.block(tracks[1])
+        let changes = presence.takeCloseChanges()
+        XCTAssertEqual(changes.reported, [tracks[0].id])
+        XCTAssertEqual(changes.blockedCreators, [tracks[1].userId])
+        XCTAssertTrue(presence.takeCloseChanges().isEmpty)
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func video(_ track: ListenTrack) throws -> Video {
+            let row = """
+            {"id":"\(track.id)","user_id":"\(track.userId)","video_key":"v.mp4","thumb_key":"t.jpg",
+             "caption":"","like_count":0,"created_at":"2026-11-14T05:00:00Z"}
+            """
+            return try decoder.decode(Video.self, from: Data(row.utf8))
+        }
+        let model = FeedModel()
+        model.videos = try tracks.map(video)
+        model.current = 2
+        ListenHooks.apply(changes, to: model)
+        XCTAssertEqual(model.videos.map(\.id), [tracks[2].id], "the reported post and the blocked creator's posts go")
+        XCTAssertEqual(model.current, 0, "the feed stays on the post it showed")
+    }
+
+    func testTopPagesFromTheServersLikeCountAfterAnUnlike() async throws {
+        let liked = Self.tracks(2).map { track -> ListenTrack in
+            var copy = track
+            copy.likeCount = 1
+            copy.likedByMe = true
+            return copy
+        }
+        let service = ListenFixtureService(tracks: liked)
+        let presence = makePresence(service, pageSize: 2)
+        presence.open(.browse, host: "feed", viewer: UUID())
+        let list = presence.list(.segment(.top))
+        await list.refresh()
+        XCTAssertTrue(list.hasMore)
+        try await presence.toggleLike(list.tracks[1])
+        XCTAssertEqual(list.tracks[1].likeCount, 0)
+        await list.loadMore()
+        XCTAssertEqual(service.cursors, [ListenCursor(likes: 1, createdAt: liked[1].createdAt, id: liked[1].id)])
+    }
+
+    func testEntryPointsAndCreatorControlsAreHiddenByDefault() throws {
+        let config = RemoteConfig(appVersion: "1.0.3", installID: "2F6C9A7E-1B4D-4C11-9E0A-5D2B7C3E8F10", cacheURL: nil,
+                                  fetcher: RemoteFetcher(fetch: { _ in throw URLError(.notConnectedToInternet) }))
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        func video(hidden: Bool) throws -> Video {
+            let row = """
+            {"id":"\(UUID())","user_id":"\(UUID())","video_key":"v.mp4","thumb_key":"t.jpg",
+             "caption":"","like_count":0,"hidden":\(hidden),"created_at":"2026-11-14T05:00:00Z"}
+            """
+            return try decoder.decode(Video.self, from: Data(row.utf8))
+        }
+        let posted = try video(hidden: false)
+        let hidden = try video(hidden: true)
+        // The header button, options item and "Play tracks" (own and public profiles) share this gate.
+        XCTAssertFalse(ListenHooks.showsEntryPoints(config))
+        XCTAssertFalse(ListenHooks.showsSettingsRow(config))
+        XCTAssertFalse(ListenHooks.showsPostItem(for: posted, config: config))
+
+        config.apply(rows: [RemoteConfigRow(id: 1, key: RemoteConfigKeys.listenCreatorControls, value: .bool(true),
+                                            rolloutPercent: 100, priority: 0)])
+        XCTAssertFalse(ListenHooks.showsEntryPoints(config))
+        XCTAssertTrue(ListenHooks.showsSettingsRow(config))
+        XCTAssertTrue(ListenHooks.showsPostItem(for: posted, config: config))
+        XCTAssertFalse(ListenHooks.showsPostItem(for: hidden, config: config), "a hidden post can never be a track")
+    }
+
+    func testTheHeaderIconGivesWayAtAccessibilitySizesInCompactWidth() {
+        XCTAssertTrue(ListenHooks.showsHeaderIcon(typeSize: .large, sizeClass: .compact))
+        XCTAssertTrue(ListenHooks.showsHeaderIcon(typeSize: .accessibility3, sizeClass: .regular))
+        XCTAssertFalse(ListenHooks.showsHeaderIcon(typeSize: .accessibility1, sizeClass: .compact))
+    }
+
     func testLikesAreHandedToTheHostWhenListenCloses() async throws {
         let presence = makePresence(ListenFixtureService(tracks: Self.tracks(2)))
         let viewer = UUID()
@@ -502,6 +638,7 @@ final class ListenTests: XCTestCase {
         XCTAssertEqual(ListenEmptyState.top.button?.action, .seeLatest)
         XCTAssertEqual(ListenEmptyState.latest.detail, ListenText.emptyBody)
         XCTAssertEqual(ListenEmptyState.followingNone.title, ListenText.followingNoneBody)
+        XCTAssertNil(ListenEmptyState.followingNone.button, "no follows: the message only")
         XCTAssertEqual(ListenEmptyState.followingNoTracks.button?.action, .browseTop)
         XCTAssertEqual(ListenEmptyState.signedOut.button?.action, .signIn)
         XCTAssertEqual(ListenEmptyState.creatorOwn.button?.title, ListenText.openSettings)

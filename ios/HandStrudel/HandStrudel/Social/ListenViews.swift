@@ -34,10 +34,10 @@ extension ListenEmptyState {
     var button: (title: String, action: ListenEmptyAction)? {
         switch self {
         case .top: return (ListenText.seeLatest, .seeLatest)
-        case .followingNoTracks, .followingNone: return (ListenText.browseTop, .browseTop)
+        case .followingNoTracks: return (ListenText.browseTop, .browseTop)
         case .signedOut: return (ListenText.signIn, .signIn)
         case .creatorOwn: return (ListenText.openSettings, .openSettings)
-        case .latest, .creator: return nil
+        case .latest, .creator, .followingNone: return nil
         }
     }
 }
@@ -179,7 +179,8 @@ private struct ListenListContent<Header: View>: View {
                     Task { await list.refresh() }
                 }
             case .off:
-                EmptyView()
+                // Normally the root shows this (the path is cleared when Listen goes off).
+                ListenOffView { presence.close() }
             case .loaded, .signedOut:
                 emptyMessage(list.emptyState)
             }
@@ -401,6 +402,7 @@ private struct ListenCreatorScreen: View {
     @State private var following = false
     @State private var changingFollow = false
     @State private var followError: String?
+    @State private var followSignIn = false
 
     private var username: String { route.username ?? list.tracks.first?.username ?? "" }
 
@@ -416,6 +418,7 @@ private struct ListenCreatorScreen: View {
             }
         }
         .task(id: "\(route.id.uuidString)|\(auth.userId?.uuidString ?? "-")") { await loadFollow() }
+        .sheet(isPresented: $followSignIn) { SignInView(auth: auth, reason: ListenText.followSignInReason) }
     }
 
     private var header: some View {
@@ -465,7 +468,10 @@ private struct ListenCreatorScreen: View {
     }
 
     private func toggleFollow() {
-        guard let user = auth.userId, !auth.needsProfileSetup else { return signIn() }
+        guard let user = auth.userId, !auth.needsProfileSetup else {
+            followSignIn = true
+            return
+        }
         let target = !following
         changingFollow = true
         followError = nil

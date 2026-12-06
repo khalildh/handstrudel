@@ -98,7 +98,7 @@ struct FeedView<Navigation: View>: View {
         .onChange(of: hasVideos, perform: onVideoAvailabilityChanged)
         .onAppear { onVideoAvailabilityChanged(hasVideos) }
         .listenHost(id: "feed", auth: auth, onStart: { pendingStart = $0; resumePerformance() },
-                    onListenClose: { ListenHooks.applyLikes($0, to: &model.videos) })
+                    onListenClose: { ListenHooks.apply($0, to: model) })
     }
 
     private func feedCanvas(safeInsets: EdgeInsets, viewportHeight: CGFloat) -> some View {

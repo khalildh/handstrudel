@@ -200,6 +200,7 @@ Sections 3.4 and 3.6 give the mechanism.
 - Footer: "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
 
 **Owner post menu.** One new item, "Listen", in the owner menus that already hold "Delete post": the feed `FeedActionRail` owner menu and the own-profile post menu (`ProfileView`, Android equivalents).
+- The item is not shown on a hidden post (`video.hidden == true`), which can never be a track.
 - It opens `ListenPostSheet` (a new file), which loads its state on appear from `videos?select=listen_excluded,is_play_along&id=eq.<id>` plus the account setting:
   - **Play-along:** shows "Play-alongs aren't included in Listen." There is no toggle.
   - **Account setting off:** shows "Your posts aren't in Listen." with a "Listen settings" button. There is no toggle.
@@ -270,9 +271,10 @@ Both platforms use the same strings, pinned in the contract fixture (Appendix A,
 
   - If Listen is not presented, `closeThen` returns `false` and does nothing, so behaviour is unchanged when the switch is off.
   - If Listen is presented, it stops playback, dismisses the cover and runs the closure from the cover's `onDismiss`, so ContentView-level sheets present cleanly.
-  - `ListenView` also observes `engine.isRunning` and closes itself when it becomes true. That covers Siri presets and modes, jam start, `.playPostInstrument`, `.learnToPlayPost` and `.replyWithTake`.
+  - Listen also closes itself when `engine.isRunning` becomes true. That covers Siri presets and modes, jam start, `.playPostInstrument`, `.learnToPlayPost` and `.replyWithTake`. As built, this is a second one-line hook, `ListenPresence.shared.close()`, at the top of ContentView's existing `.onChange(of: engine.isRunning)` `if running` branch (the engine is not reachable from `ListenView`). It does nothing unless Listen is open.
 - **Hosted inside the cover:** the full player sheet (`.sheet` with `.presentationDetents([.large])`), the "View post" `CreatorVideoView`, the report dialog, the block confirm and `SignInView`.
 - **Like sync.** Successful likes in Listen are recorded in `presence.likeChanges[id] = (liked, count)`. On close, the host modifier passes them to an optional `onListenClose` closure. FeedView's one-line hook applies them to `FeedModel.videos`.
+- **Report and Block sync.** Posts reported and creators blocked in Listen are passed to `onListenClose` with the likes (`ListenCloseChanges`). FeedView's same hook removes them from `FeedModel.videos`, as the feed's own Report and Block do. Other hosts (profiles) reload on their next open.
 - **Accessibility identifiers:**
   - `listen-open`, `listen-options-item`, `listen-close`
   - `listen-mode-top|latest|following`
@@ -766,6 +768,7 @@ No Edge Function changes. `functions-tests.yml` is untouched.
 |---|---|---|---|
 | `Models/RemoteConfig.swift` | two keys, definitions, accessors (block) | key table | same |
 | `App/ContentView.swift` | `closeThen` line at top of `openSocialLink` | :801 | carry over |
+| `App/ContentView.swift` | `ListenPresence.shared.close()` in `.onChange(of: engine.isRunning)` when running | :406 | carry over |
 | `Social/FeedView.swift` | `allowsFeedPlayback` term | :83 | :101 |
 | `Social/FeedView.swift` | header button in `feedActions` | ~:485-515 | ~:921 |
 | `Social/FeedView.swift` | options-menu item | near `feed-options` :482 | same menu |
@@ -848,7 +851,7 @@ No new dependencies.
 | Report / Block / View post invisible under Listen | All are hosted inside Listen on both platforms. Manual QA (O5). |
 | Two Listen players at once | One `ListenPresence` / `ListenController` per process. A second open pushes. Unit-tested. |
 | `keys.json` lockstep breaks Android unit tests | Android adds both keys in the push that merges the backend branch. Merge order in section 8. |
-| iPad merge conflicts (ipad/native-social rewrites FeedView +749, ProfileView +216; ipad/native changes the pbxproj by +260) | All logic is in `Listen*.swift`. Each hook is one line with anchors on both branches. Contiguous pbxproj blocks. The ipad team is told which lines to carry. `ContentView` gets one line. |
+| iPad merge conflicts (ipad/native-social rewrites FeedView +749, ProfileView +216; ipad/native changes the pbxproj by +260) | All logic is in `Listen*.swift`. Each hook is one line with anchors on both branches. Contiguous pbxproj blocks. The ipad team is told which lines to carry. `ContentView` gets two one-line hooks (`openSocialLink` and `engine.isRunning`). |
 | Stale remote-config cache shows the entry after the kill switch | The server raises `LISTEN_OFF`, and the UI shows the unavailable state. |
 | Gaps between short tracks | `AVQueuePlayer` keeps the next item buffered. ExoPlayer pre-buffers by default. Manual QA target about 1 s. |
 | Bandwidth: a full MP4 per track (plus one buffered ahead) | Clips are 60 s or less. AAC renditions come later. |

@@ -28,6 +28,12 @@ protocol ListenPlaybackEngine: AnyObject {
     func pause()
     func seek(to seconds: Double)
     func stop()
+    /// Stops and lets go of everything the engine holds; it is not used again afterwards.
+    func release()
+}
+
+extension ListenPlaybackEngine {
+    func release() { stop() }
 }
 
 /// The list a queue was taken from: the queue grows only through that list's pages.
@@ -315,10 +321,14 @@ final class ListenPlayer: ObservableObject {
         change(&queue[position])
     }
 
-    /// Closing Listen: everything stops and is released.
+    /// Closing Listen: everything stops and is released. The engine is made again on next use.
     func stop() {
         queueGeneration += 1
-        engineStorage?.stop()
+        if let engineStorage {
+            engineStorage.onEvent = nil
+            engineStorage.release()
+            self.engineStorage = nil
+        }
         queue = []
         index = nil
         playing = false
@@ -453,6 +463,15 @@ final class ListenAVEngine: ListenPlaybackEngine {
         player.pause()
         player.removeAllItems()
         forgetRemovedItems()
+    }
+
+    func release() {
+        stop()
+        if let timeObserver {
+            player.removeTimeObserver(timeObserver)
+            self.timeObserver = nil
+        }
+        onEvent = nil
     }
 
     private func makeItem(_ track: ListenTrack) -> AVPlayerItem {
