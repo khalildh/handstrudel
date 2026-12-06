@@ -308,7 +308,7 @@ final class AISongCreateRunner: ObservableObject {
                 throw AISongSourceError.unreadable
             }
             guard let upload = current.upload else { return current }
-            let expired = deps.now() >= upload.expiresAt
+            let expired = upload.expiresAt.map { deps.now() >= $0 } ?? false
             var answer: Int?
             if !expired {
                 do {
@@ -321,7 +321,7 @@ final class AISongCreateRunner: ObservableObject {
             }
             try Task.checkCancellation()
             if let answer, answer == 200 || answer == 201 || answer == 412 { return current }
-            if expired || answer == 403 || deps.now() >= upload.expiresAt {
+            if expired || answer == 403 || upload.expiresAt.map({ deps.now() >= $0 }) == true {
                 guard !refreshedLink else { throw UploadFailed() }
                 refreshedLink = true
                 current = try await createWithRetries(body)

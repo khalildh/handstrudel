@@ -817,6 +817,89 @@ final class AISongTests: XCTestCase {
         XCTAssertEqual(try version(["n": 1, "content_type": "audio/mpeg", "ext": "m/p3"]).ext, "mp3")
     }
 
+    /// 4.2: one incomplete link, copy key, preset, version or job is dropped (or falls back) on
+    /// its own. The same JSON and expectations as AISongParityTest.lenientPartsDecodeItemByItem
+    /// on android/1.0.2-songs.
+    func testLenientPartsMatchAndroid() throws {
+        func json(_ text: String) throws -> Any {
+            try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.fragmentsAllowed])
+        }
+        func signedIn(_ key: String, _ value: String) throws -> AISongStatus {
+            var object = try fixture("status_signed_in")
+            object[key] = try json(value)
+            return try XCTUnwrap(AISongStatus.decode(try data(object)))
+        }
+
+        // Links: only the incomplete ones are dropped.
+        var linked = try fixture("status_signed_in")
+        var consent = try XCTUnwrap(linked["consent"] as? [String: Any])
+        consent["links"] = try json(#"[{"label":"Terms","url":"https://handstrudel.com/terms"},{"label":"No url"},{"url":"https://handstrudel.com/privacy"},{"label":7,"url":"https://handstrudel.com/x"},null,"text"]"#)
+        linked["consent"] = consent
+        let links = try XCTUnwrap(AISongStatus.decode(try data(linked)))
+        XCTAssertTrue(links.available)
+        XCTAssertEqual(links.consent?.links, [AISongConsentLink(label: "Terms", url: "https://handstrudel.com/terms")])
+
+        // Copy: a null, number or blank value falls back for that key only.
+        let copy = try signedIn("copy", #"{"label":null,"share_text":"Server share text","file_suffix":5,"button_note":"  ","send_note":"Server send note"}"#)
+        XCTAssertTrue(copy.available)
+        XCTAssertEqual(copy.copy[.label], "AI-generated · Made with Suno")
+        XCTAssertEqual(copy.copy[.shareText], "Server share text")
+        XCTAssertEqual(copy.copy[.fileSuffix], "Made with Suno")
+        XCTAssertEqual(copy.copy[.buttonNote], "AI-generated with Suno")
+        XCTAssertEqual(copy.copy[.sendNote], "Server send note")
+
+        // Style: text bounds default to 3 and 120; an incomplete preset is dropped; presets are required.
+        let style = try signedIn("style", #"{"presets":[{"id":"lofi","label":"Lo-fi"},{"id":"pop"},{"label":"No id"},"rock"]}"#)
+        XCTAssertTrue(style.available)
+        XCTAssertEqual(style.style?.textMin, 3)
+        XCTAssertEqual(style.style?.textMax, 120)
+        XCTAssertEqual(style.style?.presets, [AISongPreset(id: "lofi", label: "Lo-fi")])
+        let noPresets = try signedIn("style", #"{"text_min":3,"text_max":120}"#)
+        XCTAssertNil(noPresets.style)
+        XCTAssertFalse(noPresets.available)
+
+        // Active job: created_at may be missing.
+        let active = try signedIn("active_job", #"{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","source_id":null}"#)
+        XCTAssertEqual(active.activeJob?.id, UUID(uuidString: "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"))
+        XCTAssertNil(active.activeJob?.sourceID)
+        XCTAssertNil(active.activeJob?.createdAt)
+
+        // Versions: one without a whole `n` is dropped; the rest are kept, ordered by n.
+        let got = try AISongDates.decoder().decode(AISongJobResponse.self, from: Data(#"{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"ready","provider":"suno","versions":[{"n":2,"content_type":"audio/mpeg","ext":"mp3"},{"content_type":"audio/mpeg","ext":"mp3"},{"n":"three"},null,{"n":1,"content_type":"audio/wav"}]}}"#.utf8)).job
+        XCTAssertEqual(got.status, .ready)
+        XCTAssertNil(got.createdAt)
+        XCTAssertEqual(got.style.label, "Your own")
+        XCTAssertEqual(got.style.display, "Your own")
+        XCTAssertEqual(got.versions.map(\.n), [1, 2])
+        XCTAssertEqual(got.versions.map(\.ext), ["wav", "mp3"])
+
+        // Jobs: one that doesn't decode is dropped; only `id` is required.
+        let page = try AISongDates.decoder().decode(AISongPage.self, from: Data(#"{"jobs":[{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"ready","created_at":"2026-12-10T18:04:00.000Z","style":{"preset":"lofi","label":"Lo-fi","text":null}},{"status":"ready"},{"id":"not-a-uuid"},"text",null,{"id":"5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10"}],"next":null}"#.utf8))
+        XCTAssertEqual(page.jobs.map(\.id), [UUID(uuidString: "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11")!,
+                                             UUID(uuidString: "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10")!])
+        XCTAssertNil(page.next)
+        XCTAssertEqual(page.jobs[0].createdAt, Self.date("2026-12-10T18:04:00.000Z"))
+        XCTAssertEqual(page.jobs[0].style.display, "Lo-fi")
+        let bare = page.jobs[1]
+        XCTAssertEqual(bare.status, .failed)
+        XCTAssertNil(bare.createdAt)
+        XCTAssertEqual(bare.style.label, "Your own")
+        XCTAssertEqual(bare.provider, "suno")
+        XCTAssertTrue(bare.instrumental)
+        XCTAssertTrue(bare.versions.isEmpty)
+        XCTAssertThrowsError(try AISongDates.decoder().decode(AISongPage.self, from: Data(#"{"jobs":"none"}"#.utf8)))
+
+        // Upload: expires_at may be missing and method defaults to PUT; without url there is no upload.
+        let upload = try AISongDates.decoder().decode(AISongCreateResponse.self, from: Data(#"{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"url":"https://handstrudel.com/upload","headers":{"Content-Type":"audio/wav"}}}"#.utf8))
+        XCTAssertEqual(upload.job.status, .awaitingUpload)
+        XCTAssertEqual(upload.upload?.method, "PUT")
+        XCTAssertEqual(upload.upload?.url.absoluteString, "https://handstrudel.com/upload")
+        XCTAssertEqual(upload.upload?.headers, ["Content-Type": "audio/wav"])
+        XCTAssertNil(upload.upload?.expiresAt)
+        let noURL = try AISongDates.decoder().decode(AISongCreateResponse.self, from: Data(#"{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"method":"PUT"}}"#.utf8))
+        XCTAssertNil(noURL.upload)
+    }
+
     func testFakeProviderStrings() {
         let fake = AISongLabels(provider: "fake", copy: AISongCopy(values: ["label": "Server label"]))
         XCTAssertEqual(fake.label, "AI-generated · Test song (not made by Suno)")

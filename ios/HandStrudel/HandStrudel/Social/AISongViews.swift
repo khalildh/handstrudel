@@ -1279,7 +1279,8 @@ struct AISongJobView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.ink)
             TimelineView(.periodic(from: .now, by: 30)) { context in
-                Text(context.date.timeIntervalSince(job.createdAt) > 300 ? AISongText.longWait : copy[.waitingNote])
+                Text((job.createdAt.map { context.date.timeIntervalSince($0) > 300 } ?? false)
+                     ? AISongText.longWait : copy[.waitingNote])
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1910,9 +1911,11 @@ struct AISongLibraryView: View {
                     .accessibilityIdentifier("ai-song-library-row-\(job.id.uuidString.lowercased())-label")
             }
             Spacer(minLength: 6)
-            Text(job.createdAt.formatted(date: .abbreviated, time: .omitted))
-                .font(.caption)
-                .foregroundStyle(palette.muted)
+            if let createdAt = job.createdAt {
+                Text(createdAt.formatted(date: .abbreviated, time: .omitted))
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+            }
         }
         .padding(.vertical, 4)
     }

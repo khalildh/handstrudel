@@ -43,6 +43,56 @@ enum AISongDates {
     }
 }
 
+// MARK: - Lenient parts (4.2: one bad item or key never drops its neighbours)
+
+/// An array decoded item by item: an element that doesn't decode is dropped, the rest are kept.
+/// The value itself must still be an array.
+struct AISongLossyArray<Element: Decodable>: Decodable {
+    var items: [Element]
+
+    private struct Skip: Decodable {
+        init(from decoder: Decoder) throws {}
+    }
+
+    init(from decoder: Decoder) throws {
+        var c = try decoder.unkeyedContainer()
+        var items: [Element] = []
+        while !c.isAtEnd {
+            if let item = try? c.decode(Element.self) {
+                items.append(item)
+            } else if (try? c.decode(Skip.self)) == nil {
+                break
+            }
+        }
+        self.items = items
+    }
+}
+
+/// An object of strings decoded key by key: a value that is not a non-blank string is left out,
+/// so only that key falls back (2.1).
+struct AISongLossyStrings: Decodable {
+    var values: [String: String]
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        var values: [String: String] = [:]
+        for key in c.allKeys {
+            if let value = try? c.decode(String.self, forKey: key),
+               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                values[key.stringValue] = value
+            }
+        }
+        self.values = values
+    }
+}
+
 // MARK: - Status (`ai_song_status`)
 
 enum AISongSourceFormat: String, Codable, Equatable {
@@ -117,7 +167,8 @@ struct AISongConsent: Decodable, Equatable {
         }
         body = paragraphs
         agree = (try? c.decode(String.self, forKey: .agree)) ?? ""
-        links = (try? c.decode([AISongConsentLink].self, forKey: .links)) ?? []
+        // A link without a string `label` or `url` is dropped on its own (4.2).
+        links = (try? c.decode(AISongLossyArray<AISongConsentLink>.self, forKey: .links))?.items ?? []
     }
 
     var displayTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Self.defaultTitle : title }
@@ -136,11 +187,12 @@ struct AISongAllowance: Decodable, Equatable {
 struct AISongActiveJob: Decodable, Equatable {
     var id: UUID
     var sourceID: UUID?
-    var createdAt: Date
+    /// nil when the server left it out or it isn't a timestamp (4.2).
+    var createdAt: Date?
 
     enum CodingKeys: String, CodingKey { case id, sourceID = "source_id", createdAt = "created_at" }
 
-    init(id: UUID, sourceID: UUID?, createdAt: Date) {
+    init(id: UUID, sourceID: UUID?, createdAt: Date?) {
         self.id = id
         self.sourceID = sourceID
         self.createdAt = createdAt
@@ -150,7 +202,7 @@ struct AISongActiveJob: Decodable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
         sourceID = try? c.decodeIfPresent(UUID.self, forKey: .sourceID)
-        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        createdAt = try? c.decodeIfPresent(Date.self, forKey: .createdAt)
     }
 }
 
@@ -160,11 +212,25 @@ struct AISongPreset: Decodable, Equatable, Identifiable, Hashable {
 }
 
 struct AISongStyleOptions: Decodable, Equatable {
+    static let defaultTextMin = 3
+    static let defaultTextMax = 120
+
     var textMin: Int
     var textMax: Int
     var presets: [AISongPreset]
 
     enum CodingKeys: String, CodingKey { case textMin = "text_min", textMax = "text_max", presets }
+}
+
+extension AISongStyleOptions {
+    /// 4.2: `presets` must be an array (a preset without a string `id` or `label` is dropped);
+    /// a missing `text_min` or `text_max` is 3 or 120.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        textMin = (try? c.decode(Int.self, forKey: .textMin)) ?? Self.defaultTextMin
+        textMax = (try? c.decode(Int.self, forKey: .textMax)) ?? Self.defaultTextMax
+        presets = try c.decode(AISongLossyArray<AISongPreset>.self, forKey: .presets).items
+    }
 }
 
 /// The strings of section 2.1, from the server with a built-in fallback for each key.
@@ -267,7 +333,7 @@ struct AISongStatus: Equatable {
             share = try? c.decode(Bool.self, forKey: .share)
             source = try? c.decode(AISongSourceLimits.self, forKey: .source)
             style = try? c.decode(AISongStyleOptions.self, forKey: .style)
-            copy = try? c.decode([String: String].self, forKey: .copy)
+            copy = (try? c.decode(AISongLossyStrings.self, forKey: .copy))?.values
             pollSeconds = try? c.decode(Double.self, forKey: .pollSeconds)
         }
     }
@@ -365,6 +431,10 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
 }
 
 struct AISongJobStyle: Decodable, Equatable {
+    /// The label of own text, and of a style the server left out (4.5).
+    static let ownLabel = "Your own"
+    static let unknown = AISongJobStyle(preset: nil, label: ownLabel, text: nil)
+
     var preset: String?
     var label: String
     var text: String?
@@ -373,6 +443,17 @@ struct AISongJobStyle: Decodable, Equatable {
     var display: String {
         if preset == nil, let text, !text.isEmpty { return text }
         return label
+    }
+
+    enum CodingKeys: String, CodingKey { case preset, label, text }
+}
+
+extension AISongJobStyle {
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        preset = try? c.decodeIfPresent(String.self, forKey: .preset)
+        label = (try? c.decode(String.self, forKey: .label)) ?? Self.ownLabel
+        text = try? c.decodeIfPresent(String.self, forKey: .text)
     }
 }
 
@@ -403,7 +484,8 @@ struct AISongJob: Decodable, Equatable, Identifiable {
     var rawStatus: String
     var failure: String?
     var provider: String
-    var createdAt: Date
+    /// nil when the server left it out or it isn't a timestamp (4.2).
+    var createdAt: Date?
     var finishedAt: Date?
     var style: AISongJobStyle
     var instrumental: Bool
@@ -418,7 +500,7 @@ struct AISongJob: Decodable, Equatable, Identifiable {
         case style, instrumental, source, versions
     }
 
-    init(id: UUID, rawStatus: String, failure: String?, provider: String, createdAt: Date, finishedAt: Date?,
+    init(id: UUID, rawStatus: String, failure: String?, provider: String, createdAt: Date?, finishedAt: Date?,
          style: AISongJobStyle, instrumental: Bool, source: AISongJobSource, versions: [AISongVersion]) {
         self.id = id
         self.rawStatus = rawStatus
@@ -432,18 +514,21 @@ struct AISongJob: Decodable, Equatable, Identifiable {
         self.versions = versions
     }
 
+    /// 4.2: only `id` is required. A missing status reads as failed, a missing style as
+    /// "Your own", and each version decodes on its own (one without `n` is dropped).
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
-        rawStatus = try c.decode(String.self, forKey: .rawStatus)
+        rawStatus = (try? c.decode(String.self, forKey: .rawStatus)) ?? ""
         failure = try? c.decodeIfPresent(String.self, forKey: .failure)
         provider = (try? c.decode(String.self, forKey: .provider)) ?? "suno"
-        createdAt = try c.decode(Date.self, forKey: .createdAt)
+        createdAt = try? c.decodeIfPresent(Date.self, forKey: .createdAt)
         finishedAt = try? c.decodeIfPresent(Date.self, forKey: .finishedAt)
-        style = try c.decode(AISongJobStyle.self, forKey: .style)
+        style = (try? c.decode(AISongJobStyle.self, forKey: .style)) ?? .unknown
         instrumental = (try? c.decode(Bool.self, forKey: .instrumental)) ?? true
         source = (try? c.decode(AISongJobSource.self, forKey: .source)) ?? AISongJobSource(kind: "draft", id: nil, seconds: nil)
-        versions = ((try? c.decode([AISongVersion].self, forKey: .versions)) ?? []).sorted { $0.n < $1.n }
+        versions = ((try? c.decode(AISongLossyArray<AISongVersion>.self, forKey: .versions))?.items ?? [])
+            .sorted { $0.n < $1.n }
     }
 }
 
@@ -451,14 +536,37 @@ struct AISongUpload: Decodable, Equatable {
     var method: String
     var url: URL
     var headers: [String: String]
-    var expiresAt: Date
+    /// nil when the server left it out: the link is then not treated as expired.
+    var expiresAt: Date?
 
     enum CodingKeys: String, CodingKey { case method, url, headers, expiresAt = "expires_at" }
+}
+
+extension AISongUpload {
+    /// 4.2: `url` is required; `method` defaults to PUT and a header that isn't a string is left out.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        method = (try? c.decode(String.self, forKey: .method)) ?? "PUT"
+        url = try c.decode(URL.self, forKey: .url)
+        headers = (try? c.decode(AISongLossyStrings.self, forKey: .headers))?.values ?? [:]
+        expiresAt = try? c.decodeIfPresent(Date.self, forKey: .expiresAt)
+    }
 }
 
 struct AISongCreateResponse: Decodable, Equatable {
     var job: AISongJob
     var upload: AISongUpload?
+
+    enum CodingKeys: String, CodingKey { case job, upload }
+}
+
+extension AISongCreateResponse {
+    /// An `upload` that doesn't decode reads as none (4.2).
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        job = try c.decode(AISongJob.self, forKey: .job)
+        upload = try? c.decodeIfPresent(AISongUpload.self, forKey: .upload)
+    }
 }
 
 struct AISongJobResponse: Decodable, Equatable {
@@ -468,6 +576,17 @@ struct AISongJobResponse: Decodable, Equatable {
 struct AISongPage: Decodable, Equatable {
     var jobs: [AISongJob]
     var next: String?
+
+    enum CodingKeys: String, CodingKey { case jobs, next }
+}
+
+extension AISongPage {
+    /// 4.2: `jobs` must be an array; a job that doesn't decode is dropped and the rest kept.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        jobs = try c.decode(AISongLossyArray<AISongJob>.self, forKey: .jobs).items
+        next = try? c.decodeIfPresent(String.self, forKey: .next)
+    }
 }
 
 struct AISongConsentResult: Decodable, Equatable {
