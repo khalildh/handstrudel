@@ -55,6 +55,35 @@ final class HomeLayoutTests: XCTestCase {
         XCTAssertEqual(regular.artworkScale, 300.0 / 225.0, accuracy: 0.0001)
     }
 
+    func testShortWindowsGetAShorterCarousel() {
+        // A 700 x 600 Stage Manager window: 40 % of 600.
+        XCTAssertEqual(HomeColumns.make(contentWidth: 700 - 88, mode: .regular, contentHeight: 600).heroHeight, 240)
+        // Never under the phone's 225.
+        XCTAssertEqual(HomeColumns.make(contentWidth: 700 - 88, mode: .regular, contentHeight: 400).heroHeight, 225)
+        // 11-inch portrait and landscape keep the full heights.
+        XCTAssertEqual(HomeColumns.make(contentWidth: 834 - 88, mode: .regular, contentHeight: 1194).heroHeight, 300)
+        XCTAssertEqual(HomeColumns.make(contentWidth: 1194 - 88, mode: .wide, contentHeight: 834).heroHeight, 340)
+        // A short wide window.
+        XCTAssertEqual(HomeColumns.make(contentWidth: 1100 - 88, mode: .wide, contentHeight: 700).heroHeight, 294)
+        // The phone never changes.
+        XCTAssertEqual(HomeColumns.make(contentWidth: 375, mode: .compact, contentHeight: 480).heroHeight, 225)
+        // The artwork follows the carousel.
+        let short = HomeColumns.make(contentWidth: 612, mode: .regular, contentHeight: 600)
+        XCTAssertEqual(short.artworkScale, 240.0 / 225.0, accuracy: 0.0001)
+    }
+
+    func testLibraryTilesPerRow() {
+        // The 400 pt trailing column: 2 x 2, or one per row at accessibility sizes.
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 400, accessibilityText: false), 2)
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 400, accessibilityText: true), 1)
+        // The 640 pt single column: one row of four, or 2 x 2 at accessibility sizes.
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 640, accessibilityText: false), 4)
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 640, accessibilityText: true), 2)
+        // Room for three gives two, so four tiles never leave a lone one.
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 480, accessibilityText: false), 2)
+        XCTAssertEqual(HomeColumns.libraryTilesPerRow(columnWidth: 200, accessibilityText: false), 1)
+    }
+
     func testDailyCardThumbnailCount() {
         XCTAssertEqual(HomeColumns.dailyThumbnailCount(cardWidth: 358, mode: .regular), 4)
         XCTAssertEqual(HomeColumns.dailyThumbnailCount(cardWidth: 400, mode: .wide), 5)
@@ -72,10 +101,47 @@ final class HomeLayoutTests: XCTestCase {
     func testHomeCommandsFollowTheSession() {
         XCTAssertEqual(HomeUIModel.enabledCommands(sessionRunning: false, starting: false, sheetOpen: false),
                        [.openSettings, .openStore, .openInstrumentFile, .startSession])
+        // The Store, the importer and Start Session present from the root, which shows one presentation at a
+        // time: they wait while a sheet or popover of the root or of Music home is up.
         XCTAssertEqual(HomeUIModel.enabledCommands(sessionRunning: false, starting: false, sheetOpen: true),
-                       [.openSettings, .openStore, .openInstrumentFile])
+                       [.openSettings])
         XCTAssertEqual(HomeUIModel.enabledCommands(sessionRunning: true, starting: false, sheetOpen: false), [])
         XCTAssertEqual(HomeUIModel.enabledCommands(sessionRunning: false, starting: true, sheetOpen: false), [])
+    }
+
+    @MainActor
+    func testTheShellCoversHome() {
+        XCTAssertFalse(HomeUIModel.shellCoversHome(onMusic: true, sessionRunning: false, starting: false, sheetOpen: false))
+        XCTAssertTrue(HomeUIModel.shellCoversHome(onMusic: false, sessionRunning: false, starting: false, sheetOpen: false))
+        XCTAssertTrue(HomeUIModel.shellCoversHome(onMusic: true, sessionRunning: true, starting: false, sheetOpen: false))
+        XCTAssertTrue(HomeUIModel.shellCoversHome(onMusic: true, sessionRunning: false, starting: true, sheetOpen: false))
+        XCTAssertTrue(HomeUIModel.shellCoversHome(onMusic: true, sessionRunning: false, starting: false, sheetOpen: true))
+    }
+
+    @MainActor
+    func testHomeKeysNeedNothingCovering() {
+        XCTAssertTrue(HomeUIModel.homeKeysActive(shellCovers: false, starting: false, homePresentationOpen: false))
+        XCTAssertFalse(HomeUIModel.homeKeysActive(shellCovers: true, starting: false, homePresentationOpen: false))
+        XCTAssertFalse(HomeUIModel.homeKeysActive(shellCovers: false, starting: true, homePresentationOpen: false))
+        XCTAssertFalse(HomeUIModel.homeKeysActive(shellCovers: false, starting: false, homePresentationOpen: true))
+    }
+
+    // MARK: - Store
+
+    @MainActor
+    func testStoreCardArrangement() {
+        typealias Arrangement = StoreView.CardArrangement
+        XCTAssertEqual(Arrangement.make(contentWidth: 499, isRegular: true),
+                       Arrangement(sideBySide: false, stackedPlanTiles: false))
+        XCTAssertEqual(Arrangement.make(contentWidth: 500, isRegular: true),
+                       Arrangement(sideBySide: true, stackedPlanTiles: true))
+        XCTAssertEqual(Arrangement.make(contentWidth: 639, isRegular: true),
+                       Arrangement(sideBySide: true, stackedPlanTiles: true))
+        XCTAssertEqual(Arrangement.make(contentWidth: 640, isRegular: true),
+                       Arrangement(sideBySide: true, stackedPlanTiles: false))
+        // Compact keeps today's stacked cards, however wide.
+        XCTAssertEqual(Arrangement.make(contentWidth: 800, isRegular: false),
+                       Arrangement(sideBySide: false, stackedPlanTiles: false))
     }
 
     // MARK: - Router

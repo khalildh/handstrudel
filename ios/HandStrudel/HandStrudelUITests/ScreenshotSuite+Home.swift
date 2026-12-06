@@ -7,7 +7,7 @@ import XCTest
 // How to read the published pictures: docs/ipad-native.md, "Screenshots".
 
 extension ScreenshotSuite {
-    /// "Change sound": the sheet on a phone and in regular portrait; in wide it scrolls the trailing column.
+    /// "Change sound": the sheet on a phone; in regular width it brings the inline settings into view.
     @discardableResult
     func openSoundSettings(file: StaticString = #filePath, line: UInt = #line) -> Bool {
         guard tap(app.buttons["Change sound"], "Change sound", file: file, line: line) else { return false }
@@ -153,6 +153,21 @@ extension ScreenshotSuite {
         launch(["--uitest-window=700x600"] + Self.noRemoteUpdate.arguments, environment: Self.noRemoteUpdate.environment)
         guard expect(element("start-button"), "Music home in a 700 x 600 window") else { return }
         shot("W700-Music-Home")
+    }
+
+    /// "Today's sound" on Music home: in the trailing column in wide, above the carousel elsewhere.
+    /// Needs `node scripts/daily-sound-ui-fixture.mjs` and HANDSTRUDEL_DAILY_FIXTURE_URL (passed to the runner
+    /// as TEST_RUNNER_HANDSTRUDEL_DAILY_FIXTURE_URL); the screenshot pass does not start that server yet.
+    func test97_DailySoundCard() throws {
+        guard let endpoint = ProcessInfo.processInfo.environment["HANDSTRUDEL_DAILY_FIXTURE_URL"] else {
+            throw XCTSkip("Needs scripts/daily-sound-ui-fixture.mjs (HANDSTRUDEL_DAILY_FIXTURE_URL).")
+        }
+        var environment = Self.noRemoteUpdate.environment
+        for name in ["SUPABASE_URL", "MEDIA_BASE_URL", "CLIP_MEDIA_BASE_URL"] { environment[name] = endpoint }
+        environment["SUPABASE_ANON_KEY"] = "daily-fixture-key"
+        launch(Self.noRemoteUpdate.arguments, environment: environment)
+        guard expect(element("daily-sound-card"), "the daily sound card", timeout: 10) else { return }
+        shot("Daily-Sound-Card")
     }
 
     /// One mono 16-bit 44.1 kHz WAV of a quiet A4, for the loop shelf fixture.
