@@ -10,6 +10,7 @@ import com.handstrudel.app.StoreBackedAppPrefs
 import com.handstrudel.capture.NoopCaptureController
 import com.handstrudel.engine.PlayInput
 import com.handstrudel.engine.StudioEngine
+import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.SOUNDFONT_INSTRUMENTS
 import com.handstrudel.models.ScaleSelection
@@ -24,9 +25,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import java.lang.reflect.Proxy
+import java.util.UUID
 
 // Shared support for `DefaultAppNavigator` tests (1.0.2). Frozen after the seams commit: store,
 // stage and growth use it for the tests of their own navigator flow and do not edit it.
+// 1.0.3: the seams commit added `playedInstruments` and `routedWheelSound`; frozen again.
 
 /**
  * The session half of a [StudioEngine], enough for the navigator: `isRunning`, `status`, the
@@ -50,6 +53,12 @@ class FakeSessionEngine {
     /** Setups the engine accepted in `applySoundSetup`. */
     val applied = mutableListOf<SoundSetup>()
 
+    /** 1.0.3: the documents `playInstrument(document, sourceVideoId)` was called with, and their source posts. */
+    val playedInstruments = mutableListOf<Pair<InstrumentDocument, UUID?>>()
+
+    /** 1.0.3: the arguments of `routeWheelSound`. */
+    val routedWheelSound = mutableListOf<Boolean>()
+
     val engine: StudioEngine = Proxy.newProxyInstance(
         StudioEngine::class.java.classLoader, arrayOf(StudioEngine::class.java),
     ) { proxy, method, args ->
@@ -66,6 +75,12 @@ class FakeSessionEngine {
             }
             "start" -> { calls += "start"; onStart(); null }
             "stop" -> { calls += "stop"; isRunning.value = false; null }
+            "playInstrument" -> {
+                calls += "playInstrument"
+                if (args.size == 2) playedInstruments += (args[0] as InstrumentDocument) to (args[1] as UUID?)
+                null
+            }
+            "routeWheelSound" -> { calls += "routeWheelSound"; routedWheelSound += args[0] as Boolean; null }
             "hashCode" -> System.identityHashCode(proxy)
             "equals" -> proxy === args[0]
             "toString" -> "FakeSessionEngine"
