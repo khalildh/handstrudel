@@ -80,7 +80,8 @@ class AISongTextTest {
         assertEquals(AISongText.PLUS_NOT_LINKED, AISongText.messageFor("PLUS_REQUIRED"))
         assertEquals(AISongText.ACTIVE_ELSEWHERE, AISongText.messageFor("ANOTHER_IN_PROGRESS"))
         assertEquals("2 of 3 AI songs left this month", AISongText.messageFor("ALLOWANCE_USED", null, status, utc, us))
-        assertEquals("Server says", AISongText.messageFor("ALLOWANCE_USED", "Server says"))
+        // 2.15: with no allowance known the server's text is not shown for ALLOWANCE_USED.
+        assertEquals("You've made your AI songs for this month.", AISongText.messageFor("ALLOWANCE_USED", "Server says"))
         assertEquals(AISongText.tooShort(6.0), AISongText.messageFor("SOURCE_TOO_SHORT", null, status))
         assertEquals(AISongText.EXPORT_FAILED, AISongText.messageFor("SOURCE_FORMAT"))
         assertEquals(AISongText.GENERIC, AISongText.messageFor(null))
@@ -88,7 +89,7 @@ class AISongTextTest {
         assertEquals("A new code's server text", AISongText.messageFor("SOMETHING_NEW", "A new code's server text"))
         assertEquals(AISongText.GENERIC, AISongText.messageFor("SOMETHING_NEW", " "))
         assertEquals(
-            "Today's AI songs are all taken. New ones open at midnight UTC.",
+            "Today's AI songs are all taken. Try again tomorrow.",
             AISongText.messageFor("DAILY_CAP", null, status.copy(dailyResetsAt = null)),
         )
         assertTrue("CONSENT_REQUIRED" in AISongText.REFRESH_CODES)

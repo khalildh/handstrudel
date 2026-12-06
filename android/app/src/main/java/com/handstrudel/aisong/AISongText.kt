@@ -99,6 +99,7 @@ object AISongText {
     )
 
     const val GENERIC = "Something went wrong. Try again."
+    const val ALLOWANCE_USED_UNKNOWN = "You've made your AI songs for this month."
     const val EXPORT_FAILED = "This take's audio couldn't be prepared. Try another take."
 
     // ---- Eligibility (2.4) ----
@@ -113,8 +114,15 @@ object AISongText {
 
     fun tooLong(maxSeconds: Double): String = "AI songs can use up to ${wholeSeconds(maxSeconds)} seconds. Trim this take first."
 
+    /** 2.5 step 2; with no `daily_resets_at`, [DAILY_FULL_NO_TIME]. */
     fun dailyFull(resetsAt: Instant?, zone: ZoneId = ZoneId.systemDefault(), locale: Locale = Locale.getDefault()): String =
-        "Today's AI songs are all taken. New ones open at ${shortTime(resetsAt, zone, locale)}."
+        if (resetsAt == null) {
+            DAILY_FULL_NO_TIME
+        } else {
+            "Today's AI songs are all taken. New ones open at ${shortTime(resetsAt, zone, locale)}."
+        }
+
+    const val DAILY_FULL_NO_TIME = "Today's AI songs are all taken. Try again tomorrow."
 
     // ---- Allowance (2.8) ----
 
@@ -144,7 +152,8 @@ object AISongText {
         "UPDATE_REQUIRED" -> "Update HandStrudel to make AI songs."
         "ANOTHER_IN_PROGRESS" -> ACTIVE_ELSEWHERE
         "STILL_IN_PROGRESS" -> "This AI song is still being made. You can delete it when it's done."
-        "ALLOWANCE_USED" -> status?.allowance?.let { allowanceLine(it, zone, locale) } ?: serverError?.takeIf { it.isNotBlank() } ?: GENERIC
+        // 2.15: with no allowance known, fixed text; the server's `error` is not shown for this code.
+        "ALLOWANCE_USED" -> status?.allowance?.let { allowanceLine(it, zone, locale) } ?: ALLOWANCE_USED_UNKNOWN
         "DAILY_CAP" -> dailyFull(status?.dailyResetsAt, zone, locale)
         "RATE_LIMITED" -> "Too many tries. Try again in about an hour."
         "STYLE_INVALID" -> "Use 3 to 120 letters, numbers and simple punctuation to describe the style."
@@ -198,7 +207,8 @@ object AISongText {
                 if (ok) appendCodePoint(cp) else append('-')
             }
         }
-        val ext = version.ext.filter { it.isLetterOrDigit() }.ifEmpty { "mp3" }
+        // Already cleaned when the version decoded; applied again for versions built in code.
+        val ext = AISongVersion.fileExtension(version.ext, version.contentType)
         return "$safe.$ext"
     }
 
@@ -246,8 +256,7 @@ object AISongText {
     /** The server's numbers shown as whole seconds (2.4). */
     fun wholeSeconds(seconds: Double): String = seconds.roundToLong().toString()
 
-    fun shortTime(at: Instant?, zone: ZoneId, locale: Locale): String {
-        if (at == null) return "midnight UTC"
+    fun shortTime(at: Instant, zone: ZoneId, locale: Locale): String {
         return DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale).format(at.atZone(zone))
     }
 

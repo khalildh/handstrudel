@@ -67,11 +67,13 @@ data class AISongConsent(
     val links: List<AISongConsentLink>,
 ) {
     companion object {
+        const val DEFAULT_TITLE = "Before you make an AI song"
         const val DEFAULT_AGREE = "I'm 18 or older. Send my takes to Suno"
     }
 }
 
-data class AISongAllowance(val limit: Int, val used: Int, val remaining: Int, val resetsAt: Instant?)
+/** 4.2: decodes only with `limit`, `used`, `remaining` and `resets_at` all present. */
+data class AISongAllowance(val limit: Int, val used: Int, val remaining: Int, val resetsAt: Instant)
 
 data class AISongActiveJob(val id: UUID, val sourceId: UUID?, val createdAt: Instant?)
 
@@ -155,13 +157,21 @@ data class AISongStatus(
             )
         }
 
+        /**
+         * 4.2: `version`, `accepted` and a `body` array of strings with at least one non-blank
+         * paragraph are required (without text there is nothing to agree to); a missing or blank
+         * `title` or `agree` uses its default. The same rules as iOS `AISongConsent`.
+         */
         private fun decodeConsent(o: JsonObject): AISongConsent? {
+            val bodyArray = o["body"] as? JsonArray ?: return null
+            val body = bodyArray.map { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content ?: return null }
+            if (body.none { it.isNotBlank() }) return null
             return AISongConsent(
                 version = o.int("version") ?: return null,
                 accepted = o.bool("accepted") ?: return null,
                 acceptedAt = o.instant("accepted_at"),
-                title = o.string("title") ?: return null,
-                body = (o["body"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content } ?: return null,
+                title = o.string("title")?.takeIf { it.isNotBlank() } ?: AISongConsent.DEFAULT_TITLE,
+                body = body,
                 agree = o.string("agree")?.takeIf { it.isNotBlank() } ?: AISongConsent.DEFAULT_AGREE,
                 links = (o["links"] as? JsonArray)?.mapNotNull { link ->
                     val l = link as? JsonObject ?: return@mapNotNull null
@@ -175,7 +185,7 @@ data class AISongStatus(
                 limit = o.int("limit") ?: return null,
                 used = o.int("used") ?: return null,
                 remaining = o.int("remaining") ?: return null,
-                resetsAt = o.instant("resets_at"),
+                resetsAt = o.instant("resets_at") ?: return null,
             )
         }
 
@@ -216,8 +226,12 @@ data class AISongCopy(
     val rightsNote: String = RIGHTS_NOTE,
     val plusNote: String = PLUS_NOTE,
 ) {
-    /** `plus_note` with `{limit}` replaced. */
-    fun plusNote(limit: Int?): String = plusNote.replace("{limit}", (limit ?: 0).toString())
+    /**
+     * `plus_note` with `{limit}` replaced; with no known limit, each sentence holding `{limit}`
+     * is left out (2.1).
+     */
+    fun plusNote(limit: Int?): String =
+        if (limit != null) plusNote.replace("{limit}", limit.toString()) else withoutLimitSentence(plusNote)
 
     companion object {
         const val LABEL = "AI-generated · Made with Suno"
@@ -235,6 +249,23 @@ data class AISongCopy(
         const val FAKE_LABEL = "AI-generated · Test song (not made by Suno)"
         const val FAKE_SHARE_TEXT = "Test song from HandStrudel."
         const val FAKE_FILE_SUFFIX = "test"
+
+        /**
+         * Drops each sentence holding `{limit}`: from just after the previous ". " (or the start)
+         * to just after the next ". " (or the end). The same as iOS `AISongText.withoutLimitSentence`.
+         */
+        fun withoutLimitSentence(text: String): String {
+            var result = text
+            while (true) {
+                val marker = result.indexOf("{limit}")
+                if (marker < 0) return result
+                val previous = if (marker == 0) -1 else result.lastIndexOf(". ", marker - 1)
+                val start = if (previous < 0) 0 else previous + 2
+                val next = result.indexOf(". ", marker + "{limit}".length)
+                val end = if (next < 0) result.length else next + 2
+                result = (result.substring(0, start) + result.substring(end)).trim()
+            }
+        }
 
         fun from(o: JsonObject?): AISongCopy {
             fun pick(key: String, default: String) = o?.string(key)?.takeIf { it.isNotBlank() } ?: default
@@ -283,7 +314,27 @@ data class AISongVersion(
     val reported: Boolean,
     val url: String?,
     val urlExpiresAt: Instant?,
-)
+) {
+    companion object {
+        /** The content type of a version that has none (the same default as iOS). */
+        const val DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+        /**
+         * The extension of saved, shared and cached files (2.1): `ext` keeping only ASCII letters
+         * and digits; when that is empty it follows `content_type`, else `bin`.
+         */
+        fun fileExtension(ext: String?, contentType: String): String {
+            val clean = (ext ?: "").filter { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' }
+            if (clean.isNotEmpty()) return clean
+            return when (contentType.substringBefore(';').trim().lowercase(Locale.ROOT)) {
+                "audio/mpeg" -> "mp3"
+                "audio/wav" -> "wav"
+                "audio/mp4" -> "m4a"
+                else -> "bin"
+            }
+        }
+    }
+}
 
 /** The job object of 4.5. */
 data class AISongJob(
@@ -320,10 +371,11 @@ data class AISongJob(
                 source = source?.let { AISongJobSource(it.string("kind") ?: "draft", it.uuid("id"), it.double("seconds")) },
                 versions = (o["versions"] as? JsonArray)?.mapNotNull { v ->
                     val version = v as? JsonObject ?: return@mapNotNull null
+                    val contentType = version.string("content_type") ?: AISongVersion.DEFAULT_CONTENT_TYPE
                     AISongVersion(
                         n = version.int("n") ?: return@mapNotNull null,
-                        contentType = version.string("content_type") ?: "audio/mpeg",
-                        ext = version.string("ext") ?: "mp3",
+                        contentType = contentType,
+                        ext = AISongVersion.fileExtension(version.string("ext"), contentType),
                         bytes = version.long("bytes"),
                         seconds = version.double("seconds"),
                         reported = version.bool("reported") ?: false,
