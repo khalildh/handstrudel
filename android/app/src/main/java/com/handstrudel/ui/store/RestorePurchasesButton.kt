@@ -19,19 +19,20 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.handstrudel.app.Funnel
 import com.handstrudel.store.RestoreOutcome
 import com.handstrudel.store.StoreGate
+import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.launch
 
 /**
- * iOS `RestorePurchasesButton`. When [onRestored] is given and access for
- * [packId] became available, it's called instead of showing the alert
- * (the paywall dismisses itself).
+ * iOS `RestorePurchasesButton`. When [onRestored] is given and access for [packId] became
+ * available, it's called instead of showing the alert (the store closes itself).
  */
 @Composable
 fun RestorePurchasesButton(
@@ -42,6 +43,7 @@ fun RestorePurchasesButton(
     onRestoreStarted: (() -> Unit)? = null,
     onRestored: (() -> Unit)? = null,
 ) {
+    val palette = LocalStudioPalette.current
     val state by store.state.collectAsState()
     val scope = rememberCoroutineScope()
     var outcome by remember { mutableStateOf<RestoreOutcome?>(null) }
@@ -52,7 +54,8 @@ fun RestorePurchasesButton(
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .testTag("store-restore-purchases")
-            .clickable(enabled = clickable) {
+            .clickable(enabled = clickable, role = Role.Button) {
+                Funnel.restoreTapped()
                 onRestoreStarted?.invoke()
                 scope.launch {
                     val result = store.restore(packId) ?: return@launch
@@ -64,13 +67,13 @@ fun RestorePurchasesButton(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (state.isRestoring) {
-            CircularProgressIndicator(Modifier.size(16.dp), color = Color.White, strokeWidth = 2.dp)
+            CircularProgressIndicator(Modifier.size(16.dp), color = palette.muted, strokeWidth = 2.dp)
         }
         Text(
             if (state.isRestoring) "Restoring Purchases…" else "Restore Purchases",
             fontSize = 15.sp,
             fontWeight = FontWeight.Medium,
-            color = Color.White.copy(alpha = if (clickable || state.isRestoring) 0.75f else 0.35f),
+            color = palette.muted.copy(alpha = if (clickable || state.isRestoring) 1f else 0.5f),
         )
     }
 
@@ -80,6 +83,7 @@ fun RestorePurchasesButton(
             confirmButton = { TextButton(onClick = { outcome = null }) { Text("OK") } },
             title = { Text("Restore Purchases") },
             text = { Text(result.message) },
+            modifier = Modifier.testTag("store-restore-result"),
         )
     }
 }
