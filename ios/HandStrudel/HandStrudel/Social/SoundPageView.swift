@@ -172,6 +172,8 @@ struct SoundPageView: View {
     let video: Video
     @ObservedObject var auth: AuthManager
     let onStart: (PerformanceStart) -> Void
+    /// Set when the feed's inspector column hosts this: Done collapses the column.
+    var onClose: (() -> Void)? = nil
 
     @State private var summary: SoundSummary?
     @State private var summaryLoaded = false
@@ -215,7 +217,7 @@ struct SoundPageView: View {
             .navigationTitle("Sound")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { if let onClose { onClose() } else { dismiss() } } }
                 ToolbarItem(placement: .primaryAction) {
                     ShareLink(item: reference.watchURL, subject: Text(title),
                               message: Text("Play this sound on HandStrudel")) {
@@ -229,6 +231,7 @@ struct SoundPageView: View {
         .tint(palette.accent)
         .foregroundStyle(palette.ink)
         .presentationDragIndicator(.visible)
+        .preference(key: FeedCoveredKey.self, value: onClose != nil && selected != nil)
         .task(id: order) { await load(reset: true) }
         .sheet(item: $selected) { take in
             CreatorVideoView(video: take, auth: auth, onPlayAlong: { source in

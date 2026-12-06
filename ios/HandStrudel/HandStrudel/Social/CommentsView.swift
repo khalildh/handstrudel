@@ -6,6 +6,13 @@ struct CommentsView: View {
     let targetComment: UUID?
     @ObservedObject var auth: AuthManager
     var onBlock: (UUID) -> Void = { _ in }
+    /// Set when the feed hosts this in its inspector column: closing collapses the column instead of
+    /// dismissing a sheet.
+    var onClose: (() -> Void)? = nil
+    /// Tells the inspector whether the composer holds unsent text.
+    var onComposerTextChange: ((Bool) -> Void)? = nil
+    /// Bumped by the inspector to focus the composer (the comment button pressed again).
+    var focusRequest = 0
     @Environment(\.dismiss) private var dismiss
     @FocusState private var composerFocused: Bool
     @State private var roots: [VideoComment] = []
@@ -24,11 +31,15 @@ struct CommentsView: View {
     @State private var enabled: Bool
     @State private var pendingLikes: Set<UUID> = []
 
-    init(video: Video, auth: AuthManager, targetComment: UUID? = nil, onBlock: @escaping (UUID) -> Void = { _ in }) {
+    init(video: Video, auth: AuthManager, targetComment: UUID? = nil, onBlock: @escaping (UUID) -> Void = { _ in },
+         onClose: (() -> Void)? = nil, onComposerTextChange: ((Bool) -> Void)? = nil, focusRequest: Int = 0) {
         self.video = video
         self.targetComment = targetComment
         self.auth = auth
         self.onBlock = onBlock
+        self.onClose = onClose
+        self.onComposerTextChange = onComposerTextChange
+        self.focusRequest = focusRequest
         _enabled = State(initialValue: video.commentsEnabled ?? false)
     }
 
@@ -71,8 +82,19 @@ struct CommentsView: View {
             await reload()
             if let targetComment { await reveal(targetComment) }
         }
-        .sheet(isPresented: $showSignIn) { SignInView(auth: auth, reason: "Sign in to join the conversation.") }
-        .confirmationDialog(action?.title ?? "Comment options", isPresented: Binding(
+        .sheet(isPresented: $showSignIn) {
+            SignInView(auth: auth, reason: "Sign in to join the conversation.").socialFormSheet()
+        }
+        .onChange(of: draft) { text in onComposerTextChange?(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
+        .onChange(of: focusRequest) { _ in if canPost && enabled { composerFocused = true } }
+        .preference(key: FeedCoveredKey.self, value: onClose != nil && (showSignIn || action != nil))
+        .anchoredPresentation(to: action?.comment.id) { source in
+            dialog(source)
+        }
+    }
+
+    private func dialog(_ source: Color) -> some View {
+        source.confirmationDialog(action?.title ?? "Comment options", isPresented: Binding(
             get: { action != nil }, set: { if !$0 { action = nil } }), titleVisibility: .visible, presenting: action
         ) { action in
             switch action {
@@ -139,7 +161,7 @@ struct CommentsView: View {
                 .accessibilityLabel("Manage comments")
                 .disabled(busy)
             }
-            Button { dismiss() } label: {
+            Button { if let onClose { onClose() } else { dismiss() } } label: {
                 Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
                     .frame(width: 44, height: 44)
                     .background(palette.surface, in: Circle())
@@ -279,6 +301,7 @@ struct CommentsView: View {
             }
         } label: {
             Image(systemName: "ellipsis").frame(width: 44, height: 44).foregroundStyle(palette.muted)
+                .popoverAnchorSource(comment.id)
         }
         .accessibilityLabel("Options for comment by @\(comment.username)")
     }
@@ -349,6 +372,7 @@ struct CommentsView: View {
                             .foregroundStyle(palette.onAccent)
                             .background(palette.accent, in: Circle())
                     }
+                    .keyboardShortcut(.return, modifiers: .command)
                     .disabled(busy || !VideoComment.isValidBody(draft))
                     .opacity(VideoComment.isValidBody(draft) ? 1 : 0.45)
                     .accessibilityLabel("Post comment")
@@ -481,6 +505,12 @@ private enum CommentAction {
         case .report: return "Report this comment"
         case .delete: return "Delete this comment?"
         case .block(let comment): return "Block @\(comment.username)?"
+        }
+    }
+
+    var comment: VideoComment {
+        switch self {
+        case let .report(comment), let .delete(comment), let .block(comment): return comment
         }
     }
 }

@@ -53,6 +53,8 @@ struct PostInstrumentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let video: Video
     let summary: PostInstrumentSummary
+    /// Set when the feed's inspector column hosts this: Done collapses the column.
+    var onClose: (() -> Void)? = nil
     @ObservedObject private var store = MyInstrumentsStore.shared
     @State private var chain: [InstrumentChainLink] = []
     @State private var working = false
@@ -85,7 +87,7 @@ struct PostInstrumentSheet: View {
             .background(palette.background.ignoresSafeArea())
             .navigationTitle("Instrument")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { if let onClose { onClose() } else { dismiss() } } } }
             .sheet(item: $remixing) { item in
                 InstrumentEditorView(itemID: item.id, title: "Remix")
             }
@@ -93,6 +95,7 @@ struct PostInstrumentSheet: View {
         .tint(palette.accent)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .preference(key: FeedCoveredKey.self, value: onClose != nil && remixing != nil)
         .task(id: video.id) {
             chain = (try? await FeedService.instrumentChain(for: video.id)) ?? []
         }
