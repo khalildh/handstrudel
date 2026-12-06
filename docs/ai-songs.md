@@ -1043,7 +1043,9 @@ A reservation holds nothing: not a unit of the month, not a place in the day. Bo
 Response: `{ "job": { … } }`.
 
 - Not the caller's job, or deleted → `NOT_FOUND`.
-- Status is not `awaiting_upload` → the job as it is (this makes `submit` idempotent).
+- Status is not `awaiting_upload` → the job as it is (this makes `submit` idempotent). This
+  holds for a `ready` job also while `library_enabled` is false (where `get` answers
+  `NOT_FOUND`); `submit` never carries links.
 - The uploaded object is not in storage → `UPLOAD_MISSING` (HTTP 409); the job stays
   `awaiting_upload`.
 - Storage could not be read → `TRY_AGAIN` (HTTP 503); the job stays `awaiting_upload`.
@@ -1090,8 +1092,9 @@ Response:
   `id` descending). Reservations that never got past `awaiting_upload` are not listed.
 - `limit` 1 to 50, default 20. `next` is an opaque cursor, or null on the last page; pass it
   back as `before`. The server accepts only its own cursor shape
-  (`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|[0-9a-f-]{36}$`); anything else →
-  `BAD_REQUEST`.
+  (`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z\|[0-9a-f-]{36}$`) holding a real UTC time
+  from the year 2000 on; anything else (including a date that does not exist, such as
+  February 30) → `BAD_REQUEST`.
 - URLs are always null in `list`.
 
 #### `delete`: remove an AI song (or abandon an upload)
@@ -1115,7 +1118,7 @@ Response: `{ "deleted": true }`.
 ```
 
 Response: `{ "reported": true }`. `reason` is `offensive`, `copies_existing`, `voice` or
-`other`; `note` is null or up to 300 characters. Only `ready` jobs of the caller and versions
+`other`; `note` is null or up to 300 characters and may not contain U+0000. Only `ready` jobs of the caller and versions
 that exist; a second report of the same version by the same player replaces the first and
 opens it again. Errors: `NOT_FOUND`, `BAD_REQUEST`.
 
@@ -1159,7 +1162,7 @@ awaiting_upload ───────────► queued ──────�
 
 | HTTP | `code` | Meaning | Returned by |
 |---|---|---|---|
-| 400 | `BAD_REQUEST` | body is not what the action needs | all |
+| 400 | `BAD_REQUEST` | body is not what the action needs, including a body over 4 096 bytes (with or without `Content-Length`), a string the database cannot store (U+0000 anywhere, any control character in `source.kind` or `source.format`) and a cursor that is not a real date | all |
 | 401 | `SIGNED_OUT` | no session or an invalid one | all |
 | 403 | `PROFILE_REQUIRED` | the account has no finished profile (username and accepted terms) | create |
 | 403 | `CONSENT_REQUIRED` | no agreement to the current disclosure version | create, submit |
@@ -1630,14 +1633,14 @@ Service functions (execute granted to `service_role` only; called by the edge fu
 | `ai_song_reserve(…, p_dry_run boolean default false) returns jsonb` | 5.6 |
 | `ai_song_mark_uploaded(p_user uuid, p_job uuid, p_valid boolean, p_seconds real) returns jsonb` | 5.6 |
 | `ai_song_begin_submission(p_job uuid, p_claim timestamptz) returns text` | The gate, below |
-| `ai_song_get(p_user uuid, p_job uuid) returns jsonb` | Runs `expire_stale(p_user)`. `{ "job": <4.5>, "nudge": <boolean>, "source": { "format", "bytes" } }` for the caller's job that is not deleted; a `ready` job while `library_enabled` is false, another account's job or an unknown id raise `NOT_FOUND`. `nudge` is true when the job is in the making, its check is due and no worker holds it. The handler adds the URLs and returns only `job`. |
+| `ai_song_get(p_user uuid, p_job uuid, p_for_submit boolean default false) returns jsonb` | Runs `expire_stale(p_user)`. `{ "job": <4.5>, "nudge": <boolean>, "source": { "format", "bytes" } }` for the caller's job that is not deleted; a `ready` job while `library_enabled` is false (unless `p_for_submit`, the lookup of a repeated `submit`), another account's job or an unknown id raise `NOT_FOUND`. `nudge` is true when the job is in the making, its check is due and no worker holds it. The handler adds the URLs and returns only `job`. |
 | `ai_song_list(p_user uuid, p_limit integer, p_before_ts timestamptz, p_before_id uuid) returns jsonb` | `{ "jobs": [<4.5>…], "next": "<created_at>\|<id>" or null }`: the caller's jobs with `uploaded_at is not null and deleted_at is null`, `(created_at, id)` descending, strictly before the cursor; empty while `library_enabled` is false. |
 | `ai_song_delete(p_user uuid, p_job uuid) returns jsonb` | Section 4.6 `delete`, under the caller's lock. `awaiting_upload` → `failed` / `canceled`. `queued` / `generating` → raises `STILL_IN_PROGRESS`. Sets `deleted_at`, clears `style_text` and `style_prompt`. Unknown or another account's → `NOT_FOUND`. Returns `{ "deleted": true, "job": "<id>" }`; the handler then deletes the objects under `ai-songs/<id>/`. |
 | `ai_song_report(p_user uuid, p_job uuid, p_version integer, p_reason text, p_note text) returns void` | Upsert on `(job_id, version_n, user_id)` that also sets `status = 'open'`, `reviewed_at = null`; the job must be the caller's, `ready`, not deleted, and have that stored version, else `NOT_FOUND`. |
 | `ai_song_plus_begin(p_user uuid) returns text`, `ai_song_plus_confirm(p_user uuid) returns void` | 8.3: `'cached'` when a positive lookup is younger than 10 minutes, `'limited'` after 10 lookups in an hour, else records a lookup and answers `'check'`; `confirm` marks the newest lookup positive. |
 | `ai_song_claim(p_job uuid default null, p_limit integer default 1) returns setof jsonb` | Picks jobs with `status in ('queued', 'generating')`, `next_check_at <= now()` and no live claim (`claimed_at is null or claimed_at < now() - interval '3 minutes'`), oldest `next_check_at` first, `for update skip locked`; sets `claimed_at = clock_timestamp()`, `checks = checks + 1`; returns for each the columns the worker needs (id, status, provider, provider ids and state, prompt, instrumental, source format / bytes / seconds, the submission and copy counters, timestamps, and `claimed_at` as text). `p_job` restricts it to one job. |
 | `ai_song_record_submission(p_job uuid, p_claim timestamptz, p_provider_job_id text, p_delay_seconds integer) returns boolean` | → `generating`, stores the id, clears `provider_state`, `next_check_at = now() + delay`, clears the claim. |
-| `ai_song_release(p_job uuid, p_claim timestamptz, p_delay_seconds integer, p_outcome text default 'wait', p_state jsonb default null) returns boolean` | Clears the claim and sets `next_check_at`. `'not_accepted'` also clears `submit_started_at` (the attempt stays counted in `submit_attempts`). `'continue'` clears `submit_started_at`, takes the attempt back and stores `p_state` in `provider_state`. `'unknown'` leaves `submit_started_at` set. `'copy_failed'` adds one to `copy_failures`. The two that clear `submit_started_at` are refused once `provider_job_id` is set. |
+| `ai_song_release(p_job uuid, p_claim timestamptz, p_delay_seconds integer, p_outcome text default 'wait', p_state jsonb default null) returns boolean` | Clears the claim and sets `next_check_at`. `'not_accepted'` also clears `submit_started_at` (the attempt stays counted in `submit_attempts`). `'continue'` clears `submit_started_at`, takes the attempt back and stores `p_state` in `provider_state`. `'unknown'` leaves `submit_started_at` set. `'copy_failed'` adds one to `copy_failures`. The two that clear `submit_started_at` are refused once `provider_job_id` is set. A `'continue'` state over 2 048 bytes of jsonb text raises `BAD_REQUEST` and changes nothing (the worker checks the size first, 6.5). |
 | `ai_song_reserve_result(p_job uuid, p_claim timestamptz, p_provider_result_id text) returns integer` | For a `generating` job with a matching claim: the `n` already allotted to this provider result id, or the lowest free `n` of 1 to 4 (inserting the row with `stored_at` null), or null when four are taken. |
 | `ai_song_record_result(p_job uuid, p_claim timestamptz, p_n integer, p_content_type text, p_bytes integer, p_seconds real) returns boolean` | Sets type, size, seconds and `stored_at = now()` on the allotted row if the job is still `generating` and the claim matches. True when the row is stored afterwards; false tells the worker to delete the object it just wrote. |
 | `ai_song_finish(p_job uuid, p_claim timestamptz, p_status text, p_failure text default null, p_nothing_started boolean default false) returns boolean` | Checks the claim, then `ai_song_internal.finish` (5.7). `ready` requires at least one stored result, else it raises. |
@@ -1974,41 +1977,67 @@ The owner clears it: `update public.ai_song_settings set paused_reason = null, p
 ### 5.8 The scheduler
 
 ```sql
+-- Every call made to the worker, so its answers can be read back from net._http_response (15.4).
+create table ai_song_internal.worker_calls (
+  request_id bigint primary key,
+  called_at timestamptz not null default now()
+);
+
 create function ai_song_internal.kick_worker() returns void
 language plpgsql security definer set search_path = '' as $$
 declare
   url text;
   secret text;
+  request bigint;
 begin
-  if not exists (
-    select 1 from public.ai_song_jobs j
-    where (j.status in ('queued', 'generating') and j.next_check_at <= now())
-       or (j.status = 'awaiting_upload' and j.created_at < now() - interval '30 minutes')
-       or (j.status = 'ready' and j.deleted_at is null and j.source_deleted_at is null
-           and j.upload_url_expires_at < now() - interval '1 minute')
-       or ((j.status = 'failed' or j.deleted_at is not null) and j.objects_deleted_at is null
-           and j.upload_url_expires_at < now() - interval '1 minute')) then
+  -- One EXISTS per kind of pending work, each served by its own partial index.
+  if not (
+       exists (select 1 from public.ai_song_jobs j
+                where j.status in ('queued', 'generating') and j.next_check_at <= now())
+    or exists (select 1 from public.ai_song_jobs j
+                where j.status = 'awaiting_upload' and j.created_at < now() - interval '30 minutes')
+    or exists (select 1 from public.ai_song_jobs j
+                where j.status = 'ready' and j.deleted_at is null and j.source_deleted_at is null
+                  and j.upload_url_expires_at < now() - interval '1 minute')
+    or exists (select 1 from public.ai_song_jobs j
+                where (j.status = 'failed' or j.deleted_at is not null) and j.objects_deleted_at is null
+                  and j.upload_url_expires_at < now() - interval '1 minute')) then
     return;
   end if;
   select decrypted_secret into url from vault.decrypted_secrets where name = 'ai_song_worker_url';
   select decrypted_secret into secret from vault.decrypted_secrets where name = 'ai_song_worker_secret';
-  if url is null or secret is null then return; end if;
-  perform net.http_post(url := url, body := '{}'::jsonb,
-                        headers := jsonb_build_object('Content-Type', 'application/json',
-                                                      'x-ai-song-worker-secret', secret),
-                        timeout_milliseconds := 55000);
+  if url is null or secret is null then
+    raise exception 'ai_song worker is not configured: Vault secrets ai_song_worker_url / ai_song_worker_secret are missing';
+  end if;
+  request := net.http_post(url := url, body := '{}'::jsonb,
+                           headers := jsonb_build_object('Content-Type', 'application/json',
+                                                         'x-ai-song-worker-secret', secret),
+                           timeout_milliseconds := 55000);
+  insert into ai_song_internal.worker_calls (request_id) values (request) on conflict do nothing;
+  delete from ai_song_internal.worker_calls where called_at < now() - interval '1 day';
 end
 $$;
 revoke all on function ai_song_internal.kick_worker() from public, anon, authenticated;
 select cron.schedule('advance-ai-song-jobs', '* * * * *', 'select ai_song_internal.kick_worker()');
+select cron.schedule('forget-ai-song-unsent-text', '17 * * * *', 'select ai_song_internal.forget_unsent_text()');
 ```
 
 With no job rows (the shipped state) the function returns at the first `if`: no secret is read
-and no HTTP call is made. Retention (`result_retention_days`) is applied only when another
-reason wakes the worker; that is enough for 1.0.2.
+and no HTTP call is made. Each of the four searches has a partial index
+(`ai_song_jobs_due`, `ai_song_jobs_awaiting`, `ai_song_jobs_source_pending`,
+`ai_song_jobs_objects_pending`), so rows that are done for good are never read again.
+Retention (`result_retention_days`) is applied only when another reason wakes the worker; that
+is enough for 1.0.2. `forget_unsent_text` (5.10) has its own hourly cron job, so it needs no
+worker and is not rolled back with a failed `kick_worker` run.
 
-Without the Vault secrets the scheduler does nothing, and jobs still move while a client polls
-`get` (section 6.3). The owner checklist stores the secrets before switching on.
+The worker is the only path that deletes objects outside an explicit `delete` (sources of
+finished jobs, failed jobs, retention, and the files of deleted accounts). So when work is
+waiting and the Vault secrets are missing the function **raises**: the cron run is recorded as
+`failed` in `cron.job_run_details`, which 15.4 watches. A worker that answers anything but 200
+(for example 401 when the Vault secret and `AI_SONG_WORKER_SECRET` differ) shows up in
+`net._http_response` for the request ids in `ai_song_internal.worker_calls` (15.4). Jobs still
+move while a client polls `get` (section 6.3), but deletions do not. The owner checklist stores
+the secrets before anyone can make a job.
 
 ### 5.9 The push kinds
 
@@ -2016,8 +2045,15 @@ Without the Vault secrets the scheduler does nothing, and jobs still move while 
 alter table public.notifications drop constraint notifications_kind_check;
 alter table public.notifications add constraint notifications_kind_check
   check (kind in ('remix', 'take_reply', 'like', 'comment', 'following_post', 'challenge',
-                  'ai_song_ready', 'ai_song_failed'));
+                  'ai_song_ready', 'ai_song_failed')) not valid;
+-- in its own migration, 20261206000001_ai_songs_validate_notification_kinds.sql:
+alter table public.notifications validate constraint notifications_kind_check;
 ```
+
+The new list only adds kinds, so every existing row passes. Adding the check `NOT VALID` keeps
+the ACCESS EXCLUSIVE lock (needed to drop and add it) to an instant instead of a full scan of a
+live table; `VALIDATE CONSTRAINT` then scans in its own transaction under SHARE UPDATE
+EXCLUSIVE, which lets pushes, likes and comments keep inserting notifications.
 
 Nothing else about push changes in SQL: `push_internal.wants` has no branch for an unknown kind
 and answers true (verified), `push_internal.enqueue` accepts a null actor and video, skips
@@ -2031,8 +2067,8 @@ migration that restates this check must keep both new kinds.
 |---|---|
 | Source audio in HandStrudel storage | the job reaches `ready` or `failed`: the worker deletes it right away, and the sweep deletes it again once the last upload link has expired |
 | Result versions | the player deletes the AI song, the account is deleted, or `result_retention_days` passes (default: no limit) |
-| Job row | 90 days after it was deleted (by then it carries no audio, no style text, no provider prompt and, after account deletion, no account id); otherwise as long as the account |
-| Own style text | deleted with the AI song |
+| Job row | 90 days after it was deleted (by then it carries no audio, no style text, no provider prompt and, after account deletion, no account id); a reservation that never got queued (never listed, so its player cannot delete it): 90 days after its objects were recorded as gone; otherwise as long as the account |
+| Own style text | deleted with the AI song; for a reservation that never got queued (canceled by the next one, `upload_expired`, `source_invalid`, `daily_cap`, or failed at `submit`), erased one to two hours after it ended by `ai_song_internal.forget_unsent_text`, which its own hourly cron job runs in SQL alone (the hour keeps the answer to a late `submit` or `get` unchanged) |
 | Consent events | until the account is deleted (a withdrawal is an event, not a deletion) |
 | Disclosure texts (`ai_song_consent_texts`) | kept |
 | Reports | with the job row or the reporting account, whichever goes first |
@@ -2110,7 +2146,7 @@ functions. At the time of the draft the worker functions that appear only in the
 
 **As built** (backend workstream, `release/1.0.2-songs`): all of section 5 is in
 `supabase/migrations/20261206000000_ai_songs.sql` and passes `supabase/tests/database/ai_songs.test.sql`
-(484 assertions) and the four scenarios of `supabase/tests/concurrency/ai_song_reserve.sh` five
+(501 assertions) and the four scenarios of `supabase/tests/concurrency/ai_song_reserve.sh` five
 times each, in the "Database Tests" workflow against a fresh local Supabase. Two small additions
 to the reference SQL above: `ai_song_reserve` (replay and real call) and `ai_song_get` also
 return `"source": { "format", "bytes" }` so the function can sign the upload link and check the
@@ -2206,6 +2242,9 @@ export type AISongRequest = {
   instrumental: boolean;
   /** Always null in 1.0.2 (6.9). */
   callbackUrl: string | null;
+  /** Aborted when the step's time limit passes (6.4). The adapter passes it to every request it
+   *  makes for this call, uploads included. */
+  signal: AbortSignal;
 };
 
 /** Opaque to everything but the adapter. JSON of at most 2 048 bytes; never a key. */
@@ -2243,6 +2282,9 @@ export interface AISongProvider {
   readonly name: "fake" | "suno";
   /** Hosts result links may point at; a name also covers its subdomains. */
   readonly resultHosts: readonly string[];
+  /** The time limit of one submit call, sized for the adapter's slowest documented step (for
+   *  example a source upload in a "continue" step). Kept within 1 to 50 s; default 20 s (6.4). */
+  readonly submitTimeoutMs?: number;
   /** True only when the adapter is finished and has what it needs (for Suno: a key). */
   ready(): boolean;
   submit(request: AISongRequest, state: ProviderState | null): Promise<SubmitOutcome>;
@@ -2282,9 +2324,14 @@ function answers 503 and does nothing. It has no other caller and no other path.
 
 ### 6.4 Time limits inside a step
 
-Provider calls: 20 s. Result download: 45 s. Storage read or write: 30 s. One step performs at
-most one provider call that can cost money and copies at most one version. No step waits for
-a generation to finish.
+Provider calls: 20 s, except `submit`, whose limit is the adapter's own `submitTimeoutMs`
+(kept within 1 to 50 s, default 20 s) so a "continue" step that uploads up to 12 MiB can be
+sized for it. `submit` receives `request.signal`, which aborts when that limit passes; the
+adapter passes it to every request it makes, so a call that ran out of time is cut off at the
+provider's end too, and the step stops waiting 1 s later even if the adapter ignores the
+signal. Result download: 45 s. Storage read or write: 30 s. One step performs at most one
+provider call that can cost money and copies at most one version. No step waits for a
+generation to finish.
 
 ### 6.5 The state machine (one step per call)
 
@@ -2296,7 +2343,7 @@ a generation to finish.
 | | → `rejected` | finish `failed` / `rejected` |
 | | → `not_accepted` with `reason: "no_credit"` | for provider `suno`: `ai_song_pause('no_credit')` and log `ai_song.provider_no_credit`; finish `failed` / `provider_error` with `p_nothing_started` |
 | | → `not_accepted` | if `submit_attempts >= 3`: finish `failed` / `provider_error` with `p_nothing_started`; else `ai_song_release(delay = max(retryAfterSeconds, 30 × attempts), 'not_accepted')` |
-| | → `continue` | `ai_song_release(delay = delaySeconds clamped to 1…60, 'continue', state)` |
+| | → `continue` | `ai_song_release(delay = delaySeconds clamped to 1…60, 'continue', state)`. A state that is not a JSON object Postgres can keep (over 2 048 bytes as jsonb text, or holding U+0000), or that `ai_song_release` refuses, finishes `failed` / `provider_error` with `p_nothing_started`: nothing costly was started, so it is not read later as an unknown submit and does not count as a try |
 | | → throws | `ai_song_release(delay = 20, 'unknown')`: `submit_started_at` stays set |
 | `queued` | `submit_started_at` is set (an earlier attempt's outcome is unknown) | `provider.recover(jobId)`: an id → `ai_song_record_submission`; null → finish `failed` / `provider_error`; throws → `ai_song_release(delay = 30, 'unknown')`, and once `submit_started_at` is more than 5 minutes old finish `failed` / `provider_error`. **Never call `submit` again for this job.** |
 | `generating` | always | `provider.poll(provider_job_id)`: |
@@ -2396,8 +2443,14 @@ it may be taken from unofficial resellers or wrappers):
    content or input refusals, `error` otherwise).
 5. `fetchResult`: find the result's link by polling again if needed and return
    `deps.download(link, limits)`. Never return, log or store the link.
-6. `recover`: implement only if a job can be looked up by the reference of step 2. Otherwise
-   leave it answering null; an unknown submit then fails the job.
+6. `recover`: implement it whenever a job can be looked up by the reference of step 2; that is
+   then a condition for setting `IMPLEMENTED`. Only if the documentation offers no such lookup
+   leave it answering null (an unknown submit then fails the job, and the provider may still
+   have charged for it), and say so in a comment.
+6a. **Time limits.** Set `submitTimeoutMs` from the documented upload path and latency (for
+   example the time to upload a 12 MiB WAV in a "continue" step), within 50 s, and pass
+   `request.signal` to every `deps.fetch` the adapter makes for `submit`. A slow but successful
+   call that is cut off is treated as unknown, so size the limit generously.
 7. `resultHosts`: the documented download hosts, nothing wider.
 8. Never log request or response bodies, links or the key. Log the HTTP status and a short code.
 9. Tests with fixtures copied from the documentation's own examples; then set `IMPLEMENTED`.
@@ -3156,7 +3209,11 @@ function, secret or Suno call was touched.
    `ai-songs-worker` and `send-push`. Set the function secret `AI_SONG_WORKER_SECRET` to a long
    random value; store the same value in Vault as `ai_song_worker_secret` and the worker's URL
    as `ai_song_worker_url`. Check: `select public.ai_song_status('ios', 0, 1);` answers
-   `"available": false`.
+   `"available": false`. **Confirm in the Cloudflare dashboard that the private bucket
+   (`handstrudel-video-staging`, `R2_VIDEO_STAGING_BUCKET`) has no object lifecycle rule left
+   that expires objects** (the former one-day expiry, docs/video-upload-release.md): with it,
+   every stored version disappears after a day while its row still says `ready`, and `get`
+   hands out links that answer 404.
 5. **Confirm the off state on real devices.** Install the release-candidate builds on an
    iPhone and an Android phone: no button in a draft, no fourth shortcut, nothing new in
    settings, the usage-analytics screen unchanged.
@@ -3167,6 +3224,9 @@ function, secret or Suno call was touched.
    allowance line. Withdraw permission and see the consent page return. Delete a test account
    and confirm its files are gone and its rows no longer carry the account. Do one pass with
    VoiceOver and one with TalkBack. Then set `provider = 'none'` again.
+   To confirm the files are gone, do not rely on `cron.job_run_details` alone: run the
+   scheduler checks of 15.4 and see that the worker answered **200** to its recent calls, no
+   cron run failed, and no object has been waiting to be deleted for more than 15 minutes.
 7. **Publish the privacy policy** (9.3) before submitting builds whose review notes mention
    the feature. Confirm that the consent page is the in-app announcement the policy promises
    for significant changes.
@@ -3177,7 +3237,11 @@ function, secret or Suno call was touched.
 9. **Submit the builds** with review notes that describe the feature and how it is switched
    on. Decide how a reviewer sees it: either a review account listed in `tester_ids` with
    `provider = 'fake'` for the length of the review, or a screen recording of the rehearsal of
-   step 6 attached to the notes (then nothing is switched). Answer the age-rating
+   step 6 attached to the notes (then nothing is switched). A review account in `tester_ids`
+   bypasses `enabled` and any pause, but not the limits: it can make `monthly_allowance`
+   (default 3) AI songs a month, at most `hourly_attempts` (6) reservations an hour, and its
+   jobs take places in the public `daily_global_cap`. Raise `monthly_allowance` for the length
+   of the review if the reviewer may need more, and put them back afterwards. Answer the age-rating
    questionnaires and review the privacy labels (9.4). After approval remove the review account
    from `tester_ids` and set `provider = 'none'`.
 10. **When Suno's documentation arrives**: have the adapter finished (6.8, an engineering task),
@@ -3328,13 +3392,24 @@ select ai_song_internal.day_count() as today,
 select id, status, submit_attempts, checks, copy_failures, next_check_at, claimed_at
   from public.ai_song_jobs
  where status in ('queued', 'generating') and next_check_at < now() - interval '10 minutes';
--- objects still waiting to be deleted
-select count(*) from public.ai_song_jobs
- where (status = 'failed' or deleted_at is not null) and objects_deleted_at is null;
--- the scheduler's last runs
+-- objects still waiting to be deleted, and how long the oldest has waited
+-- (alert when the oldest is more than about 15 minutes: the scheduler -> Vault -> worker chain is
+-- the only clean-up path for failed jobs, retention and deleted accounts)
+select count(*), now() - min(coalesce(deleted_at, finished_at)) as oldest
+  from public.ai_song_jobs
+ where (status = 'failed' or deleted_at is not null) and objects_deleted_at is null
+   and upload_url_expires_at < now() - interval '1 minute';
+-- the scheduler's last runs ("failed" with "worker is not configured": the Vault secrets are missing)
 select status, start_time, return_message from cron.job_run_details
  where jobid = (select jobid from cron.job where jobname = 'advance-ai-song-jobs')
  order by start_time desc limit 10;
+-- the worker's answers to the scheduler's calls in the last hour (pg_net keeps answers for
+-- 6 hours): anything but 200 needs a look; 401 means AI_SONG_WORKER_SECRET and the Vault
+-- secret differ, 503 that the function secret is not set; no answer row at all, a time-out
+select coalesce(r.status_code::text, r.error_msg, 'no answer yet') as answer, count(*)
+  from ai_song_internal.worker_calls w left join net._http_response r on r.id = w.request_id
+ where w.called_at > now() - interval '1 hour'
+ group by 1 order by 2 desc;
 ```
 
 Function logs carry one JSON line per event with the fields of 8.8 only (event, job, user,
@@ -3395,6 +3470,16 @@ allowance keep counting, then the sweep removes them. Account deletion is automa
 - `test-support.ts` is an extra file, used only by tests.
 - `ai_song_reserve`, `ai_song_get` and `ai_song_claim` return a few more fields than 5.5's
   reference (see the note there).
+- Review fixes (after the first build, no change to what clients send or receive): `list`
+  refuses a cursor that is not a real date and `create` / `report` refuse strings Postgres
+  cannot store, both as `BAD_REQUEST` instead of `INTERNAL`; the body limit holds for a body
+  without `Content-Length`; a repeated `submit` answers a `ready` job while `library_enabled`
+  is false (`ai_song_get(…, p_for_submit)`); an oversized `continue` state ends the job as
+  "nothing started"; the adapter may declare its own submit limit and gets an abort signal;
+  the notifications kind check is added `NOT VALID` and validated in its own migration; own
+  text of never-queued reservations is erased after an hour (own hourly cron job) and those rows are forgotten after
+  90 days; the scheduler has partial indexes, fails visibly without its Vault secrets and
+  records its calls for 15.4.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
