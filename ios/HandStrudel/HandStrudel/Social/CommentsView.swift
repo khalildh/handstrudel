@@ -13,6 +13,9 @@ struct CommentsView: View {
     var onComposerTextChange: ((Bool) -> Void)? = nil
     /// Bumped by the inspector to focus the composer (the comment button pressed again).
     var focusRequest = 0
+    /// Tells the inspector whether the comments are being read or written (the composer has focus or the
+    /// thread is scrolled down), so the feed does not move the column to the next clip under the reader.
+    var onReadingChange: ((Bool) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @FocusState private var composerFocused: Bool
     @State private var roots: [VideoComment] = []
@@ -30,9 +33,11 @@ struct CommentsView: View {
     @State private var replyOffsets: [UUID: Int] = [:]
     @State private var enabled: Bool
     @State private var pendingLikes: Set<UUID> = []
+    @State private var threadScrolled = false
 
     init(video: Video, auth: AuthManager, targetComment: UUID? = nil, onBlock: @escaping (UUID) -> Void = { _ in },
-         onClose: (() -> Void)? = nil, onComposerTextChange: ((Bool) -> Void)? = nil, focusRequest: Int = 0) {
+         onClose: (() -> Void)? = nil, onComposerTextChange: ((Bool) -> Void)? = nil, focusRequest: Int = 0,
+         onReadingChange: ((Bool) -> Void)? = nil) {
         self.video = video
         self.targetComment = targetComment
         self.auth = auth
@@ -40,6 +45,7 @@ struct CommentsView: View {
         self.onClose = onClose
         self.onComposerTextChange = onComposerTextChange
         self.focusRequest = focusRequest
+        self.onReadingChange = onReadingChange
         _enabled = State(initialValue: video.commentsEnabled ?? false)
     }
 
@@ -49,7 +55,7 @@ struct CommentsView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            Divider()
+            if onClose == nil || isOwner { Divider() }
             if let errorMessage {
                 HStack {
                     Text(errorMessage)
@@ -87,6 +93,8 @@ struct CommentsView: View {
         }
         .onChange(of: draft) { text in onComposerTextChange?(!text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) }
         .onChange(of: focusRequest) { _ in if canPost && enabled { composerFocused = true } }
+        .onChange(of: composerFocused) { focused in onReadingChange?(focused || threadScrolled) }
+        .onChange(of: threadScrolled) { scrolled in onReadingChange?(composerFocused || scrolled) }
         .preference(key: FeedCoveredKey.self, value: onClose != nil && (showSignIn || action != nil))
         .anchoredPresentation(to: action?.comment.id) { source in
             dialog(source)
@@ -133,7 +141,23 @@ struct CommentsView: View {
         }
     }
 
+    /// In the feed's column the column's own header names the clip, so only the owner's menu stays.
+    @ViewBuilder
     private var header: some View {
+        if onClose == nil {
+            titledHeader
+        } else if isOwner {
+            HStack {
+                Text("Manage this post's comments").font(.caption).foregroundStyle(palette.muted)
+                Spacer()
+                manageMenu
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 2)
+        }
+    }
+
+    private var titledHeader: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Comments").font(.system(.title2, design: .serif)).accessibilityAddTraits(.isHeader)
@@ -142,26 +166,7 @@ struct CommentsView: View {
                 }
             }
             Spacer()
-            if isOwner {
-                Menu {
-                    Button(enabled ? "Turn off comments" : "Turn on comments",
-                           systemImage: enabled ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left") {
-                        guard let uid = auth.userId else { return }
-                        perform {
-                            try await FeedService.setCommentsEnabled(!enabled, video: video.id, user: uid)
-                            enabled.toggle()
-                            roots = []
-                            replies = [:]
-                            await reload()
-                        }
-                    }
-                } label: {
-                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Manage comments")
-                .disabled(busy)
-            }
-            // In the feed's column its own header has the button that hides it.
+            if isOwner { manageMenu }
             if onClose == nil {
                 Button { dismiss() } label: {
                     Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
@@ -169,12 +174,34 @@ struct CommentsView: View {
                         .background(palette.surface, in: Circle())
                 }
                 .accessibilityLabel("Close comments")
+                .keyboardShortcut(.cancelAction)
                 .disabled(busy)
             }
         }
         .padding(.horizontal, 18)
         .padding(.top, 16)
         .padding(.bottom, 10)
+    }
+
+    private var manageMenu: some View {
+        Menu {
+            Button(enabled ? "Turn off comments" : "Turn on comments",
+                   systemImage: enabled ? "bubble.left.and.exclamationmark.bubble.right" : "bubble.left") {
+                guard let uid = auth.userId else { return }
+                perform {
+                    try await FeedService.setCommentsEnabled(!enabled, video: video.id, user: uid)
+                    enabled.toggle()
+                    roots = []
+                    replies = [:]
+                    await reload()
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+        }
+        .hoverHighlight()
+        .accessibilityLabel("Manage comments")
+        .disabled(busy)
     }
 
     private var thread: some View {
@@ -234,7 +261,18 @@ struct CommentsView: View {
                 }
             }
             .padding(18)
+            .background {
+                // Only in the feed's column: how far the thread is scrolled.
+                if onClose != nil {
+                    GeometryReader { content in
+                        Color.clear.preference(key: CommentsThreadOffset.self,
+                                               value: content.frame(in: .named("comments-thread")).minY)
+                    }
+                }
+            }
         }
+        .coordinateSpace(name: "comments-thread")
+        .onPreferenceChange(CommentsThreadOffset.self) { threadScrolled = $0 < -24 }
         .scrollDismissesKeyboard(.interactively)
         .refreshable { if !busy { await reload() } }
         .disabled(busy)
@@ -306,6 +344,7 @@ struct CommentsView: View {
             Image(systemName: "ellipsis").frame(width: 44, height: 44).foregroundStyle(palette.muted)
                 .popoverAnchorSource(comment.id)
         }
+        .hoverHighlight()
         .accessibilityLabel("Options for comment by @\(comment.username)")
     }
 
@@ -321,6 +360,7 @@ struct CommentsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverHighlight()
         .disabled(pendingLikes.contains(comment.id) || loading)
         .accessibilityLabel(liked ? "Unlike comment by @\(comment.username)" : "Like comment by @\(comment.username)")
         .accessibilityValue(count == 1 ? "1 like" : "\(count) likes")
@@ -498,6 +538,12 @@ struct CommentsView: View {
             }
         }
     }
+}
+
+/// How far the comment thread is scrolled: its content's top in the scroll view, negative once scrolled down.
+private struct CommentsThreadOffset: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 private enum CommentAction {

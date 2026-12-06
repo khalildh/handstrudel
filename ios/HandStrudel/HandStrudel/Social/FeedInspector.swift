@@ -33,6 +33,19 @@ struct FeedInspectorState: Equatable {
             return FeedInspectorState(kind: .comments, clipID: clip, presentedInline: presentedInline)
         }
     }
+
+    /// Whether the feed may turn to the next clip by itself when the playing clip ends (otherwise it loops).
+    /// `afterPageChange` is for pages the user turns: an inline column must not be taken away by a clip ending.
+    /// Creator, sound and instrument content stays until the user moves on; comments stay while the user is
+    /// reading or writing them (`commentsEngaged`: the composer has focus or text, the thread is scrolled,
+    /// or the pointer is over the column). A sheet pauses the feed, so only an inline inspector counts.
+    static func allowsAutoAdvance(_ inspector: FeedInspectorState?, commentsEngaged: Bool) -> Bool {
+        guard let inspector, inspector.presentedInline else { return true }
+        switch inspector.kind {
+        case .comments: return !commentsEngaged
+        case .creator, .sound, .instrument: return false
+        }
+    }
 }
 
 /// Set to true by a screen shown in the inspector while it shows something of its own over the feed

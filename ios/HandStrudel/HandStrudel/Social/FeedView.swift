@@ -85,6 +85,10 @@ struct FeedView<Navigation: View>: View {
     @State private var inspector: FeedInspectorState?
     @AppStorage("feedInspectorCollapsed") private var inspectorCollapsed = false
     @State private var inspectorComposerHasText = false
+    /// The comments in the column are being read or written: the composer has focus or the thread is scrolled.
+    @State private var inspectorReading = false
+    /// The pointer is over the column.
+    @State private var inspectorHovered = false
     /// Something shown from inside the inspector covers the feed (its own sheet, cover or dialog).
     @State private var inspectorCovered = false
     /// Which control a share or dialog opened from, so its popover points at it in regular width.
@@ -122,7 +126,23 @@ struct FeedView<Navigation: View>: View {
     /// The feed geometry in regular width; nil in compact and in theater mode, where the clip fills the window.
     private var regularLayout: FeedLayout.Result? {
         guard layout.isRegular, !isFullscreen, contentSize.width > 0, contentSize.height > 0 else { return nil }
-        return FeedLayout.make(content: contentSize, mode: layout.mode, inspectorOpen: visibleInspector != nil)
+        return FeedLayout.make(content: contentSize, mode: layout.mode, inspectorOpen: reservesInspectorColumn)
+    }
+
+    /// Whether the stage, header and toast leave room for the column. Decided by the layout, not by whether the
+    /// column has opened yet: in wide the default column opens a moment after the Feed tab appears, and the
+    /// header's buttons must not slide 380 pt under the pointer when it does.
+    private var reservesInspectorColumn: Bool {
+        if visibleInspector != nil { return true }
+        return isActive && layout.isWide && !inspectorCollapsed && inspectorCanBeInline && (hasVideos || model.loading)
+    }
+
+    private var inspectorColumnInset: CGFloat { reservesInspectorColumn ? LayoutMetrics.sidePanelWidth : 0 }
+
+    /// What the column shows: a new value means new content, which starts unread.
+    private var inspectorContentID: InspectorContentID? {
+        guard let inspector else { return nil }
+        return InspectorContentID(kind: inspector.kind, clip: inspector.clipID)
     }
 
     /// The video stage in this view's own coordinates (inside the safe area), for the overlays.
@@ -187,6 +207,7 @@ struct FeedView<Navigation: View>: View {
                 emptyState
                     .padding(.top, overlayHeights.header)
                     .padding(.bottom, navigationHeight)
+                    .padding(.trailing, inspectorColumnInset)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -257,7 +278,7 @@ struct FeedView<Navigation: View>: View {
                     .background(.ultraThinMaterial, in: Capsule())
                     .frame(maxWidth: layout.isRegular ? 420 : nil)
                     .padding(.top, overlayHeights.header + 4)
-                    .padding(.trailing, visibleInspector == nil ? 0 : LayoutMetrics.sidePanelWidth)
+                    .padding(.trailing, inspectorColumnInset)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
@@ -417,14 +438,17 @@ struct FeedView<Navigation: View>: View {
                 .sharePresenter($shareRequest)
         }
         .onChange(of: model.current) { _ in inspectorFollowsPage() }
+        // New content in the column starts unread: at the top, nothing focused.
+        .onChange(of: inspectorContentID) { _ in inspectorReading = false }
         .onChange(of: isActive) { active in
-            if !active { inspector = nil }
+            // Leaving the Feed tab closes the column the one way it closes, without counting as collapsing it.
+            if !active { closeInspector(collapsing: false) }
             applyWideDefault()
         }
         .onChange(of: layout.mode) { _ in applyWideDefault() }
         .onChange(of: inspectorCanBeInline) { inline in
             // An inline inspector closes when the window stops being wide enough; it does not become a sheet.
-            if !inline, inspector?.presentedInline == true, !isFullscreen { inspector = nil }
+            if !inline, inspector?.presentedInline == true, !isFullscreen { closeInspector(collapsing: false) }
             applyWideDefault()
         }
         .onChange(of: model.videos.first?.id) { _ in applyWideDefault() }
@@ -549,13 +573,17 @@ struct FeedView<Navigation: View>: View {
     }
 
     /// The only way the inline inspector closes. It runs what the sheets ran when they were dismissed.
-    private func closeInspector() {
+    /// `collapsing`: the user closed it (its button, Escape, the control that opened it). Leaving the Feed tab
+    /// or the window becoming too narrow closes it without remembering that.
+    private func closeInspector(collapsing: Bool = true) {
         guard let state = inspector else { return }
         inspector = nil
         inspectorComposerHasText = false
+        inspectorReading = false
+        inspectorHovered = false
         inspectorCovered = false
         // In wide the inspector is open by default; closing it by hand is remembered as collapsing it.
-        if layout.isWide { inspectorCollapsed = true }
+        if collapsing, layout.isWide { inspectorCollapsed = true }
         if state.kind == .comments { Task { await model.refreshVideoControls(for: state.clipID) } }
         resumePerformance()
     }
@@ -594,14 +622,20 @@ struct FeedView<Navigation: View>: View {
     private func inspectorColumn(_ state: FeedInspectorState) -> some View {
         if let video = model.videos.first(where: { $0.id == state.clipID }) {
             let showsPrevious = state.kind == .comments && selectedVideo.map { $0.id != state.clipID } == true
-            FeedInspectorColumn(title: "@\(video.username ?? "user")",
-                                subtitle: video.soundSetup?.instrumentName ?? video.instrument,
+            let instrument = video.soundSetup?.instrumentName ?? video.instrument
+            // Comments drop their own title row in the column, so the column's header carries it.
+            FeedInspectorColumn(title: state.kind == .comments ? "Comments" : "@\(video.username ?? "user")",
+                                subtitle: state.kind == .comments
+                                    ? (["Performance by @\(video.username ?? "user")", instrument].compactMap { $0 }
+                                        .joined(separator: " · "))
+                                    : instrument,
                                 showsPreviousClip: showsPrevious,
                                 showCurrent: showCurrentClipInInspector,
-                                collapse: closeInspector) {
+                                collapse: { closeInspector() }) {
                 inspectorContent(state, video: video)
                     .id(InspectorContentID(kind: state.kind, clip: state.clipID))
             }
+            .onHover { inspectorHovered = $0 }
         } else {
             Color.clear.onAppear { inspector = nil }
         }
@@ -620,8 +654,8 @@ struct FeedView<Navigation: View>: View {
             CommentsView(video: video, auth: auth, onBlock: { author in
                 model.removeBlockedAuthor(author)
                 if author == video.userId { closeInspector() }
-            }, onClose: closeInspector, onComposerTextChange: { inspectorComposerHasText = $0 },
-                         focusRequest: focusCommentsToken)
+            }, onClose: { closeInspector() }, onComposerTextChange: { inspectorComposerHasText = $0 },
+                         focusRequest: focusCommentsToken, onReadingChange: { inspectorReading = $0 })
         case .creator:
             PublicCreatorView(creatorId: video.userId, auth: auth, onFollowChange: {
                 Task { await model.refresh(user: auth.userId) }
@@ -629,16 +663,16 @@ struct FeedView<Navigation: View>: View {
                 // Leaves the feed for the studio; the column stays as it was for when the feed comes back.
                 pendingStart = start
                 resumePerformance()
-            }, onClose: closeInspector)
+            }, onClose: { closeInspector() })
         case .sound:
             SoundPageView(video: video, auth: auth, onStart: { start in
                 // Leaves the feed for the studio; the column stays as it was for when the feed comes back.
                 pendingStart = start
                 resumePerformance()
-            }, onClose: closeInspector)
+            }, onClose: { closeInspector() })
         case .instrument:
             if let summary = video.postInstrument {
-                PostInstrumentSheet(video: video, summary: summary, onClose: closeInspector)
+                PostInstrumentSheet(video: video, summary: summary, onClose: { closeInspector() })
             } else {
                 Color.clear.onAppear { closeInspector() }
             }
@@ -755,8 +789,15 @@ struct FeedView<Navigation: View>: View {
         }
     }
 
+    /// Called when the playing clip ends. Returning false loops the clip instead of turning the page.
     private func advanceAfterClip(_ id: UUID) -> Bool {
         guard model.videos.indices.contains(model.current), model.videos[model.current].id == id else { return false }
+        #if DEBUG
+        if FeedTestHooks.loopsClips { return false }
+        #endif
+        // An inline column beside the clip (regular width) is not taken away by a clip ending (section 3.3).
+        let engaged = inspectorComposerHasText || inspectorReading || inspectorHovered
+        guard FeedInspectorState.allowsAutoAdvance(visibleInspector, commentsEngaged: engaged) else { return false }
         return movePage(by: 1)
     }
 
@@ -797,6 +838,7 @@ struct FeedView<Navigation: View>: View {
                             .frame(minHeight: 44)
                             .contentShape(Rectangle())
                     }
+                    .hoverHighlight(Capsule())
                     .accessibilityLabel("Weekly play-along: \(challenge.title)")
                     .accessibilityIdentifier("weekly-challenge")
                 }
@@ -808,7 +850,7 @@ struct FeedView<Navigation: View>: View {
         .foregroundStyle(hasVideos || isFullscreen ? Color.white : palette.ink)
         .padding(.horizontal, layout.isRegular ? layout.gutter : 16)
         .padding(.top, layout.isRegular ? 16 : 7)
-        .padding(.trailing, visibleInspector == nil ? 0 : LayoutMetrics.sidePanelWidth)
+        .padding(.trailing, inspectorColumnInset)
         .background {
             if hasVideos && !isFullscreen {
                 LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0.38), .clear], startPoint: .top, endPoint: .bottom)
@@ -830,11 +872,13 @@ struct FeedView<Navigation: View>: View {
                 Button { muted.toggle() } label: {
                     FeedVideoIcon(symbol: muted ? "speaker.slash" : "speaker.wave.2")
                 }
+                .hoverHighlight(Circle())
                 .accessibilityLabel(muted ? "Unmute" : "Mute")
             }
             Button { isFullscreen.toggle() } label: {
                 FeedVideoIcon(symbol: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
             }
+            .hoverHighlight(Circle())
             .accessibilityLabel(isFullscreen ? "Exit full screen" : "Full screen")
             .accessibilityIdentifier("feed-fullscreen")
         }
@@ -861,6 +905,7 @@ struct FeedView<Navigation: View>: View {
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
+        .hoverHighlight()
         .accessibilityLabel("Feed options")
         .accessibilityValue(model.mode.title)
         .accessibilityIdentifier("feed-options")
@@ -872,6 +917,7 @@ struct FeedView<Navigation: View>: View {
                 Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .hoverHighlight()
             .accessibilityLabel("Search posts")
             .accessibilityIdentifier("search-posts")
             Button {
@@ -880,6 +926,7 @@ struct FeedView<Navigation: View>: View {
                 Image(systemName: "bookmark").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
+            .hoverHighlight()
             .accessibilityLabel("Saved performances")
             .accessibilityIdentifier("saved-performances")
             Button {
@@ -892,6 +939,7 @@ struct FeedView<Navigation: View>: View {
                     }
                     .contentShape(Rectangle())
             }
+            .hoverHighlight()
             .accessibilityLabel(unreadActivity ? "Notifications, unread" : "Notifications")
             .accessibilityIdentifier("activity-inbox")
             if hasVideos, inspector == nil, inspectorCanBeInline {
@@ -1073,6 +1121,14 @@ enum FeedNavigation {
 enum FeedAnchor: Hashable {
     case share, more, download
 }
+
+#if DEBUG
+/// `--uitest-feed-loop`: clips loop instead of advancing when they end, so screenshot tests can tap a clip's
+/// controls without the feed turning the page under them. Only the screenshot suite passes it.
+enum FeedTestHooks {
+    static let loopsClips = ProcessInfo.processInfo.arguments.contains("--uitest-feed-loop")
+}
+#endif
 
 /// What decides which Feed menu commands are possible.
 private struct FeedCommandState: Equatable {
@@ -2035,13 +2091,32 @@ private struct PerformanceDetail: View {
     @State private var sharing = false
     @State private var showSoundPage = false
     @State private var challenging = false
+    /// Regular width: Share video and Challenge a friend as a popover on the toolbar's share control.
+    @State private var shareRequest: ShareRequest?
     /// The post this take answers, or a take from the reply strip, opened on top of this one.
     @State private var nestedPost: Video?
     @State private var showInstrument = false
 
     private var isCurrent: Bool {
         detailIsVisible && playerIsOnScreen && scenePhase == .active && !showComments && audioDownload == nil && !sharing
-            && !showSoundPage && !challenging && nestedPost == nil && !showInstrument
+            && !showSoundPage && !challenging && nestedPost == nil && !showInstrument && shareRequest == nil
+    }
+
+    /// Share video: today's sheet on iPhone; in regular width a popover on the toolbar's share control.
+    private func shareVideo() {
+        guard layout.isRegular else { sharing = true; return }
+        let id = video.id
+        shareRequest = ShareRequest(items: [InviteManager.shared.shareURL(for: video)]) {
+            Task { _ = try? await FeedService.recordShare(for: id) }
+        }
+    }
+
+    private func challengeFriend() {
+        guard layout.isRegular else { challenging = true; return }
+        let id = video.id
+        shareRequest = ShareRequest(items: [ChallengeLink.message(for: video), ChallengeLink.url(for: id)]) {
+            Task { _ = try? await FeedService.recordShare(for: id) }
+        }
     }
 
     /// Starts the post's sound with the next take marked as a reply.
@@ -2104,18 +2179,31 @@ private struct PerformanceDetail: View {
                 ToolbarItem(placement: .primaryAction) {
                     if ReplyTakeRequest(video: video) != nil {
                         Menu("Share video", systemImage: "square.and.arrow.up") {
-                            Button("Share video", systemImage: "square.and.arrow.up") { sharing = true }
-                            Button("Challenge a friend", systemImage: "flag.checkered") { challenging = true }
+                            Button("Share video", systemImage: "square.and.arrow.up") { shareVideo() }
+                            Button("Challenge a friend", systemImage: "flag.checkered") { challengeFriend() }
                         }
                         .accessibilityIdentifier("performance-share-menu")
                     } else {
-                        Button("Share video", systemImage: "square.and.arrow.up") { sharing = true }
+                        Button("Share video", systemImage: "square.and.arrow.up") { shareVideo() }
+                            .accessibilityIdentifier("performance-share")
                     }
                 }
             }
         }
         .sheet(isPresented: $sharing) { VideoShareSheet(video: video) }
         .sheet(isPresented: $challenging) { ChallengeShareSheet(video: video) }
+        .overlay(alignment: .topTrailing) {
+            // The toolbar's share control sits just above this point at the trailing edge: the popover points up
+            // at it. (A toolbar item is drawn by the navigation bar, outside this view, so it cannot be the source.)
+            if !isFullscreen {
+                Color.clear
+                    .frame(width: 44, height: 1)
+                    .padding(.trailing, 8)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .sharePresenter($shareRequest)
+            }
+        }
         .sheet(item: $nestedPost) { post in
             CreatorVideoView(video: post, auth: auth, onPlayAlong: onPlayAlong, onTrySound: onTrySound)
         }
@@ -2436,10 +2524,20 @@ private struct PerformanceLibraryView: View {
                     ForEach(items) { video in
                         Button { selected = video } label: { PerformanceListRow(video: video) }
                         .buttonStyle(.plain)
+                        .hoverHighlight()
                         .swipeActions {
                             if case .saved = kind {
                                 Button("Remove", role: .destructive) { Task { await remove(video) } }
                                     .disabled(removing != nil)
+                            }
+                        }
+                        // Regular width: a secondary click offers the same Remove as the swipe (section 1.7).
+                        .regularContextMenu {
+                            if case .saved = kind {
+                                Button("Remove", systemImage: "bookmark.slash", role: .destructive) {
+                                    Task { await remove(video) }
+                                }
+                                .disabled(removing != nil)
                             }
                         }
                     }
@@ -2450,7 +2548,11 @@ private struct PerformanceLibraryView: View {
             }
             .navigationTitle(kind.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
+            }
             .refreshable { await load() }
             .task { await load() }
             .sheet(item: $selected, onDismiss: {
@@ -2633,7 +2735,9 @@ private struct FeedCell: View {
                 }
             }
             .frame(width: rect.width, height: rect.height)
-            .clipped()
+            // Regular width: nothing spills out of the stage. Compact: nothing is clipped, as before (a shape
+            // rather than a conditional modifier, so the player is not rebuilt when the window changes mode).
+            .clipShape(StageClip(clips: stage != nil))
             .position(x: rect.midX, y: rect.midY)
         }
     }
@@ -2688,6 +2792,7 @@ private struct FeedCell: View {
             Text("@\(video.username ?? "user")").font(.headline).lineLimit(1)
         }
         .buttonStyle(.plain)
+        .hoverHighlight(RoundedRectangle(cornerRadius: 6))
         .accessibilityHint("Opens creator profile")
     }
 
@@ -2705,9 +2810,19 @@ private struct FeedCell: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .hoverHighlight(Capsule())
         }
     }
 
+}
+
+/// The cell's own rectangle when `clips`; otherwise a rectangle far larger than any window, which clips nothing.
+private struct StageClip: Shape {
+    var clips: Bool
+
+    func path(in rect: CGRect) -> Path {
+        Path(clips ? rect : rect.insetBy(dx: -100_000, dy: -100_000))
+    }
 }
 
 private struct FeedActionRail: View {
@@ -2843,6 +2958,7 @@ private struct FeedActionRail: View {
         }
         .frame(maxWidth: .infinity, minHeight: 44)
         .contentShape(Rectangle())
+        .hoverHighlight()
     }
 }
 
@@ -2898,10 +3014,10 @@ private struct ClipPlaybackSurface: View {
     var body: some View {
         ZStack {
             GeometryReader { proxy in
-                // A clip far from the viewport's shape is fitted over a blur of itself instead of cropped
-                // (docs/ipad-native.md, 1.12 item 2). Phone clips on phone screens are always filled, as before.
-                let gravity = !layout.isRegular ? (aspectFit ? FeedLayout.Gravity.fit : .fill)
-                    : FeedLayout.gravity(clipAspect: clipAspect,
+                // A clip far from the viewport's shape is fitted over a blur of itself instead of cropped, in every
+                // width (docs/ipad-native.md, 1.12 item 2). Phone clips on phone screens are within the fill range,
+                // so they are filled exactly as before; a caller that asks for fit keeps plain fit on black.
+                let gravity = FeedLayout.gravity(clipAspect: clipAspect,
                                                  viewportAspect: proxy.size.height > 0 ? proxy.size.width / proxy.size.height : 0,
                                                  requestedFit: aspectFit)
                 ZStack {
@@ -3108,7 +3224,6 @@ struct PagedFeed<Cell: View>: UIViewRepresentable {
         private var pendingBoundary: (videoID: UUID, step: Int)?
         private var renderedIDs: [UUID] = []
         private var renderedPage = 0
-        private var scrolledSize: CGSize = .zero
         private var pendingUpdate: Task<Void, Never>?
         init(_ parent: PagedFeed) {
             self.parent = parent
@@ -3249,19 +3364,6 @@ struct PagedFeed<Cell: View>: UIViewRepresentable {
         }
 
         func scrollViewDidScroll(_ sv: UIScrollView) {
-            // A change of the feed's size (iPad: the inspector opening beside the clip, a split view resizing)
-            // moves the offset while a tap is still tracking; that is not the user paging.
-            let resized = sv.bounds.size != scrolledSize
-            scrolledSize = sv.bounds.size
-            guard !resized || sv.isDragging else {
-                if let cv = sv as? UICollectionView, !sv.isDecelerating {
-                    DispatchQueue.main.async { [weak self, weak cv] in
-                        guard let self, let cv, !cv.isDragging, !cv.isDecelerating else { return }
-                        self.align(cv)
-                    }
-                }
-                return
-            }
             guard sv.isTracking || sv.isDragging || sv.isDecelerating else { return }
             selectVisiblePage(in: sv)
         }

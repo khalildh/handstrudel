@@ -139,6 +139,22 @@ final class FeedLayoutTests: XCTestCase {
         XCTAssertEqual(sheet.afterPageChange(to: second, composerHasText: false, wideDefault: true)?.presentedInline, false)
     }
 
+    func testAClipEndingAdvancesOnlyPastComments() {
+        // No inspector, or one shown as a sheet (which pauses the feed anyway): the feed advances as on iPhone.
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(nil, commentsEngaged: false))
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(nil, commentsEngaged: true))
+        let sheet = FeedInspectorState(kind: .sound, clipID: first, presentedInline: false)
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(sheet, commentsEngaged: false))
+        // Comments follow the clips unless the user is reading or writing them.
+        XCTAssertTrue(FeedInspectorState.allowsAutoAdvance(state(.comments, on: first), commentsEngaged: false))
+        XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(.comments, on: first), commentsEngaged: true))
+        // A creator, sound or instrument column is never taken away by a clip ending.
+        for kind in [FeedInspectorKind.creator, .sound, .instrument] {
+            XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(kind, on: first), commentsEngaged: false))
+            XCTAssertFalse(FeedInspectorState.allowsAutoAdvance(state(kind, on: first), commentsEngaged: true))
+        }
+    }
+
     func testClipGridColumns() {
         XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: false).count, 3)
         XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: true).count, 2)
