@@ -953,6 +953,17 @@ private struct EditCreatorProfileView: View {
                                 confirmingRemoval = true
                             }
                         }
+                        // On the button, so in regular width the dialog is a popover pointing at it.
+                        .confirmationDialog("Remove your profile photo?", isPresented: $confirmingRemoval,
+                                            titleVisibility: .visible) {
+                            Button("Remove photo", role: .destructive) {
+                                selection = nil
+                                pendingPhoto = nil
+                                removePhoto = true
+                            }
+                            .accessibilityIdentifier("profile-confirm-remove-photo")
+                            Button("Cancel", role: .cancel) {}
+                        }
                     }
                 } header: {
                     Text("Profile photo")
@@ -996,15 +1007,6 @@ private struct EditCreatorProfileView: View {
                     selection = nil
                     error = "Couldn't open that image. Choose another photo and try again."
                 }
-            }
-            .confirmationDialog("Remove your profile photo?", isPresented: $confirmingRemoval, titleVisibility: .visible) {
-                Button("Remove photo", role: .destructive) {
-                    selection = nil
-                    pendingPhoto = nil
-                    removePhoto = true
-                }
-                .accessibilityIdentifier("profile-confirm-remove-photo")
-                Button("Cancel", role: .cancel) {}
             }
             .interactiveDismissDisabled(saving)
         }

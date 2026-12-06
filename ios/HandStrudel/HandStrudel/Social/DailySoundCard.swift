@@ -13,6 +13,20 @@ struct DailySoundCard: View {
 
     @State private var watching: Video?
     @State private var afterDismiss: PerformanceAction?
+    @Environment(\.layoutContext) private var layout
+    /// Regular width: the width of the row of takes, which decides how many fit.
+    @State private var takesRowWidth: CGFloat = 0
+
+    /// Compact: today's four. Regular width: as many 58 pt thumbnails (8 pt apart) as fit, four to six
+    /// (docs/ipad-native.md, section 3.1).
+    private var takeThumbnailCount: Int {
+        guard layout.isRegular, takesRowWidth > 0 else { return 4 }
+        return DailySoundCard.thumbnailCount(rowWidth: takesRowWidth)
+    }
+
+    static func thumbnailCount(rowWidth: CGFloat) -> Int {
+        min(6, max(4, Int((rowWidth + 8) / 66)))
+    }
 
     private enum PerformanceAction { case sound(SoundSetup), playAlong(Video) }
 
@@ -144,12 +158,21 @@ struct DailySoundCard: View {
                 .accessibilityIdentifier("daily-take-count")
             if !payload.takes.isEmpty {
                 HStack(spacing: 8) {
-                    ForEach(payload.takes.prefix(4)) { take in
+                    ForEach(payload.takes.prefix(takeThumbnailCount)) { take in
                         Button { watching = take } label: { DailyTakeThumbnail(video: take) }
                             .buttonStyle(.plain)
                             .accessibilityLabel("Take by @\(take.username ?? "creator")")
                     }
                     Spacer(minLength: 0)
+                }
+                .background {
+                    if layout.isRegular {
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { takesRowWidth = proxy.size.width }
+                                .onChange(of: proxy.size.width) { takesRowWidth = $0 }
+                        }
+                    }
                 }
                 .accessibilityIdentifier("daily-takes")
             }

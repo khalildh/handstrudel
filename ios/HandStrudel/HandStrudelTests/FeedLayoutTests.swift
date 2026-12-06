@@ -144,6 +144,12 @@ final class FeedLayoutTests: XCTestCase {
         XCTAssertEqual(ClipGrid.columns(adaptive: false, accessibilitySize: true).count, 2)
         XCTAssertEqual(ClipGrid.columns(adaptive: true, accessibilitySize: false).count, 1, "one adaptive item")
     }
+
+    func testDailyTakeThumbnailsFillTheRow() {
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 200), 4, "never fewer than today's four")
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 368), 5, "the 400 pt home column")
+        XCTAssertEqual(DailySoundCard.thumbnailCount(rowWidth: 600), 6, "never more than six")
+    }
 }
 
 /// Account settings: one array drawn as the gear menu (compact) and as the list (regular), section 3.1.
