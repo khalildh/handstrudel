@@ -40,10 +40,10 @@ import org.junit.runner.RunWith
  *
  * Run: ./gradlew :app:connectedDebugAndroidTest
  *
- * TODO(store): add `androidTestImplementation("androidx.compose.ui:ui-test-junit4")` and
- * `debugImplementation("androidx.compose.ui:ui-test-manifest")` to `android/app/build.gradle.kts`,
- * so the Notifications sheet (`ui/settings/NotificationSettingsScreen.kt`) can get a UI test
- * here. Without a Compose test dependency it has none.
+ * Not covered here: the Notifications sheet (`ui/settings/NotificationSettingsScreen.kt`). The
+ * app has no Compose test dependency (`ui-test-junit4`, `ui-test-manifest`), and the sheet only
+ * exists in a build with Firebase values, so it is checked by hand on a device
+ * (docs/android-push-diagnostics.md, the device checklist).
  */
 @RunWith(AndroidJUnit4::class)
 class PushNotificationsInstrumentedTest {
