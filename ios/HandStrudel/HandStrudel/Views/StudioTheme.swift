@@ -114,6 +114,7 @@ struct StudioThemePicker: View {
                             themeCard(option)
                         }
                         .buttonStyle(.plain)
+                        .hoverLift()
                         .accessibilityIdentifier("theme-\(option.rawValue)")
                         .accessibilityLabel(option.title)
                         .accessibilityHint(option.subtitle)
@@ -128,7 +129,7 @@ struct StudioThemePicker: View {
             .navigationTitle("Appearance")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() }
             }
         }
         .tint(palette.accent)

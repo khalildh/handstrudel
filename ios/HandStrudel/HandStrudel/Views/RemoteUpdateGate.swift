@@ -14,6 +14,7 @@ private struct RemoteUpdatesModifier: ViewModifier {
     let showsBanner: Bool
     @ObservedObject private var config = RemoteConfig.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutContext) private var layout
     @AppStorage("remoteUpdateDismissedVersion") private var dismissedVersion = ""
 
     func body(content: Content) -> some View {
@@ -21,6 +22,7 @@ private struct RemoteUpdatesModifier: ViewModifier {
             .overlay(alignment: .top) {
                 if showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version {
                     UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
+                        .frame(maxWidth: layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -88,6 +90,7 @@ struct UpdateBanner: View {
 struct UpdateRequiredView: View {
     let message: String?
     let url: URL
+    @Environment(\.layoutContext) private var layout
     @Environment(\.openURL) private var openURL
     @Environment(\.studioPalette) private var palette
 
@@ -112,6 +115,7 @@ struct UpdateRequiredView: View {
                 .controlSize(.large)
                 .accessibilityIdentifier("update-required-open")
             }
+            .frame(maxWidth: layout.isRegular ? 420 : nil)
             .padding(32)
         }
         .accessibilityElement(children: .contain)
