@@ -6,10 +6,18 @@ import { sniffAudio } from "./media-sniff.ts";
 import { readWav } from "./source-audio.ts";
 import {
   type AISongProvider, type AISongRequest, type AISongStorage, type ClaimedJob, type Logger, type ProviderState,
-  jobPrefix, sourceKey, versionKey, withTimeout,
+  AISongError, jobPrefix, sourceKey, versionKey, withTimeout,
 } from "./types.ts";
 
+/** The time limit of one provider call, unless the adapter declares its own for submit (6.4). */
 export const PROVIDER_TIMEOUT_MS = 20_000;
+/** Bounds of an adapter's own submit limit: a step must still end well inside one worker call. */
+export const MIN_SUBMIT_TIMEOUT_MS = 1_000;
+export const MAX_SUBMIT_TIMEOUT_MS = 50_000;
+/** How long after the signal fires the step stops waiting for an adapter that ignores it. */
+export const ABORT_GRACE_MS = 1_000;
+/** `ai_song_jobs.provider_state` holds at most this many bytes of jsonb text. */
+export const PROVIDER_STATE_MAX_BYTES = 2_048;
 export const DOWNLOAD_TIMEOUT_MS = 45_000;
 export const RESULT_MAX_BYTES = 26_214_400; // 25 MiB
 export const MAX_VERSIONS = 4;
@@ -45,6 +53,35 @@ export type AdvanceDeps = {
 };
 
 export type StepResult = { job: string | null; step: string };
+
+/** The limit of one submit call: the adapter's own (sized for its upload path), within bounds. */
+export function submitTimeoutFor(provider: AISongProvider): number {
+  const declared = provider.submitTimeoutMs;
+  if (typeof declared !== "number" || !Number.isFinite(declared)) return PROVIDER_TIMEOUT_MS;
+  return Math.min(MAX_SUBMIT_TIMEOUT_MS, Math.max(MIN_SUBMIT_TIMEOUT_MS, Math.round(declared)));
+}
+
+/** The length of `state` as Postgres prints jsonb (`{"a": 1, "b": [1, 2]}`), or null if it is no
+ *  JSON object Postgres can hold. */
+export function providerStateBytes(state: unknown): number | null {
+  if (!state || typeof state !== "object" || Array.isArray(state)) return null;
+  let json: string | undefined;
+  try {
+    json = JSON.stringify(state);
+  } catch {
+    return null;
+  }
+  // jsonb cannot hold U+0000 (22P05).
+  if (json === undefined || json.includes("\\u0000")) return null;
+  const text = (value: unknown): string => {
+    if (Array.isArray(value)) return `[${value.map(text).join(", ")}]`;
+    if (value && typeof value === "object") {
+      return `{${Object.entries(value).map(([k, v]) => `${JSON.stringify(k)}: ${text(v)}`).join(", ")}}`;
+    }
+    return JSON.stringify(value);
+  };
+  return new TextEncoder().encode(text(JSON.parse(json))).byteLength;
+}
 
 /** Claims one due job (or the given one), does one step and releases or finishes it. */
 export async function advance(deps: AdvanceDeps, jobId: string | null): Promise<StepResult> {
@@ -112,11 +149,15 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
     stylePrompt: job.style_prompt ?? "",
     instrumental: job.instrumental,
     callbackUrl: null,
+    signal: AbortSignal.timeout(submitTimeoutFor(provider)),
   };
 
   let outcome;
   try {
-    outcome = await withTimeout(provider.submit(request, job.provider_state), PROVIDER_TIMEOUT_MS, "provider submit");
+    // The adapter passes `signal` to every request it makes, so a call that runs out of time is
+    // cut off at the provider's end too; the race is only a backstop for an adapter that does not.
+    outcome = await withTimeout(provider.submit(request, job.provider_state),
+      submitTimeoutFor(provider) + ABORT_GRACE_MS, "provider submit");
   } catch {
     // Unknown: the provider may have started a job. The stamp stays, so submit is never repeated.
     await deps.db.release(job.id, job.claim, 20, "unknown");
@@ -143,10 +184,26 @@ async function submit(deps: AdvanceDeps, job: ClaimedJob, provider: AISongProvid
       }
       await deps.db.release(job.id, job.claim, Math.max(outcome.retryAfterSeconds ?? 0, 30 * attempts), "not_accepted");
       return "not_accepted";
-    case "continue":
-      await deps.db.release(job.id, job.claim, Math.min(60, Math.max(1, Math.round(outcome.delaySeconds))),
-        "continue", outcome.state);
+    case "continue": {
+      // Nothing costly has started: a state the database cannot keep ends the job as such, instead
+      // of leaving the stamp to be read as an unknown submit (which would count as a try).
+      const size = providerStateBytes(outcome.state);
+      if (size === null || size > PROVIDER_STATE_MAX_BYTES) {
+        deps.log({ event: "ai_song.provider_state_refused", job: job.id, provider: provider.name });
+        await finish(deps, job, "failed", "provider_error", true);
+        return "continue_state_refused";
+      }
+      try {
+        await deps.db.release(job.id, job.claim, Math.min(60, Math.max(1, Math.round(outcome.delaySeconds))),
+          "continue", outcome.state);
+      } catch (error) {
+        if (!(error instanceof AISongError && error.code === "BAD_REQUEST")) throw error;
+        deps.log({ event: "ai_song.provider_state_refused", job: job.id, provider: provider.name });
+        await finish(deps, job, "failed", "provider_error", true);
+        return "continue_state_refused";
+      }
       return "continue";
+    }
     default:
       await deps.db.release(job.id, job.claim, 20, "unknown");
       return "submit_unknown";

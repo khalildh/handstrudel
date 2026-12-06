@@ -25,7 +25,7 @@ function spies() {
 }
 
 const request: AISongRequest = {
-  jobId: JOB, stylePrompt: "pop", instrumental: true, callbackUrl: null,
+  jobId: JOB, stylePrompt: "pop", instrumental: true, callbackUrl: null, signal: new AbortController().signal,
   source: { format: "wav", contentType: "audio/wav", bytes: 2048, seconds: 10,
             read: () => Promise.resolve(new Uint8Array(0)), url: () => Promise.resolve("") },
 };

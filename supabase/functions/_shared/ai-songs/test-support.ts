@@ -134,7 +134,7 @@ export const newId = () => {
 export class MemoryDb implements ApiDb {
   jobs: MemoryJob[] = [];
   calls: string[] = [];
-  settings = { provider: "suno", requiresPlus: false, plusCountsPromotional: false };
+  settings = { provider: "suno", requiresPlus: false, plusCountsPromotional: false, libraryEnabled: true };
   /** The refusal `ai_song_reserve` answers after the replay check (dry run and real call alike). */
   refuse: AISongErrorCode | null = null;
   /** What `ai_song_mark_uploaded` decides for a valid upload. */
@@ -208,10 +208,11 @@ export class MemoryDb implements ApiDb {
     return { job: jobJson(j), refusal };
   }
 
-  async get(user: string, id: string) {
-    this.calls.push("get");
+  async get(user: string, id: string, forSubmit = false) {
+    this.calls.push(forSubmit ? "get(submit)" : "get");
     const j = this.mine(user, id);
     if (!j || j.deleted) throw new AISongError("NOT_FOUND");
+    if (j.status === "ready" && !this.settings.libraryEnabled && !forSubmit) throw new AISongError("NOT_FOUND");
     return {
       job: jobJson(j),
       nudge: this.nudge && (j.status === "queued" || j.status === "generating"),
@@ -285,6 +286,7 @@ export function scriptedProvider(name: "fake" | "suno", script: ProviderScript =
   return {
     name,
     resultHosts: script.resultHosts ?? [],
+    submitTimeoutMs: script.submitTimeoutMs,
     calls,
     ready: () => script.readyValue ?? true,
     submit: async (request, state) => {

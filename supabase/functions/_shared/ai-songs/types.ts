@@ -27,6 +27,9 @@ export type AISongRequest = {
   instrumental: boolean;
   /** Always null in 1.0.2 (6.9). */
   callbackUrl: string | null;
+  /** Aborted when the step's time limit passes (6.4). The adapter passes it to every request it
+   *  makes for this call, uploads included. */
+  signal: AbortSignal;
 };
 
 /** Opaque to everything but the adapter. JSON of at most 2 048 bytes; never a key. */
@@ -64,6 +67,9 @@ export interface AISongProvider {
   readonly name: "fake" | "suno";
   /** Hosts result links may point at; a name also covers its subdomains. */
   readonly resultHosts: readonly string[];
+  /** The time limit of one submit call, sized for the adapter's slowest documented step (for
+   *  example a source upload in a "continue" step). Kept within 1 to 50 s; default 20 s (6.4). */
+  readonly submitTimeoutMs?: number;
   /** True only when the adapter is finished and has what it needs (for Suno: a key). */
   ready(): boolean;
   submit(request: AISongRequest, state: ProviderState | null): Promise<SubmitOutcome>;

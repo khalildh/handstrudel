@@ -18,6 +18,7 @@ const request = (stylePrompt: string, jobId = JOB): AISongRequest => ({
   stylePrompt,
   instrumental: true,
   callbackUrl: null,
+  signal: new AbortController().signal,
   source: {
     format: "wav", contentType: "audio/wav", bytes: 2048, seconds: 10,
     read: () => Promise.reject(new Error("the fake never reads")),

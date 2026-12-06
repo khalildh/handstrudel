@@ -124,7 +124,7 @@ function apiDb(call: Rpc): ApiDb {
     }),
     markUploaded: (user, job, valid, seconds) =>
       call("ai_song_mark_uploaded", { p_user: user, p_job: job, p_valid: valid, p_seconds: seconds }),
-    get: (user, job) => call("ai_song_get", { p_user: user, p_job: job }),
+    get: (user, job, forSubmit) => call("ai_song_get", { p_user: user, p_job: job, p_for_submit: forSubmit ?? false }),
     list: (user, limit, beforeTs, beforeId) =>
       call("ai_song_list", { p_user: user, p_limit: limit, p_before_ts: beforeTs, p_before_id: beforeId }),
     delete: (user, job) => call("ai_song_delete", { p_user: user, p_job: job }),

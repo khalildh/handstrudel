@@ -30,7 +30,8 @@ export type ReserveAnswer =
 export type ApiDb = {
   reserve(args: ReserveArgs, dryRun: boolean): Promise<ReserveAnswer>;
   markUploaded(user: string, job: string, valid: boolean, seconds: number | null): Promise<{ job: JobJson; refusal: string | null }>;
-  get(user: string, job: string): Promise<{ job: JobJson; nudge: boolean; source: { format: SourceFormat; bytes: number } }>;
+  /** `forSubmit` skips the `library_enabled` rule, so a repeated `submit` answers the job as it is (4.6). */
+  get(user: string, job: string, forSubmit?: boolean): Promise<{ job: JobJson; nudge: boolean; source: { format: SourceFormat; bytes: number } }>;
   list(user: string, limit: number, beforeTs: string | null, beforeId: string | null): Promise<{ jobs: JobJson[]; next: string | null }>;
   delete(user: string, job: string): Promise<{ deleted: true }>;
   report(user: string, job: string, version: number, reason: string, note: string | null): Promise<void>;
@@ -61,6 +62,10 @@ const uuidOf = (v: unknown) => {
   return v.toLowerCase();
 };
 const optionalUuid = (v: unknown) => (v === null || v === undefined ? null : uuidOf(v));
+/** Postgres text cannot hold U+0000; such a string must be refused here, not by the database (500). */
+const NUL = /\u0000/;
+/** `source.kind` and `source.format` are short names: no control characters at all. */
+const CONTROL = /[\u0000-\u001f\u007f]/;
 
 /** The envelope: an object with an integer `v` and a known `action`. `v` other than 1 → UPDATE_REQUIRED. */
 export function envelope(body: unknown): { action: string; body: Body } {
@@ -79,8 +84,8 @@ export function parseCreate(body: Body, user: User) {
   if (body.region !== null && body.region !== undefined &&
       (typeof body.region !== "string" || !/^[A-Za-z]{2}$/.test(body.region))) throw bad();
   if (typeof body.instrumental !== "boolean") throw bad();
-  if (typeof source.kind !== "string" || source.kind.length > 20 ||
-      typeof source.format !== "string" || source.format.length > 20) throw bad();
+  if (typeof source.kind !== "string" || source.kind.length > 20 || CONTROL.test(source.kind) ||
+      typeof source.format !== "string" || source.format.length > 20 || CONTROL.test(source.format)) throw bad();
   if (!Number.isInteger(source.bytes) || (source.bytes as number) < 0) throw bad();
   if (typeof source.seconds !== "number" || !Number.isFinite(source.seconds) || source.seconds < 0) throw bad();
   const sourceId = optionalUuid(source.id);
@@ -134,7 +139,7 @@ export async function createAction(deps: ApiDeps, user: User, body: Body) {
 
 export async function submitAction(deps: ApiDeps, user: User, body: Body) {
   const id = uuidOf(body.id);
-  const current = await deps.db.get(user.id, id);
+  const current = await deps.db.get(user.id, id, true);
   const key = sourceKey(id, current.source.format);
   const dropSource = () => deps.storage.deleteKeys([key]).catch(() => {});
   if (current.job.status !== "awaiting_upload") {
@@ -221,7 +226,11 @@ export async function listAction(deps: ApiDeps, user: User, body: Body) {
   if (body.before !== undefined && body.before !== null) {
     if (typeof body.before !== "string" || !CURSOR.test(body.before)) throw bad();
     [beforeTs, beforeId] = body.before.split("|");
-    if (!UUID.test(beforeId) || Number.isNaN(Date.parse(beforeTs))) throw bad();
+    // V8 rolls impossible dates over (Feb 30 → Mar 2) where Postgres refuses them: only a date
+    // that reads back unchanged is one the server could have written (and none before 2000:
+    // Postgres has no year 0).
+    if (!UUID.test(beforeId) || Number.isNaN(Date.parse(beforeTs)) || beforeTs < "2000" ||
+        new Date(beforeTs).toISOString() !== beforeTs) throw bad();
     beforeId = beforeId.toLowerCase();
   }
   const page = await deps.db.list(user.id, limit, beforeTs, beforeId);
@@ -256,7 +265,7 @@ export async function reportAction(deps: ApiDeps, user: User, body: Body) {
   if (typeof body.reason !== "string" || !REASONS.includes(body.reason)) throw bad();
   let note: string | null = null;
   if (body.note !== null && body.note !== undefined) {
-    if (typeof body.note !== "string" || Array.from(body.note).length > 300) throw bad();
+    if (typeof body.note !== "string" || Array.from(body.note).length > 300 || NUL.test(body.note)) throw bad();
     note = body.note.trim() || null;
   }
   await deps.db.report(user.id, id, body.version as number, body.reason, note);
@@ -316,10 +325,34 @@ export async function handleRequest(req: Request, authenticate: Authenticate, de
   }
 }
 
+/** The body, read as a stream and refused as soon as it passes MAX_BODY_BYTES, with or without a Content-Length. */
 async function readBody(req: Request): Promise<string> {
   const declared = Number(req.headers.get("Content-Length"));
   if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) throw bad();
-  const buffer = new Uint8Array(await req.arrayBuffer());
-  if (buffer.byteLength > MAX_BODY_BYTES) throw bad();
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) throw bad();
+      chunks.push(value);
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    if (error instanceof AISongError) throw error;
+    throw bad();
+  } finally {
+    reader.releaseLock();
+  }
+  const buffer = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    buffer.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
   return new TextDecoder().decode(buffer);
 }

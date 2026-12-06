@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { advance, type AdvanceDeps, type GateAnswer, handleWorkerRequest, runWorker, sweep, type WorkerDb } from "./advance.ts";
+import {
+  advance, type AdvanceDeps, type GateAnswer, handleWorkerRequest, MAX_SUBMIT_TIMEOUT_MS, MIN_SUBMIT_TIMEOUT_MS,
+  PROVIDER_TIMEOUT_MS, providerStateBytes, runWorker, submitTimeoutFor, sweep, type WorkerDb,
+} from "./advance.ts";
 import { fakeProvider, sineWav } from "./provider-fake.ts";
 import { Clock, MemoryStorage, type ProviderScript, scriptedProvider } from "./test-support.ts";
-import type { AISongProvider, ClaimedJob, LogEvent } from "./types.ts";
+import { type AISongProvider, AISongError, type ClaimedJob, type LogEvent } from "./types.ts";
 
 const JOB = "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11";
 const CLAIM = "2026-12-10T18:04:05.123456Z";
@@ -188,6 +191,69 @@ Deno.test("advance: continue carries state, delay clamped to 1..60 s", async () 
   const quick = setup(claimed(), { submit: async () => ({ kind: "continue", state: {}, delaySeconds: 0 }) });
   await advance(quick.deps, JOB);
   assert.deepEqual(quick.db.calls.slice(2), ["release 1 continue {}"]);
+});
+
+Deno.test("advance: a continue state the database cannot keep ends the job with nothing started, not as unknown", async () => {
+  // Over 2 048 bytes of jsonb text (Postgres prints ", " and ": ", so JSON.stringify alone undercounts).
+  const items = Array.from({ length: 1_000 }, (_, i) => i % 10);
+  assert.ok(JSON.stringify({ items }).length <= 2_048);
+  assert.ok((providerStateBytes({ items }) ?? 0) > 2_048);
+  for (const state of [{ blob: "x".repeat(2_100) }, { items }, { nul: "a\u0000b" }]) {
+    const r = setup(claimed(), { submit: async () => ({ kind: "continue", state, delaySeconds: 5 }) });
+    assert.equal((await advance(r.deps, JOB)).step, "continue_state_refused");
+    assert.deepEqual(r.db.calls.slice(2), ["finish failed provider_error nothing_started", `swept all ${JOB}`]);
+    noLeaks(r.logs);
+  }
+  // The database's own refusal (its count of the bytes can differ) is handled the same way.
+  const r = setup(claimed(), { submit: async () => ({ kind: "continue", state: { n: 1 }, delaySeconds: 5 }) });
+  r.db.release = async () => {
+    throw new AISongError("BAD_REQUEST");
+  };
+  assert.equal((await advance(r.deps, JOB)).step, "continue_state_refused");
+  assert.deepEqual(r.db.calls.slice(2), ["finish failed provider_error nothing_started", `swept all ${JOB}`]);
+  // Any other database error is a step error: the claim goes stale and the step runs again.
+  const other = setup(claimed(), { submit: async () => ({ kind: "continue", state: { n: 1 }, delaySeconds: 5 }) });
+  other.db.release = async () => {
+    throw new Error("connection reset");
+  };
+  assert.equal((await advance(other.deps, JOB)).step, "error");
+  assert.ok(!other.db.calls.some((c) => c.startsWith("finish")));
+});
+
+Deno.test("advance: providerStateBytes counts jsonb text and refuses what jsonb cannot hold", () => {
+  assert.equal(providerStateBytes({ a: 1, b: [1, 2] }), '{"a": 1, "b": [1, 2]}'.length);
+  assert.equal(providerStateBytes({}), 2);
+  assert.equal(providerStateBytes({ s: "é" }), '{"s": "é"}'.length + 1);
+  for (const bad of [null, [], "x", 1, { s: "\u0000" }]) assert.equal(providerStateBytes(bad), null, JSON.stringify(bad));
+  const loop: Record<string, unknown> = {};
+  loop.self = loop;
+  assert.equal(providerStateBytes(loop), null);
+});
+
+Deno.test("advance: the submit limit is the adapter's own, within bounds, and its signal aborts the call", async () => {
+  const p = (submitTimeoutMs?: number) => scriptedProvider("suno", { submitTimeoutMs });
+  assert.equal(submitTimeoutFor(p()), PROVIDER_TIMEOUT_MS);
+  assert.equal(submitTimeoutFor(p(45_000)), 45_000);
+  assert.equal(submitTimeoutFor(p(10 * 60_000)), MAX_SUBMIT_TIMEOUT_MS);
+  assert.equal(submitTimeoutFor(p(0)), MIN_SUBMIT_TIMEOUT_MS);
+  assert.equal(submitTimeoutFor(p(Number.NaN)), PROVIDER_TIMEOUT_MS);
+
+  let aborted = false;
+  const started = Date.now();
+  const r = setup(claimed(), {
+    submitTimeoutMs: 1,
+    submit: (request) => new Promise((_, reject) => {
+      assert.equal(request.signal.aborted, false);
+      request.signal.addEventListener("abort", () => {
+        aborted = true;
+        reject(new Error("aborted"));
+      });
+    }),
+  });
+  assert.equal((await advance(r.deps, JOB)).step, "submit_unknown");
+  assert.ok(aborted, "the adapter's request was aborted");
+  assert.ok(Date.now() - started < MIN_SUBMIT_TIMEOUT_MS + 900, "by the signal, before the backstop");
+  assert.deepEqual(r.db.calls.slice(2), ["release 20 unknown"]);
 });
 
 Deno.test("advance: a submit that throws is unknown: the stamp stays and submit is never repeated", async () => {

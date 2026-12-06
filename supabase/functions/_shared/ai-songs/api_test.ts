@@ -118,6 +118,44 @@ Deno.test("api: malformed bodies are BAD_REQUEST; another contract version is UP
   assert.deepEqual(t.db.calls, []);
 });
 
+Deno.test("api: a body without Content-Length is refused once it passes the limit, without reading the rest", async () => {
+  const t = testApi();
+  let pulled = 0;
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulled++;
+      if (pulled > 1_000) controller.error(new Error("read far past the limit"));
+      else controller.enqueue(new Uint8Array(1_024).fill(0x20));
+    },
+  });
+  const req = new Request("https://functions.test/ai-songs", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: endless,
+    // @ts-ignore: needed by Node and Deno for a streamed request body
+    duplex: "half",
+  });
+  assert.equal(req.headers.get("Content-Length"), null);
+  const res = await handleRequest(req, signedIn, () => t.deps, t.deps.log);
+  assert.deepEqual([res.status, (await res.json()).code], [400, "BAD_REQUEST"]);
+  assert.ok(pulled <= Math.ceil(MAX_BODY_BYTES / 1_024) + 2, `pulled ${pulled} chunks`);
+  assert.deepEqual(t.db.calls, []);
+
+  // A streamed body within the limit is read normally.
+  const small = new ReadableStream<Uint8Array>({
+    start(controller) {
+      const text = new TextEncoder().encode(JSON.stringify({ v: 1, action: "list" }));
+      controller.enqueue(text.slice(0, 5));
+      controller.enqueue(text.slice(5));
+      controller.close();
+    },
+  });
+  const ok = await handleRequest(new Request("https://functions.test/ai-songs", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: small,
+    // @ts-ignore: as above
+    duplex: "half",
+  }), signedIn, () => t.deps, t.deps.log);
+  assert.equal(ok.status, 200);
+});
+
 Deno.test("api: unexpected errors are 500 INTERNAL with a fixed message and nothing of the error logged", async () => {
   const t = testApi();
   t.db.list = () => Promise.reject(new Error("secret detail: postgres://user:pw@host"));
@@ -139,6 +177,11 @@ Deno.test("create: checks the shape of every field", async () => {
     { source: { kind: "draft", id: null, format: "wav", bytes: 2048, seconds: "10" } },
     { source: { kind: "draft", id: "not-a-uuid", format: "wav", bytes: 2048, seconds: 10 } },
     { source: { kind: 1, id: null, format: "wav", bytes: 2048, seconds: 10 } },
+    // Postgres text cannot hold U+0000: refused here instead of failing in the database (500).
+    { source: { kind: "draft\u0000", id: null, format: "wav", bytes: 2048, seconds: 10 } },
+    { source: { kind: "draft", id: null, format: "wav\u0000", bytes: 2048, seconds: 10 } },
+    { source: { kind: "draft\n", id: null, format: "wav", bytes: 2048, seconds: 10 } },
+    { source: { kind: "draft", id: null, format: "\u007fwav", bytes: 2048, seconds: 10 } },
   ];
   for (const overrides of cases) {
     const r = await call(t, create(overrides));
@@ -332,6 +375,20 @@ Deno.test("submit: a valid upload is queued and the first step runs after the an
   assert.deepEqual(t.advanced, [id]);
 });
 
+Deno.test("submit: repeated for a ready job answers it as it is, even while the library is switched off", async () => {
+  const t = testApi();
+  const ready = t.db.add();
+  t.db.settings.libraryEnabled = false;
+  const got = await call(t, { v: 1, action: "get", id: ready.id });
+  assert.deepEqual([got.status, got.json.code], [404, "NOT_FOUND"], "get hides it (4.9)");
+  const r = await call(t, { v: 1, action: "submit", id: ready.id });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  assert.equal(r.json.job.status, "ready");
+  assert.ok(r.json.job.versions.every((v: { url: unknown }) => v.url === null), "submit never hands out links");
+  assert.ok(!t.db.calls.some((c) => c.startsWith("markUploaded")));
+  assert.deepEqual(t.advanced, []);
+});
+
 Deno.test("submit: a stored object unlike the declaration is not read and fails as source_invalid", async () => {
   const cases: [Uint8Array, string | null, string | null][] = [
     [WAV.slice(0, WAV.byteLength - 2), "audio/wav", null], // size
@@ -465,7 +522,12 @@ Deno.test("list: a malformed cursor or limit is BAD_REQUEST", async () => {
   const t = testApi();
   for (const before of ["x", "2026-12-10T18:04:00Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11",
                         "2026-12-10T18:04:00.000Z|' or 1=1 --", "2026-12-10T18:04:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c1",
-                        "2026-13-45T18:04:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", 7]) {
+                        "2026-13-45T18:04:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11",
+                        // Shaped right but not a real date: V8 rolls these over, Postgres refuses them.
+                        "2026-02-30T00:00:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11",
+                        "2026-04-31T00:00:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11",
+                        "2026-12-10T24:00:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11",
+                        "0000-01-01T00:00:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", 7]) {
     const r = await call(t, { v: 1, action: "list", before });
     assert.deepEqual([r.status, r.json.code], [400, "BAD_REQUEST"], String(before));
   }
@@ -473,6 +535,9 @@ Deno.test("list: a malformed cursor or limit is BAD_REQUEST", async () => {
     const r = await call(t, { v: 1, action: "list", limit });
     assert.deepEqual([r.status, r.json.code], [400, "BAD_REQUEST"], String(limit));
   }
+  assert.ok(!t.db.calls.some((c) => c.startsWith("list")), "nothing malformed reaches the database");
+  const leap = await call(t, { v: 1, action: "list", before: "2028-02-29T00:00:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11" });
+  assert.equal(leap.status, 200, "a real leap day is a valid cursor");
 });
 
 // ------------------------------------------------------------------ delete and report
@@ -516,12 +581,15 @@ Deno.test("report: flags a version; checks reason, version and note", async () =
   const got = await call(t, { v: 1, action: "get", id: job.id });
   assert.equal(got.json.job.versions[1].url, null);
   for (const bad of [{ version: 5 }, { version: 0 }, { version: "1" }, { reason: "boring" }, { reason: null },
-                     { note: "x".repeat(301) }, { note: 4 }]) {
+                     { note: "x".repeat(301) }, { note: 4 }, { note: "a\u0000b" }]) {
     r = await call(t, { v: 1, action: "report", id: job.id, version: 1, reason: "other", note: null, ...bad });
     assert.deepEqual([r.status, r.json.code], [400, "BAD_REQUEST"], JSON.stringify(bad));
   }
+  assert.ok(!t.db.calls.includes("report 1 other"), "nothing malformed reaches the database");
   r = await call(t, { v: 1, action: "report", id: job.id, version: 1, reason: "other", note: "x".repeat(300) });
   assert.equal(r.status, 200);
+  r = await call(t, { v: 1, action: "report", id: job.id, version: 1, reason: "other", note: "line one\nline two" });
+  assert.equal(r.status, 200, "a note may span lines");
   r = await call(t, { v: 1, action: "report", id: job.id, version: 3, reason: "voice" });
   assert.deepEqual([r.status, r.json.code], [404, "NOT_FOUND"]);
 });
