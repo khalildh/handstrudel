@@ -929,8 +929,9 @@ Decoding rules for the clients:
   `failed` (as an unknown one does, 4.1), a missing `style` or `style.label` as "Your own",
   `provider` as `suno`, `instrumental` as true; `created_at`, `finished_at` and `source` may be
   missing. A version needs only an integer `n`. In a `create` answer, `upload` needs `url`
-  (else there is no upload); `method` defaults to `PUT`, a header that is not a string is left
-  out and `expires_at` may be missing (the link is then not treated as expired). In a `list`
+  (else there is no upload); `method` defaults to `PUT`, a header whose value is not a string
+  (a number, boolean, null, object or array) or is a blank string is left out, its neighbours
+  are kept, and `expires_at` may be missing (the link is then not treated as expired). In a `list`
   answer `jobs` must be an array.
 - If the function meets an unexpected error it answers the four-key object with the caller's
   `signed_in`, never an error.
@@ -3002,6 +3003,8 @@ New `.github/workflows/functions-tests.yml`: on pushes to `main`, `release/**` a
 (so the merged Android tree is tested too) and on pull requests, for paths `supabase/functions/**`; Node 22 (22.18 or newer, which runs `.ts` files
 directly); one step:
 `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`.
+On `android/1.0.2-songs` the same step also runs `supabase/functions/_shared/fcm_test.ts` and
+`supabase/functions/_shared/push-dispatch_test.ts` (those files exist only in the Android tree).
 (`r2_test.ts` needs Deno and is in no workflow today; that does not change.)
 
 Also run before pushing: `supabase db start && supabase test db supabase/tests/database`, the
