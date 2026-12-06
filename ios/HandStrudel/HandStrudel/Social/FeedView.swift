@@ -77,6 +77,20 @@ struct FeedView<Navigation: View>: View {
     @State private var deleting: Video?
     @State private var confirmingAudioPermission: Video?
     @State private var overlayHeights = FeedOverlayHeights(header: 100, navigation: 66)
+    // iPad (docs/ipad-native.md, section 3.3). In compact none of this changes what is drawn.
+    @Environment(\.layoutContext) private var layout
+    /// The feed's whole rectangle (the window minus the navigation rail), safe areas included.
+    @State private var contentSize: CGSize = .zero
+    @State private var feedSafeInsets = EdgeInsets()
+    @State private var inspector: FeedInspectorState?
+    @AppStorage("feedInspectorCollapsed") private var inspectorCollapsed = false
+    @State private var inspectorComposerHasText = false
+    /// Something shown from inside the inspector covers the feed (its own sheet, cover or dialog).
+    @State private var inspectorCovered = false
+    /// Which control a share or dialog opened from, so its popover points at it in regular width.
+    @State private var presentationAnchor: FeedAnchor?
+    @State private var shareRequest: ShareRequest?
+    @State private var focusCommentsToken = 0
 
     private var hasVideos: Bool { !model.videos.isEmpty }
 
@@ -85,13 +99,48 @@ struct FeedView<Navigation: View>: View {
             && sourceVideo == nil && soundVideo == nil && instrumentVideo == nil && remixVideo == nil && sharing == nil
             && !showSaved && !showSearch && openChallenge == nil && !showSignIn
             && reporting == nil && deleting == nil && confirmingAudioPermission == nil
+            && shareRequest == nil && !inspectorCovered
     }
 
     private var engagementTarget: UUID? { allowsFeedPlayback && !isFullscreen ? model.currentVideoID : nil }
 
+    /// The navigation overlay's height: the bottom bar in compact, nothing in regular width (the rail is beside it).
+    private var navigationHeight: CGFloat { layout.isCompact ? overlayHeights.navigation : 0 }
+
+    /// Whether an inspector would be a column beside the clip right now.
+    private var inspectorCanBeInline: Bool {
+        layout.isRegular && !isFullscreen
+            && FeedLayout.make(content: contentSize, mode: layout.mode, inspectorOpen: true).inspectorInline
+    }
+
+    /// The inline inspector that is drawn now (theater mode hides it without closing it).
+    private var visibleInspector: FeedInspectorState? {
+        guard let inspector, inspector.presentedInline, !isFullscreen, layout.isRegular else { return nil }
+        return inspector
+    }
+
+    /// The feed geometry in regular width; nil in compact and in theater mode, where the clip fills the window.
+    private var regularLayout: FeedLayout.Result? {
+        guard layout.isRegular, !isFullscreen, contentSize.width > 0, contentSize.height > 0 else { return nil }
+        return FeedLayout.make(content: contentSize, mode: layout.mode, inspectorOpen: visibleInspector != nil)
+    }
+
+    /// The video stage in this view's own coordinates (inside the safe area), for the overlays.
+    private var localStage: CGRect? {
+        regularLayout.map { $0.stage.offsetBy(dx: -feedSafeInsets.leading, dy: -feedSafeInsets.top) }
+    }
+
     var body: some View {
         GeometryReader { bounds in
+            let full = CGSize(width: bounds.size.width + bounds.safeAreaInsets.leading + bounds.safeAreaInsets.trailing,
+                              height: bounds.size.height + bounds.safeAreaInsets.top + bounds.safeAreaInsets.bottom)
             feedCanvas(safeInsets: bounds.safeAreaInsets, viewportHeight: bounds.size.height)
+                .onAppear {
+                    contentSize = full
+                    feedSafeInsets = bounds.safeAreaInsets
+                }
+                .onChange(of: full) { contentSize = $0 }
+                .onChange(of: bounds.safeAreaInsets) { feedSafeInsets = $0 }
         }
         .onChange(of: hasVideos, perform: onVideoAvailabilityChanged)
         .onAppear { onVideoAvailabilityChanged(hasVideos) }
@@ -110,16 +159,18 @@ struct FeedView<Navigation: View>: View {
                              showsFullscreenControls: $showsFullscreenControls,
                              engagement: model.engagement[video.id],
                              overlayHeights: .init(header: overlayHeights.header + safeInsets.top,
-                                                   navigation: (isFullscreen ? 0 : overlayHeights.navigation) + safeInsets.bottom),
+                                                   navigation: (isFullscreen ? 0 : navigationHeight) + safeInsets.bottom),
                              isMine: video.userId == auth.userId,
                              isFollowing: model.following.contains(video.userId),
                              muted: muted,
                              follow: { act { try await model.toggleFollow(video.userId, user: $0) } },
-                             creator: { creatorVideo = video },
+                             creator: { showCreator(video) },
                              advance: { advanceAfterClip(video.id) },
-                             showSound: { soundVideo = video },
+                             showSound: { showSound(video) },
                              source: { id in Task { await openSource(id) } },
-                             showInstrument: { instrumentVideo = video })
+                             showInstrument: { showInstrumentDetail(video) },
+                             stage: regularLayout?.stage,
+                             railOutside: regularLayout?.railOutside ?? false)
                         .environment(\.studioPalette, palette)
                         .environment(\.colorScheme, .dark)
                         .ignoresSafeArea(.container, edges: [.top, .bottom])
@@ -135,22 +186,33 @@ struct FeedView<Navigation: View>: View {
             } else {
                 emptyState
                     .padding(.top, overlayHeights.header)
-                    .padding(.bottom, overlayHeights.navigation)
+                    .padding(.bottom, navigationHeight)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(hasVideos || isFullscreen ? Color.black : palette.background)
         .foregroundStyle(palette.ink)
         .overlay(alignment: .bottomTrailing) {
-            if isActive, !isFullscreen, let video = selectedVideo {
+            if isActive, !isFullscreen, localStage == nil, let video = selectedVideo {
                 let railHeight = viewportHeight - overlayHeights.header - overlayHeights.navigation - FeedProgressStrip.height - 12
                 fixedActionRail(for: video, height: max(44, railHeight))
                     .padding(.trailing, 15)
                     .padding(.bottom, overlayHeights.navigation + FeedProgressStrip.height + 3)
             }
         }
+        .overlay(alignment: .topLeading) {
+            // Regular width: the rail beside the stage when there is room for it, otherwise inside it as on iPhone.
+            if isActive, let stage = localStage, let outside = regularLayout?.railOutside, let video = selectedVideo {
+                let bottomGap = outside ? 96 : safeInsets.bottom + FeedProgressStrip.height + 3
+                let top = max(stage.minY, 0) + overlayHeights.header + 8
+                let height = max(44, stage.maxY - bottomGap - top)
+                fixedActionRail(for: video, height: height)
+                    .placed(in: CGRect(x: outside ? stage.maxX + 16 : stage.maxX - 15 - 52, y: stage.maxY - bottomGap - height,
+                                       width: 52, height: height), alignment: .bottom)
+            }
+        }
         .overlay(alignment: .bottom) {
-            if isActive, let video = selectedVideo, !isFullscreen || showsFullscreenControls {
+            if isActive, localStage == nil, let video = selectedVideo, !isFullscreen || showsFullscreenControls {
                 FeedStationaryPlaybackControls(clip: clipPlayback(for: video), isFullscreen: isFullscreen,
                                                muted: muted, toggleMute: { muted.toggle() }, durationHint: video.durationS,
                                                onVerticalSwipe: { movePage(by: $0 > 0 ? -1 : 1) },
@@ -158,6 +220,19 @@ struct FeedView<Navigation: View>: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 15)
                     .padding(.bottom, (isFullscreen ? 0 : overlayHeights.navigation) + 3)
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            // Regular width: the scrubber is as wide as the stage, at its bottom.
+            if isActive, let stage = localStage, let video = selectedVideo {
+                let bottom = min(stage.maxY, viewportHeight) - 3
+                FeedStationaryPlaybackControls(clip: clipPlayback(for: video), isFullscreen: false,
+                                               muted: muted, toggleMute: { muted.toggle() }, durationHint: video.durationS,
+                                               onVerticalSwipe: { movePage(by: $0 > 0 ? -1 : 1) },
+                                               onPaging: { feedPlaybackGate.isPaging = $0 })
+                    .foregroundStyle(.white)
+                    .placed(in: CGRect(x: stage.minX + 15, y: bottom - FeedProgressStrip.height,
+                                       width: stage.width - 30, height: FeedProgressStrip.height), alignment: .bottom)
             }
         }
         .overlay(alignment: .top) {
@@ -180,11 +255,24 @@ struct FeedView<Navigation: View>: View {
                     .font(.subheadline.weight(.semibold))
                     .padding(.horizontal, 16).padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: Capsule())
+                    .frame(maxWidth: layout.isRegular ? 420 : nil)
                     .padding(.top, overlayHeights.header + 4)
+                    .padding(.trailing, visibleInspector == nil ? 0 : LayoutMetrics.sidePanelWidth)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
         }
+        .overlay(alignment: .trailing) {
+            if isActive, let state = visibleInspector {
+                inspectorColumn(state)
+                    .frame(width: LayoutMetrics.sidePanelWidth)
+                    .ignoresSafeArea(.container, edges: [.top, .bottom])
+                    .transition(.move(edge: .trailing))
+            }
+        }
+        .onPreferenceChange(FeedCoveredKey.self) { inspectorCovered = $0 }
+        .background { feedLayoutProbe }
+        .background { feedKeys }
         .onPreferenceChange(FeedOverlayHeights.self) { overlayHeights = $0 }
         .onChange(of: model.videos.map(\.id)) { playbackStore.retain($0) }
         .onChange(of: isFullscreen) { if $0 { showsFullscreenControls = true } }
@@ -218,8 +306,8 @@ struct FeedView<Navigation: View>: View {
             if let video, let uid = auth.userId, !auth.needsProfileSetup {
                 writeBookmark(video, user: uid, explicitlySave: true)
             }
-        }) { SignInView(auth: auth, reason: "Sign in to save performances and join the community.") }
-        .modifier(PerformanceAudioDownload(video: $audioDownload))
+        }) { SignInView(auth: auth, reason: "Sign in to save performances and join the community.").socialFormSheet() }
+        .modifier(PerformanceAudioDownload(video: $audioDownload, anchor: FeedAnchor.more))
         .sheet(item: $sharing) { video in
             VideoShareSheet(video: video) { await model.refreshEngagement(for: video.id) }
         }
@@ -229,6 +317,7 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = start
                 showSearch = false
             }
+            .socialFormSheet()
         }
         .sheet(isPresented: $showSaved, onDismiss: resumePerformance) {
             PerformanceLibraryView(kind: .saved, auth: auth,
@@ -236,18 +325,21 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = start
                 showSaved = false
             }
+            .socialFormSheet()
         }
         .sheet(item: $openChallenge, onDismiss: resumePerformance) { challenge in
             PerformanceLibraryView(kind: .challenge(challenge), auth: auth) { start in
                 pendingStart = start
                 openChallenge = nil
             }
+            .socialFormSheet()
         }
         .sheet(item: $remixVideo, onDismiss: resumePerformance) { video in
             PerformanceLibraryView(kind: .remixes(video), auth: auth) { start in
                 pendingStart = start
                 remixVideo = nil
             }
+            .socialFormSheet()
         }
         .sheet(item: $commenting, onDismiss: {
             if let id = lastCommentVideo { Task { await model.refreshVideoControls(for: id) } }
@@ -256,6 +348,7 @@ struct FeedView<Navigation: View>: View {
                 model.removeBlockedAuthor(author)
                 if author == video.userId { commenting = nil }
             }
+            .socialFormSheet()
         }
         .sheet(isPresented: $showActivity, onDismiss: {
             resumePerformance()
@@ -265,6 +358,7 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = .preset(sound)
                 showActivity = false
             }
+            .socialFormSheet()
         }
         .sheet(item: $creatorVideo, onDismiss: resumePerformance) { video in
             PublicCreatorView(creatorId: video.userId, auth: auth, onFollowChange: {
@@ -273,6 +367,7 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = start
                 creatorVideo = nil
             }
+            .socialFormSheet()
         }
         .sheet(item: $sourceVideo, onDismiss: resumePerformance) { video in
             CreatorVideoView(video: video, auth: auth, onPlayAlong: { source in
@@ -282,37 +377,71 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = .preset(sound)
                 sourceVideo = nil
             })
+            .socialFormSheet()
         }
         .sheet(item: $instrumentVideo, onDismiss: resumePerformance) { video in
-            if let summary = video.postInstrument { PostInstrumentSheet(video: video, summary: summary) }
+            if let summary = video.postInstrument { PostInstrumentSheet(video: video, summary: summary).socialFormSheet() }
         }
         .sheet(item: $soundVideo, onDismiss: resumePerformance) { video in
             SoundPageView(video: video, auth: auth) { start in
                 pendingStart = start
                 soundVideo = nil
             }
+            .socialFormSheet()
         }
-        .confirmationDialog("Delete this post?", isPresented: Binding(
-            get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible,
-                            presenting: deleting) { video in
-            Button("Delete", role: .destructive) { Task { try? await model.delete(video) } }
-        }
-        .confirmationDialog("Let anyone download this clip's audio?", isPresented: Binding(
-            get: { confirmingAudioPermission != nil }, set: { if !$0 { confirmingAudioPermission = nil } }),
-                            titleVisibility: .visible, presenting: confirmingAudioPermission) { video in
-            Button("Allow audio downloads") { changeAudioPermission(video) }
-        } message: { _ in
-            Text("This includes any voice in the clip. Only allow downloads if you have permission to share all of the audio.")
-        }
-        .confirmationDialog("Report this post", isPresented: Binding(
-            get: { reporting != nil }, set: { if !$0 { reporting = nil } }), titleVisibility: .visible) {
-            ForEach(FeedService.ReportReason.allCases) { reason in
-                Button(reason.rawValue) {
-                    guard let v = reporting else { return }
-                    act { try await model.report(v, reason: reason, user: $0); show("Thanks — we'll review it within 24 hours") }
+        // In regular width every dialog and share points at the rail's Share or More button (both are menus,
+        // so the anchor is the menu's label). On iPhone these are the same action sheets as before.
+        .anchoredPresentation(to: presentationAnchor) { anchor in
+            anchor
+                .confirmationDialog("Delete this post?", isPresented: Binding(
+                    get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible,
+                                    presenting: deleting) { video in
+                    Button("Delete", role: .destructive) { Task { try? await model.delete(video) } }
                 }
-            }
-        } message: { Text("Reports are anonymous. Posts with several reports are hidden while we review them.") }
+                .confirmationDialog("Let anyone download this clip's audio?", isPresented: Binding(
+                    get: { confirmingAudioPermission != nil }, set: { if !$0 { confirmingAudioPermission = nil } }),
+                                    titleVisibility: .visible, presenting: confirmingAudioPermission) { video in
+                    Button("Allow audio downloads") { changeAudioPermission(video) }
+                } message: { _ in
+                    Text("This includes any voice in the clip. Only allow downloads if you have permission to share all of the audio.")
+                }
+                .confirmationDialog("Report this post", isPresented: Binding(
+                    get: { reporting != nil }, set: { if !$0 { reporting = nil } }), titleVisibility: .visible) {
+                    ForEach(FeedService.ReportReason.allCases) { reason in
+                        Button(reason.rawValue) {
+                            guard let v = reporting else { return }
+                            act { try await model.report(v, reason: reason, user: $0); show("Thanks — we'll review it within 24 hours") }
+                        }
+                    }
+                } message: { Text("Reports are anonymous. Posts with several reports are hidden while we review them.") }
+                .sharePresenter($shareRequest)
+        }
+        .onChange(of: model.current) { _ in inspectorFollowsPage() }
+        .onChange(of: isActive) { active in
+            if !active { inspector = nil }
+            applyWideDefault()
+        }
+        .onChange(of: layout.mode) { _ in applyWideDefault() }
+        .onChange(of: inspectorCanBeInline) { inline in
+            // An inline inspector closes when the window stops being wide enough; it does not become a sheet.
+            if !inline, inspector?.presentedInline == true, !isFullscreen { inspector = nil }
+            applyWideDefault()
+        }
+        .onChange(of: model.videos.first?.id) { _ in applyWideDefault() }
+        .onChange(of: inspectorCollapsed) { _ in applyWideDefault() }
+        .onAppear { applyWideDefault() }
+        .task(id: FeedCommandState(active: isActive, covered: isCovered, hasVideo: selectedVideo != nil,
+                                   inspectorOpen: inspector != nil, theater: isFullscreen)) {
+            updateFeedCommands()
+        }
+        .onAppCommand(.feedNext) { _ = movePage(by: 1) }
+        .onAppCommand(.feedPrevious) { _ = movePage(by: -1) }
+        .onAppCommand(.feedPlayPause) { togglePlayback() }
+        .onAppCommand(.feedSearch) { showSearch = true }
+        .onAppCommand(.feedRefresh) { Task { await model.refresh(user: auth.userId) } }
+        .onAppCommand(.feedShare) { if let video = selectedVideo { share(video, anchor: .share) } }
+        .onAppCommand(.feedTheater) { isFullscreen.toggle() }
+        .onAppCommand(.escape) { escape() }
     }
 
     @discardableResult
@@ -343,15 +472,15 @@ struct FeedView<Navigation: View>: View {
                        canDownloadAudio: model.audioDownloadIDs.contains(video.id),
                        canChangeAudioPermission: video.userId == auth.userId && video.sourceVideoId == nil,
                        like: { act { try await model.toggleLike(video, user: $0) } },
-                       report: { requireSignIn { _ in reporting = video } },
+                       report: { requireSignIn { _ in presentationAnchor = .more; reporting = video } },
                        block: { act { try await model.block(video.userId, user: $0); show("Blocked @\(video.username ?? "user")") } },
-                       delete: { deleting = video }, comments: { openComments(video) },
+                       delete: { presentationAnchor = .more; deleting = video }, comments: { openComments(video) },
                        bookmark: { toggleBookmark(video) }, repost: { toggleRepost(video) },
-                       share: { sharing = video }, challenge: { challenging = video },
-                       downloadAudio: { audioDownload = video },
+                       share: { share(video, anchor: .share) }, challenge: { challengeFriend(video) },
+                       downloadAudio: { presentationAnchor = .more; audioDownload = video },
                        changeAudioPermission: {
                            if model.audioDownloadIDs.contains(video.id) { changeAudioPermission(video) }
-                           else { confirmingAudioPermission = video }
+                           else { presentationAnchor = .more; confirmingAudioPermission = video }
                        },
                        showRemixes: { remixVideo = video }, revokeBacking: {
                            act { _ in
@@ -361,6 +490,260 @@ struct FeedView<Navigation: View>: View {
                            }
                        })
             .environment(\.colorScheme, .dark)
+    }
+
+    // MARK: Regular width: shares, inspector, keys
+
+    /// Shares a clip. In regular width the share sheet is a popover on the control; on iPhone it is today's sheet.
+    private func share(_ video: Video, anchor: FeedAnchor) {
+        guard layout.isRegular else { sharing = video; return }
+        let feedModel = model
+        presentationAnchor = anchor
+        shareRequest = ShareRequest(items: [InviteManager.shared.shareURL(for: video)]) {
+            Task {
+                guard (try? await FeedService.recordShare(for: video.id)) != nil else { return }
+                await feedModel.refreshEngagement(for: video.id)
+            }
+        }
+    }
+
+    private func challengeFriend(_ video: Video) {
+        guard layout.isRegular else { challenging = video; return }
+        presentationAnchor = .share
+        shareRequest = ShareRequest(items: [ChallengeLink.message(for: video), ChallengeLink.url(for: video.id)]) {
+            Task { _ = try? await FeedService.recordShare(for: video.id) }
+        }
+    }
+
+    /// Anything presented over the feed: a sheet, a share, a dialog, or something the inspector shows over it.
+    /// The inline inspector itself does not cover the feed.
+    private var isCovered: Bool {
+        commenting != nil || showActivity || creatorVideo != nil || sourceVideo != nil || soundVideo != nil
+            || instrumentVideo != nil || remixVideo != nil || sharing != nil || challenging != nil || showSaved
+            || showSearch || openChallenge != nil || showSignIn || reporting != nil || deleting != nil
+            || confirmingAudioPermission != nil || shareRequest != nil || inspectorCovered
+    }
+
+    /// Opens one of the inspector's screens: a column beside the clip when there is room, otherwise today's sheet.
+    private func present(_ kind: FeedInspectorKind, for video: Video, sheet: () -> Void) {
+        guard inspectorCanBeInline else { sheet(); return }
+        if let current = inspector, current.kind == kind, current.clipID == video.id, kind != .comments {
+            closeInspector()
+            return
+        }
+        inspector = FeedInspectorState(kind: kind, clipID: video.id, presentedInline: true)
+        inspectorComposerHasText = false
+        inspectorCollapsed = false
+    }
+
+    private func showCreator(_ video: Video) {
+        present(.creator, for: video) { creatorVideo = video }
+    }
+
+    private func showSound(_ video: Video) {
+        present(.sound, for: video) { soundVideo = video }
+    }
+
+    private func showInstrumentDetail(_ video: Video) {
+        present(.instrument, for: video) { instrumentVideo = video }
+    }
+
+    /// The only way the inline inspector closes. It runs what the sheets ran when they were dismissed.
+    private func closeInspector() {
+        guard let state = inspector else { return }
+        inspector = nil
+        inspectorComposerHasText = false
+        inspectorCovered = false
+        // In wide the inspector is open by default; closing it by hand is remembered as collapsing it.
+        if layout.isWide { inspectorCollapsed = true }
+        if state.kind == .comments { Task { await model.refreshVideoControls(for: state.clipID) } }
+        resumePerformance()
+    }
+
+    /// In wide the inspector shows the current clip's comments whenever the Feed tab is showing, unless collapsed.
+    private func applyWideDefault() {
+        guard isActive, layout.isWide, !inspectorCollapsed, inspector == nil, inspectorCanBeInline,
+              let video = selectedVideo else { return }
+        inspector = FeedInspectorState(kind: .comments, clipID: video.id, presentedInline: true)
+        inspectorComposerHasText = false
+    }
+
+    private func inspectorFollowsPage() {
+        guard let state = inspector, state.presentedInline, let video = selectedVideo else {
+            applyWideDefault()
+            return
+        }
+        let wideDefault = layout.isWide && !inspectorCollapsed
+        let next = state.afterPageChange(to: video.id, composerHasText: inspectorComposerHasText, wideDefault: wideDefault)
+        if next?.clipID != state.clipID { inspectorComposerHasText = false }
+        if next == nil { inspectorCovered = false }
+        inspector = next
+    }
+
+    private func toggleInspector() {
+        if inspector != nil {
+            closeInspector()
+        } else if let video = selectedVideo {
+            inspector = FeedInspectorState(kind: .comments, clipID: video.id, presentedInline: true)
+            inspectorComposerHasText = false
+            inspectorCollapsed = false
+        }
+    }
+
+    @ViewBuilder
+    private func inspectorColumn(_ state: FeedInspectorState) -> some View {
+        if let video = model.videos.first(where: { $0.id == state.clipID }) {
+            let showsPrevious = state.kind == .comments && selectedVideo.map { $0.id != state.clipID } == true
+            FeedInspectorColumn(title: "@\(video.username ?? "user")",
+                                subtitle: video.soundSetup?.instrumentName ?? video.instrument,
+                                showsPreviousClip: showsPrevious,
+                                showCurrent: showCurrentClipInInspector,
+                                collapse: closeInspector) {
+                inspectorContent(state, video: video)
+                    .id(InspectorContentID(kind: state.kind, clip: state.clipID))
+            }
+        } else {
+            Color.clear.onAppear { inspector = nil }
+        }
+    }
+
+    private func showCurrentClipInInspector() {
+        guard let current = selectedVideo else { return }
+        inspectorComposerHasText = false
+        inspector?.clipID = current.id
+    }
+
+    @ViewBuilder
+    private func inspectorContent(_ state: FeedInspectorState, video: Video) -> some View {
+        switch state.kind {
+        case .comments:
+            CommentsView(video: video, auth: auth, onBlock: { author in
+                model.removeBlockedAuthor(author)
+                if author == video.userId { closeInspector() }
+            }, onClose: closeInspector, onComposerTextChange: { inspectorComposerHasText = $0 },
+                         focusRequest: focusCommentsToken)
+        case .creator:
+            PublicCreatorView(creatorId: video.userId, auth: auth, onFollowChange: {
+                Task { await model.refresh(user: auth.userId) }
+            }, onStart: { start in
+                // Leaves the feed for the studio; the column stays as it was for when the feed comes back.
+                pendingStart = start
+                resumePerformance()
+            }, onClose: closeInspector)
+        case .sound:
+            SoundPageView(video: video, auth: auth, onStart: { start in
+                // Leaves the feed for the studio; the column stays as it was for when the feed comes back.
+                pendingStart = start
+                resumePerformance()
+            }, onClose: closeInspector)
+        case .instrument:
+            if let summary = video.postInstrument {
+                PostInstrumentSheet(video: video, summary: summary, onClose: closeInspector)
+            } else {
+                Color.clear.onAppear { closeInspector() }
+            }
+        }
+    }
+
+    private func togglePlayback() {
+        guard let video = selectedVideo else { return }
+        clipPlayback(for: video).paused.toggle()
+    }
+
+    private func escape() {
+        guard isActive, !isCovered else { return }
+        if inspector != nil, !isFullscreen {
+            closeInspector()
+        } else if isFullscreen {
+            isFullscreen = false
+        }
+    }
+
+    private func updateFeedCommands() {
+        var commands: Set<AppCommand> = []
+        if isActive {
+            commands.formUnion([.feedSearch, .feedRefresh])
+            if !isCovered, selectedVideo != nil {
+                commands.formUnion([.feedNext, .feedPrevious, .feedPlayPause, .feedShare, .feedTheater])
+            }
+            if !isCovered, inspector != nil || isFullscreen { commands.insert(.escape) }
+        }
+        AppCommandRouter.shared.setEnabled(commands, for: .feed)
+    }
+
+    /// The feed's plain keys (section 1.8). Off while anything covers the feed or a text field has focus.
+    private var feedKeys: some View {
+        let on = isActive && !isCovered && selectedVideo != nil
+        return Color.clear
+            .plainKey(.downArrow, enabled: on) { _ = movePage(by: 1) }
+            .plainKey("j", enabled: on) { _ = movePage(by: 1) }
+            .plainKey(.upArrow, enabled: on) { _ = movePage(by: -1) }
+            .plainKey("k", enabled: on) { _ = movePage(by: -1) }
+            .plainKey(.space, enabled: on) { togglePlayback() }
+            .plainKey("m", enabled: on) { muted.toggle() }
+            .plainKey("l", enabled: on) { likeCurrentClip() }
+            .plainKey("c", enabled: on) { if let video = selectedVideo { openComments(video) } }
+            .plainKey("f", enabled: isActive && !isCovered) { isFullscreen.toggle() }
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private func likeCurrentClip() {
+        guard let video = selectedVideo else { return }
+        act { try await model.toggleLike(video, user: $0) }
+    }
+
+    /// `feed-layout-probe` for the iPad UI tests (docs/ipad-native.md, section 4.6). Only with `--uitesting`.
+    @ViewBuilder
+    private var feedLayoutProbe: some View {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--uitesting") {
+            Color.clear
+                .frame(width: 1, height: 1)
+                .allowsHitTesting(false)
+                .accessibilityElement()
+                .accessibilityLabel("Feed layout")
+                .accessibilityValue(feedLayoutProbeValue)
+                .accessibilityIdentifier("feed-layout-probe")
+        }
+        #endif
+    }
+
+    private var probeKind: String {
+        let kind: FeedInspectorKind?
+        if let visible = visibleInspector { kind = visible.kind }
+        else if commenting != nil { kind = .comments }
+        else if creatorVideo != nil { kind = .creator }
+        else if soundVideo != nil { kind = .sound }
+        else if instrumentVideo != nil { kind = .instrument }
+        else { kind = nil }
+        switch kind {
+        case .comments?: return "comments"
+        case .creator?: return "creator"
+        case .sound?: return "sound"
+        case .instrument?: return "instrument"
+        case nil: return "-"
+        }
+    }
+
+    private var feedLayoutProbeValue: String {
+        let result = regularLayout ?? FeedLayout.make(content: contentSize, mode: .compact, inspectorOpen: false)
+        let inset: CGFloat = layout.isRegular && !isFullscreen ? LayoutMetrics.navRailWidth : 0
+        let stage = result.stage.offsetBy(dx: inset, dy: 0)
+        let numbers = [stage.minX, stage.minY, stage.width, stage.height].map { String(Int($0.rounded())) }
+        let sheetOpen = commenting != nil || creatorVideo != nil || soundVideo != nil || instrumentVideo != nil
+        let inspectorText = visibleInspector != nil ? "inline" : sheetOpen ? "sheet" : "none"
+        let parts: [String] = [
+            "stage=" + numbers.joined(separator: ","),
+            "rail=" + (result.railOutside ? "outside" : "inside"),
+            "inspector=" + inspectorText,
+            "kind=" + probeKind,
+            "clip=" + (selectedVideo?.id.uuidString.lowercased() ?? "-"),
+            "inspectorClip=" + (visibleInspector?.clipID.uuidString.lowercased() ?? "-"),
+            "playing=" + (allowsFeedPlayback ? "1" : "0"),
+        ]
+        return parts.joined(separator: ";")
     }
 
     private func changeAudioPermission(_ video: Video) {
@@ -423,8 +806,9 @@ struct FeedView<Navigation: View>: View {
         }
         .buttonStyle(.plain)
         .foregroundStyle(hasVideos || isFullscreen ? Color.white : palette.ink)
-        .padding(.horizontal, 16)
-        .padding(.top, 7)
+        .padding(.horizontal, layout.isRegular ? layout.gutter : 16)
+        .padding(.top, layout.isRegular ? 16 : 7)
+        .padding(.trailing, visibleInspector == nil ? 0 : LayoutMetrics.sidePanelWidth)
         .background {
             if hasVideos && !isFullscreen {
                 LinearGradient(colors: [.black.opacity(0.8), .black.opacity(0.38), .clear], startPoint: .top, endPoint: .bottom)
@@ -510,6 +894,17 @@ struct FeedView<Navigation: View>: View {
             }
             .accessibilityLabel(unreadActivity ? "Notifications, unread" : "Notifications")
             .accessibilityIdentifier("activity-inbox")
+            if hasVideos, inspector == nil, inspectorCanBeInline {
+                // Regular width: opens the comments column again after it was hidden.
+                Button(action: toggleInspector) {
+                    Image(systemName: "sidebar.trailing").font(.system(size: 18, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .hoverHighlight()
+                .accessibilityLabel("Show comments column")
+                .accessibilityIdentifier("feed-inspector-toggle")
+            }
         }
     }
 
@@ -611,6 +1006,15 @@ struct FeedView<Navigation: View>: View {
     }
 
     private func openComments(_ video: Video) {
+        if inspectorCanBeInline {
+            if let state = inspector, state.kind == .comments, state.clipID == video.id {
+                // Already showing: focus the composer instead.
+                focusCommentsToken += 1
+            } else {
+                present(.comments, for: video) {}
+            }
+            return
+        }
         lastCommentVideo = video.id
         commenting = video
     }
@@ -663,6 +1067,26 @@ enum FeedNavigation {
         let candidate = choose(0..<(count - 1))
         return candidate >= current ? candidate + 1 : candidate
     }
+}
+
+/// The controls a share or dialog of the feed can point at in regular width.
+enum FeedAnchor: Hashable {
+    case share, more, download
+}
+
+/// What decides which Feed menu commands are possible.
+private struct FeedCommandState: Equatable {
+    let active: Bool
+    let covered: Bool
+    let hasVideo: Bool
+    let inspectorOpen: Bool
+    let theater: Bool
+}
+
+/// The hosted inspector screen is rebuilt when it changes kind or clip (comments reload for the new clip).
+private struct InspectorContentID: Hashable {
+    let kind: FeedInspectorKind
+    let clip: UUID
 }
 
 private struct FeedOverlayHeights: PreferenceKey, Equatable {
@@ -1164,6 +1588,8 @@ private struct PublicCreatorView: View {
     @ObservedObject var auth: AuthManager
     let onFollowChange: () -> Void
     let onStart: (PerformanceStart) -> Void
+    /// Set when the feed's inspector column hosts this: Done collapses the column.
+    var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var creator: PublicCreator?
     @State private var videos: [Video] = []
@@ -1223,7 +1649,7 @@ private struct PublicCreatorView: View {
             .foregroundStyle(palette.ink)
             .navigationTitle("Creator")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { if let onClose { onClose() } else { dismiss() } } } }
             .refreshable { await load() }
             .task(id: auth.userId) { await load() }
             .fullScreenCover(item: $opened, onDismiss: {
@@ -1237,8 +1663,11 @@ private struct PublicCreatorView: View {
                     opened = nil
                 }, playlist: videos)
             }
-            .sheet(isPresented: $signIn) { SignInView(auth: auth, reason: "Sign in to follow this creator.") }
+            .sheet(isPresented: $signIn) {
+                SignInView(auth: auth, reason: "Sign in to follow this creator.").socialFormSheet()
+            }
         }
+        .preference(key: FeedCoveredKey.self, value: onClose != nil && (opened != nil || signIn))
         .tint(palette.accent)
     }
 
@@ -1582,6 +2011,7 @@ struct CreatorVideoView: View {
 private struct PerformanceDetail: View {
     @Environment(\.studioPalette) private var palette
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutContext) private var layout
     let video: Video
     @ObservedObject var auth: AuthManager
     @Binding var isFullscreen: Bool
@@ -1627,7 +2057,8 @@ private struct PerformanceDetail: View {
     var body: some View {
         GeometryReader { geometry in
             let insets = isFullscreen ? geometry.safeAreaInsets : EdgeInsets()
-            let playerHeight = isFullscreen ? geometry.size.height + insets.top + insets.bottom : min(430, geometry.size.width * 1.19)
+            let playerHeight = isFullscreen ? geometry.size.height + insets.top + insets.bottom
+                : layout.isRegular ? min(560, geometry.size.height * 0.55) : min(430, geometry.size.width * 1.19)
             ScrollViewReader { scrolling in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 10) {
@@ -1713,7 +2144,7 @@ private struct PerformanceDetail: View {
         .task(id: video.id) {
             canDownloadAudio = (try? await FeedService.audioDownloadsAllowed([video.id]))?.contains(video.id) == true
         }
-        .modifier(PerformanceAudioDownload(video: $audioDownload))
+        .modifier(PerformanceAudioDownload(video: $audioDownload, anchor: .download))
         .onAppear { detailIsVisible = true }
         .onDisappear { detailIsVisible = false; playbackGate.select(nil) }
         .accessibilityAction(.escape) { if isFullscreen { isFullscreen = false } }
@@ -1803,6 +2234,7 @@ private struct PerformanceDetail: View {
                     audioDownload = video
                 }
                 .frame(minHeight: 44)
+                .popoverAnchorSource(FeedAnchor.download)
             }
             if notification?.commentId == nil && video.commentsEnabled == true {
                 Button("Comments", systemImage: "bubble", action: openComments)
@@ -1854,10 +2286,39 @@ private struct VideoShareSheet: View {
 
 private struct PerformanceAudioDownload: ViewModifier {
     @Binding var video: Video?
+    /// Regular width: the control the download started from (`popoverAnchorSource`), for the share popover.
+    var anchor: FeedAnchor? = nil
+    @Environment(\.layoutContext) private var layout
     @State private var audioFile: URL?
     @State private var message: String?
+    @State private var shareRequest: ShareRequest?
+    @State private var sharedFile: URL?
 
     func body(content: Content) -> some View {
+        downloading(content)
+            .anchoredPresentation(to: anchor) { source in
+                source.sharePresenter($shareRequest)
+            }
+            .onChange(of: shareRequest?.id) { id in
+                // The share closed: the exported file is no longer needed.
+                if id == nil, let file = sharedFile {
+                    try? FileManager.default.removeItem(at: file)
+                    sharedFile = nil
+                }
+            }
+    }
+
+    /// In regular width the finished file is shared from a popover on the control; on iPhone, today's sheet.
+    private func finished(_ file: URL) {
+        if layout.isRegular {
+            sharedFile = file
+            shareRequest = ShareRequest(items: [file])
+        } else {
+            audioFile = file
+        }
+    }
+
+    private func downloading(_ content: Content) -> some View {
         content
             .overlay(alignment: .top) {
                 if video != nil {
@@ -1874,7 +2335,7 @@ private struct PerformanceAudioDownload: ViewModifier {
                     }
                     let file = try await PerformanceAudio.export(selected)
                     if Task.isCancelled { try? FileManager.default.removeItem(at: file); return }
-                    audioFile = file
+                    finished(file)
                 } catch {
                     if !Task.isCancelled {
                         message = (error as? SocialError)?.localizedDescription ?? "Couldn't prepare the audio. Try again."
@@ -2143,11 +2604,17 @@ private struct FeedCell: View {
     let showSound: () -> Void
     let source: (UUID) -> Void
     var showInstrument: () -> Void = {}
+    /// Regular width: the video stage inside the cell (docs/ipad-native.md, section 3.3). nil: the whole cell.
+    var stage: CGRect? = nil
+    /// The action rail is beside the stage, so the post's details need not keep clear of it.
+    var railOutside = false
 
     private var isCurrent: Bool { playbackGate.selectedVideoID == video.id }
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { proxy in
+            // The same views in every width: only the rectangle they are laid out in changes.
+            let rect = stage ?? CGRect(origin: .zero, size: proxy.size)
             ZStack(alignment: .bottom) {
                 ClipPlaybackSurface(video: video, playback: clip.playback, playbackGate: playbackGate,
                                     isCurrent: isCurrent, paused: $clip.paused, muted: muted,
@@ -2165,6 +2632,9 @@ private struct FeedCell: View {
                         .padding(.bottom, overlayHeights.navigation + FeedProgressStrip.height + 3)
                 }
             }
+            .frame(width: rect.width, height: rect.height)
+            .clipped()
+            .position(x: rect.midX, y: rect.midY)
         }
     }
 
@@ -2207,7 +2677,7 @@ private struct FeedCell: View {
                         .accessibilityIdentifier("feed-reply-count")
                 }
             }
-            Spacer(minLength: 64)
+            Spacer(minLength: railOutside ? 0 : 64)
         }
     }
 
@@ -2319,6 +2789,7 @@ private struct FeedActionRail: View {
             .accessibilityLabel("Share video")
             .accessibilityValue(engagement.map { "\($0.shares.formatted()) shares" } ?? "")
             .accessibilityIdentifier("feed-share")
+            .popoverAnchorSource(FeedAnchor.share)
 
             Button(action: bookmark) {
                 glyph(isSaved ? "bookmark.fill" : "bookmark", count: engagement?.saves,
@@ -2354,6 +2825,8 @@ private struct FeedActionRail: View {
                 }
             } label: { glyph("ellipsis", reservesCount: false) }
             .accessibilityLabel("More")
+            .accessibilityIdentifier("feed-more")
+            .popoverAnchorSource(FeedAnchor.more)
         }
         .buttonStyle(.plain)
     }
@@ -2402,6 +2875,7 @@ struct VideoViewLabel: View {
 
 private struct ClipPlaybackSurface: View {
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     let video: Video
     @ObservedObject var playback: FeedPlaybackController
     let playbackGate: FeedPlaybackGate
@@ -2415,16 +2889,33 @@ private struct ClipPlaybackSurface: View {
     let advance: () -> Bool
     @State private var attempt = 0
 
+    /// The clip's own shape, when the post says it.
+    private var clipAspect: CGFloat? {
+        guard let width = video.width, let height = video.height, width > 0, height > 0 else { return nil }
+        return CGFloat(width) / CGFloat(height)
+    }
+
     var body: some View {
         ZStack {
-            FeedPlayer(videoID: video.id, url: video.videoURL,
-                       playback: playback, playbackGate: playbackGate, isCurrent: isCurrent,
-                       playing: !paused && !playback.failed, muted: muted, aspectFit: aspectFit,
-                       durationHint: video.durationS, countsViews: video.viewCount != nil && video.hidden != true,
-                       selectsPlayback: selectsPlayback, onEnd: advance) {
-                playback.failed = true
+            GeometryReader { proxy in
+                // A clip far from the viewport's shape is fitted over a blur of itself instead of cropped
+                // (docs/ipad-native.md, 1.12 item 2). Phone clips on phone screens are always filled, as before.
+                let gravity = !layout.isRegular ? (aspectFit ? FeedLayout.Gravity.fit : .fill)
+                    : FeedLayout.gravity(clipAspect: clipAspect,
+                                                 viewportAspect: proxy.size.height > 0 ? proxy.size.width / proxy.size.height : 0,
+                                                 requestedFit: aspectFit)
+                ZStack {
+                    if gravity == .fitOverBlur { blurredBackdrop }
+                    FeedPlayer(videoID: video.id, url: video.videoURL,
+                               playback: playback, playbackGate: playbackGate, isCurrent: isCurrent,
+                               playing: !paused && !playback.failed, muted: muted, aspectFit: gravity != .fill,
+                               durationHint: video.durationS, countsViews: video.viewCount != nil && video.hidden != true,
+                               selectsPlayback: selectsPlayback, transparent: gravity == .fitOverBlur, onEnd: advance) {
+                        playback.failed = true
+                    }
+                    .id(attempt)
+                }
             }
-            .id(attempt)
             .allowsHitTesting(false)
             videoTouchArea
             if isCurrent && playback.failed {
@@ -2465,6 +2956,22 @@ private struct ClipPlaybackSurface: View {
                 Button("Previous video") { onSwipe(.previous) }
             }
         }
+    }
+
+    /// The clip's thumbnail, blurred and darkened, behind a fitted clip; black when there is no thumbnail.
+    private var blurredBackdrop: some View {
+        Color.black
+            .overlay {
+                AsyncImage(url: video.thumbURL) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.black
+                }
+                .blur(radius: 30)
+                .overlay { Color.black.opacity(0.35) }
+            }
+            .clipped()
+            .accessibilityHidden(true)
     }
 
     @ViewBuilder private var videoTouchArea: some View {
@@ -3458,6 +3965,8 @@ struct FeedPlayer: UIViewRepresentable {
     let durationHint: Double?
     let countsViews: Bool
     let selectsPlayback: Bool
+    /// Fitted over a backdrop drawn behind it, so the player's own black must not cover it.
+    var transparent = false
     let onEnd: () -> Bool
     let onFailure: () -> Void
 
@@ -3468,6 +3977,7 @@ struct FeedPlayer: UIViewRepresentable {
         view.onFailure = onFailure
         view.onEnd = onEnd
         view.setAspectFit(aspectFit)
+        view.backgroundColor = transparent ? .clear : .black
         view.load(videoID: videoID, url: url, preloader: playbackGate.preloader, isCurrent: isCurrent)
         if view.playback !== playback { view.playback?.disconnect(from: view.player); view.playback = playback }
         guard let player = view.player else { return }
