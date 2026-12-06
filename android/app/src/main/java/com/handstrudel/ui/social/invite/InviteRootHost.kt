@@ -24,6 +24,26 @@ import com.handstrudel.ui.social.SocialMaterialTheme
 import kotlinx.coroutines.launch
 
 /**
+ * "The app came back to the foreground", from lifecycle events (iOS `scenePhase == .active`).
+ * Only a resume that follows a pause counts: the launch's own first resume, and the events
+ * replayed to a newly added observer, are covered by the account change in [InviteRootHost].
+ */
+internal class ForegroundReturn(private val onReturn: () -> Unit) {
+    private var paused = false
+
+    fun onEvent(event: Lifecycle.Event) {
+        when (event) {
+            Lifecycle.Event.ON_PAUSE -> paused = true
+            Lifecycle.Event.ON_RESUME -> if (paused) {
+                paused = false
+                onReturn()
+            }
+            else -> Unit
+        }
+    }
+}
+
+/**
  * iOS `InviteRewardsModifier` (`.inviteRewards(auth:)` on the app root): wires redemption of a
  * saved code, the reward sheet and the "Invite" alert into the app (1.0.2 #113). Owner: growth.
  * Composed for the whole life of the UI by `GrowthSlots.RootHost`; nothing when social is not
@@ -49,19 +69,8 @@ fun InviteRootHost() {
     val scope = rememberCoroutineScope()
     val isReady by rememberUpdatedState(ready)
     DisposableEffect(lifecycle) {
-        // Only a resume that follows a pause counts: the launch's own first resume (and the
-        // events replayed to a newly added observer) are covered by the account change above.
-        var paused = false
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_PAUSE -> paused = true
-                Lifecycle.Event.ON_RESUME -> if (paused) {
-                    paused = false
-                    if (isReady) scope.launch { invites.refreshRewards() }
-                }
-                else -> Unit
-            }
-        }
+        val foreground = ForegroundReturn { if (isReady) scope.launch { invites.refreshRewards() } }
+        val observer = LifecycleEventObserver { _, event -> foreground.onEvent(event) }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }

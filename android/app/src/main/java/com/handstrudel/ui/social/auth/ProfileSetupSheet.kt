@@ -112,6 +112,8 @@ fun ProfileSetupForm(auth: AuthManager) {
                     try {
                         // Who introduced this account is recorded before the profile is saved, since
                         // saving closes this screen. A rejected answer stays here to be fixed or cleared.
+                        // When the save fails instead (name taken), Continue runs this again: the
+                        // manager does not send an answer it already had accepted a second time.
                         val rejection = invites?.redeemAtSignUp(inviteCode, introducer)
                         if (rejection != null) inviteError = rejection else auth.completeProfile(username)
                     } finally {
@@ -125,12 +127,18 @@ fun ProfileSetupForm(auth: AuthManager) {
 
 /** Keeps the picked introducer across a configuration change (nothing is saved while none is picked). */
 private val IntroducerSaver: Saver<IntroducerCandidate?, Any> = Saver(
-    save = { picked -> picked?.let { arrayListOf(it.id.toString(), it.username, it.displayName, it.avatarKey) } },
-    restore = { saved ->
-        (saved as? List<*>)?.let { fields ->
-            val id = runCatching { UUID.fromString(fields.getOrNull(0) as? String) }.getOrNull()
-            val name = fields.getOrNull(1) as? String
-            if (id != null && name != null) IntroducerCandidate(id, name, fields.getOrNull(2) as? String, fields.getOrNull(3) as? String) else null
-        }
-    },
+    save = { picked -> introducerToSaved(picked) },
+    restore = { saved -> introducerFromSaved(saved) },
 )
+
+/** The picked introducer as strings a saved-state bundle can hold; null while none is picked. */
+internal fun introducerToSaved(picked: IntroducerCandidate?): ArrayList<String?>? =
+    picked?.let { arrayListOf(it.id.toString(), it.username, it.displayName, it.avatarKey) }
+
+/** The reverse of [introducerToSaved]; null for anything that is not a full id and username. */
+internal fun introducerFromSaved(saved: Any?): IntroducerCandidate? {
+    val fields = saved as? List<*> ?: return null
+    val id = runCatching { UUID.fromString(fields.getOrNull(0) as? String) }.getOrNull() ?: return null
+    val name = fields.getOrNull(1) as? String ?: return null
+    return IntroducerCandidate(id, name, fields.getOrNull(2) as? String, fields.getOrNull(3) as? String)
+}
