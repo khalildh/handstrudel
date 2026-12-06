@@ -267,9 +267,20 @@ extension IPadSmokeTests {
         let deadline = Date().addingTimeInterval(20)
         while !activity.exists && !activityBar.exists && Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
         XCTAssertTrue(activity.exists || activityBar.exists, "the activity view opens")
+        // The activity view is a sheet over the review sheet: its Close button when it has one, else a tap above
+        // both sheets, else a swipe down. (The popover dismiss region's centre lies under the sheet.)
+        let activityShown = { activity.exists || activityBar.exists }
         let close = app.buttons["Close"].firstMatch
-        if close.exists { close.tap() } else { dismissPopover() }
-        XCTAssertTrue(activity.waitForNonExistence(timeout: 8), "the activity view closes")
+        if close.exists { close.tap() }
+        if activityShown(), !activity.waitForNonExistence(timeout: 2) {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        }
+        if activityShown(), !activity.waitForNonExistence(timeout: 2) {
+            (activity.exists ? activity : activityBar).swipeDown(velocity: .fast)
+        }
+        let closeDeadline = Date().addingTimeInterval(8)
+        while activityShown() && Date() < closeDeadline { Thread.sleep(forTimeInterval: 0.3) }
+        XCTAssertFalse(activityShown(), "the activity view closes")
         XCTAssertEqual(app.state, .runningForeground, "still in the app after Share")
 
         app.buttons["Delete draft"].firstMatch.tap()
