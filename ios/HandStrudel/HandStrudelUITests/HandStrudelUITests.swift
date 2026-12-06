@@ -405,6 +405,56 @@ final class HandStrudelUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts[renamed].exists)
     }
 
+    /// "Save audio" sits next to "Save to Photos" and exports the take to the Files picker.
+    /// The app writes its own short AAC take (`--uitest-ai-songs=off`); the system picker is
+    /// only checked for appearing, never completed.
+    func testDraftSaveAudioExportsToTheFilesPicker() {
+        app.launchEnvironment["SUPABASE_URL"] = "http://127.0.0.1:1"
+        app.launchEnvironment["SUPABASE_ANON_KEY"] = "offline-ui-smoke"
+        app.launchEnvironment["MEDIA_BASE_URL"] = "http://127.0.0.1:1"
+        app.launchArguments = ["--uitesting", "-hasSeenOnboarding", "YES", "--uitest-ai-songs=off"]
+        app.launch()
+        XCTAssertTrue(element("draft-trim-range").waitForExistence(timeout: 20), "the sample take should open")
+        let save = app.buttons["draft.saveAudio"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Save to Photos"].exists)
+        let enabled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: save)
+        XCTAssertEqual(XCTWaiter().wait(for: [enabled], timeout: 15), .completed, "Save audio should enable once the take loads")
+        var swipes = 0
+        while !save.isHittable && swipes < 4 {
+            app.swipeUp()
+            swipes += 1
+        }
+        let editorBar = app.navigationBars["Review take"]
+        XCTAssertTrue(editorBar.exists && editorBar.isHittable)
+        save.tap()
+
+        // The export either opens the Files picker or reports why it couldn't.
+        // The editor has no Cancel, Move or Save button of its own, so any of them is the picker.
+        // The picker runs out of process and its controls aren't always visible to the test; then
+        // the only sign is the editor being covered, which counts only once the export has
+        // finished (no progress indicator) and the editor itself is still there underneath.
+        let picker = [app.buttons["Cancel"], app.buttons["Move"], app.buttons["Save"]]
+        let failure = app.alerts["Couldn't save audio"]
+        let progress = element("draft-export-progress")
+        let deadline = Date().addingTimeInterval(30)
+        var pickerShown = false
+        while Date() < deadline {
+            if failure.exists { break }
+            if picker.contains(where: \.exists) {
+                pickerShown = true
+                break
+            }
+            if !progress.exists, editorBar.exists, !editorBar.isHittable, app.alerts.count == 0 {
+                pickerShown = true
+                break
+            }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        XCTAssertFalse(failure.exists, failure.exists ? failure.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ") : "")
+        XCTAssertTrue(pickerShown, "Save audio should present the Files exporter")
+    }
+
     func testMusic_privateDraftsOpensWithoutAccount() {
         app.launchArguments.append("--uitesting")
         app.launch()
