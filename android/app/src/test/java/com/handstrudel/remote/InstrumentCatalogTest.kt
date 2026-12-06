@@ -184,7 +184,6 @@ class InstrumentCatalogTest {
         val fixtures = SharedFiles.instrumentFixtures()
         assertTrue(fixtures.size >= 10)
         val failures = mutableListOf<String>()
-        val pendingInLoader = mutableListOf<String>()
         for (file in fixtures) {
             val fixture = Json.parseToJsonElement(file.readText()).jsonObject
             val input = fixture.getValue("input")
@@ -200,27 +199,9 @@ class InstrumentCatalogTest {
             // The same file as a bundled one: the catalogue never decides differently from the loader.
             val asBundled = InstrumentSpec.load(body.toString().toByteArray()).accepted
             if (accepted != asBundled) failures += "${file.name}: catalogue accepted=$accepted, loader accepted=$asBundled"
-            if (asBundled != expected) {
-                // The loader itself does not meet this fixture yet: format-2 layout checks are
-                // format's (`InstrumentLayout.validated`, a stub until android/1.0.3-format
-                // lands, docs/android-1.0.3-parity.md 3.2). Format's fixture tests own that
-                // failure; once merged, every fixture is checked against `expect` here too.
-                pendingInLoader += file.name
-                continue
-            }
             if (accepted != expected) failures += "${file.name}: expected accepted=$expected"
         }
         assertTrue(failures.joinToString("\n"), failures.isEmpty())
-        // The exemption is pinned to exactly the fixtures format's stub cannot decide yet, so any
-        // change in the loader fails here and no other fixture can hide behind it.
-        // TODO(integrator): after merging android/1.0.3-format this set must be empty; then delete
-        // `pendingInLoader` and the `continue` above so every fixture is checked against `expect`,
-        // as iOS `InstrumentCatalogTests` does.
-        assertEquals(
-            "fixtures the loader decides against their `expect` (format's stub)",
-            setOf("v2-orbs-drift-overlap.json", "v2-overlap.json", "v2-zone-invalid.json", "v2-zones-missing.json"),
-            pendingInLoader.toSet(),
-        )
     }
 
     // Fetching and caching
