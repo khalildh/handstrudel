@@ -1,5 +1,6 @@
 package com.handstrudel.push
 
+import android.content.ContextWrapper
 import com.handstrudel.BuildConfig
 import com.handstrudel.app.launch.PlatformLaunch
 import com.handstrudel.ui.slots.PlatformSlots
@@ -33,6 +34,14 @@ class PushConfigTest {
         assertEquals(expected, PushConfig.isConfigured)
         assertEquals(expected, PlatformSlots.notificationsAvailable)
         assertNull("nothing is started outside the launch hook", PlatformServices.current)
+    }
+
+    @Test fun withoutTheFourValuesFirebaseIsNeverTouched() {
+        // CI and a plain checkout: `initIfConfigured` answers false before it uses the context
+        // (this one has no base and would throw on any real use) or any Firebase class.
+        if (PushConfig.isConfigured) return
+        assertFalse(FirebaseBootstrap.initIfConfigured(ContextWrapper(null)))
+        assertFalse("twice is the same", FirebaseBootstrap.initIfConfigured(ContextWrapper(null)))
     }
 
     @Test fun theDefaultRegistrarDoesNothingAndNeverThrows() = runTest {
