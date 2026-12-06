@@ -147,7 +147,7 @@ extension ContentView {
 
     var noteBadge: some View {
         Text(engine.noteDisplay)
-            .font(.system(size: 28, weight: .black, design: .rounded))
+            .font(.system(size: 28 * stage.scale, weight: .black, design: .rounded))
             .foregroundColor(.white)
             .padding(.horizontal, 20)
             .padding(.vertical, 10)

@@ -4,6 +4,8 @@ struct HandOverlayView: UIViewRepresentable {
     let handsState: HandsState
     var videoAspect: CGFloat = 0.75
     var theme: HandTheme = HAND_THEMES[0]
+    /// `StageLayout.scale` for dots and lines; exactly 1 on iPhone.
+    @Environment(\.stageScale) private var stageScale
 
     func makeUIView(context: Context) -> HandCanvasView {
         let view = HandCanvasView()
@@ -18,6 +20,7 @@ struct HandOverlayView: UIViewRepresentable {
         uiView.rightColor = theme.rightColor
         uiView.glowIntensity = theme.glowIntensity
         uiView.trailDuration = theme.trailLength
+        uiView.scale = stageScale
         uiView.updateHands(handsState)
     }
 }
@@ -35,6 +38,8 @@ class HandCanvasView: UIView {
     var rightColor: UIColor = UIColor(red: 1, green: 0.18, blue: 0.42, alpha: 1)
     var glowIntensity: CGFloat = 1.0
     var trailDuration: TimeInterval = 0.8
+    /// Multiplies dot sizes and line widths (docs/ipad-native.md, section 2.4). 1 on iPhone.
+    var scale: CGFloat = 1
 
     // Motion trails — fixed-size ring buffers per tracked point
     private var trails: [String: [TrailPoint]] = [:]
@@ -117,7 +122,7 @@ class HandCanvasView: UIView {
 
             // Fingertips get thicker, brighter trails
             let isTip = idx != 0
-            let baseWidth: CGFloat = isTip ? 3.0 : 2.0
+            let baseWidth: CGFloat = (isTip ? 3.0 : 2.0) * scale
 
             ctx.saveGState()
 
@@ -166,7 +171,7 @@ class HandCanvasView: UIView {
         ctx.saveGState()
         ctx.setShadow(offset: .zero, blur: 12 * glowIntensity, color: color.withAlphaComponent(0.5).cgColor)
         ctx.setStrokeColor(color.withAlphaComponent(0.4).cgColor)
-        ctx.setLineWidth(4)
+        ctx.setLineWidth(4 * scale)
         ctx.beginPath()
         for (a, b) in connections {
             guard a < landmarks.count && b < landmarks.count else { continue }
@@ -178,7 +183,7 @@ class HandCanvasView: UIView {
 
         // Sharp lines
         ctx.setStrokeColor(color.withAlphaComponent(0.7).cgColor)
-        ctx.setLineWidth(1.5)
+        ctx.setLineWidth(1.5 * scale)
         ctx.beginPath()
         for (a, b) in connections {
             guard a < landmarks.count && b < landmarks.count else { continue }
@@ -193,7 +198,7 @@ class HandCanvasView: UIView {
             ctx.saveGState()
             ctx.setShadow(offset: .zero, blur: 10 * glowIntensity, color: color.cgColor)
             ctx.setFillColor(color.cgColor)
-            ctx.fillEllipse(in: CGRect(x: p.x - 6, y: p.y - 6, width: 12, height: 12))
+            ctx.fillEllipse(in: CGRect(x: p.x - 6 * scale, y: p.y - 6 * scale, width: 12 * scale, height: 12 * scale))
             ctx.restoreGState()
         }
 
@@ -204,7 +209,7 @@ class HandCanvasView: UIView {
         ctx.setFillColor(color.withAlphaComponent(0.9).cgColor)
         for i in tips where i < landmarks.count {
             let p = pt(i)
-            ctx.fillEllipse(in: CGRect(x: p.x - 4, y: p.y - 4, width: 8, height: 8))
+            ctx.fillEllipse(in: CGRect(x: p.x - 4 * scale, y: p.y - 4 * scale, width: 8 * scale, height: 8 * scale))
         }
         ctx.restoreGState()
 
@@ -212,7 +217,7 @@ class HandCanvasView: UIView {
         ctx.setFillColor(color.withAlphaComponent(0.3).cgColor)
         for i in 1..<landmarks.count where !tips.contains(i) && i != 0 {
             let p = pt(i)
-            ctx.fillEllipse(in: CGRect(x: p.x - 2, y: p.y - 2, width: 4, height: 4))
+            ctx.fillEllipse(in: CGRect(x: p.x - 2 * scale, y: p.y - 2 * scale, width: 4 * scale, height: 4 * scale))
         }
     }
 }

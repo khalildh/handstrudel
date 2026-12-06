@@ -145,7 +145,7 @@ extension ContentView {
             // HUD is hidden — it's content, not chrome.
             if melodicActive {
                 Text(engine.noteDisplay)
-                    .font(.system(size: 72, weight: .ultraLight))
+                    .font(.system(size: 72 * stage.scale, weight: .ultraLight))
                     .foregroundColor(.white.opacity(0.92))
                     .shadow(color: accentColor.opacity(0.6), radius: 24)
                     .scaleEffect(engine.currentBeat == 0 ? 1.06 : 1.0)
@@ -652,7 +652,7 @@ extension ContentView {
                         // Left label
                         HStack {
                             Text(name)
-                                .font(.system(size: (leftActive || isTouchActive) ? 14 : 11, weight: (leftActive || isTouchActive) ? .black : .medium, design: .monospaced))
+                                .font(.system(size: ((leftActive || isTouchActive) ? 14 : 11) * stage.scale, weight: (leftActive || isTouchActive) ? .black : .medium, design: .monospaced))
                                 .foregroundColor(isTouchActive ? .cyan : leftActive ? .green : .white.opacity(0.5))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -660,7 +660,7 @@ extension ContentView {
                             Spacer()
                             // Right label
                             Text(name)
-                                .font(.system(size: (rightActive || isTouchActive) ? 14 : 11, weight: (rightActive || isTouchActive) ? .black : .medium, design: .monospaced))
+                                .font(.system(size: ((rightActive || isTouchActive) ? 14 : 11) * stage.scale, weight: (rightActive || isTouchActive) ? .black : .medium, design: .monospaced))
                                 .foregroundColor(isTouchActive ? .cyan : rightActive ? .pink : .white.opacity(0.3))
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
@@ -742,9 +742,9 @@ extension ContentView {
 
                         HStack(spacing: 6) {
                             Text(lane.emoji)
-                                .font(.system(size: 20))
+                                .font(.system(size: 20 * stage.scale))
                             Text(lane.name)
-                                .font(.system(size: 12, weight: .black, design: .rounded))
+                                .font(.system(size: 12 * stage.scale, weight: .black, design: .rounded))
                                 .foregroundColor(leftActive ? lane.color : .white.opacity(0.4))
                         }
                     }
@@ -779,10 +779,10 @@ extension ContentView {
 
                         HStack(spacing: 6) {
                             Text(lane.name)
-                                .font(.system(size: 12, weight: .black, design: .rounded))
+                                .font(.system(size: 12 * stage.scale, weight: .black, design: .rounded))
                                 .foregroundColor(rightActive ? lane.color : .white.opacity(0.4))
                             Text(lane.emoji)
-                                .font(.system(size: 20))
+                                .font(.system(size: 20 * stage.scale))
                         }
                     }
                     .contentShape(Rectangle())
