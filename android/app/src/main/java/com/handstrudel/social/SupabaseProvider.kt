@@ -21,8 +21,8 @@ import java.util.concurrent.TimeUnit
  * tokens); [SupabaseRest] issues the PostgREST/Functions calls with the
  * session's JWT.
  *
- * Shell wires `AppServices.auth = SocialServices.get(context).auth` (see the
- * TODO in `AppServices.create`); social UI reads the same instance.
+ * `AppServices.create` takes its `auth` from `SocialServices.getOrNull(app)` (a signed-out
+ * stand-in when social is unconfigured); social UI reads the same instance.
  */
 class SocialServices private constructor(context: Context) {
     val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

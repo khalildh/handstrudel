@@ -30,14 +30,8 @@ object StoreEntryPoints {
         Show(StorePresentation.proPaywall(title, detail), onDismiss)
     }
 
-    /**
-     * iOS `upgradeSheet(packId:)`: the store opened from any locked item, featuring the plan that
-     * unlocks it. Without a pack id (an item that is not locked) it is the plain store.
-     */
-    @Composable
-    fun UpgradeSheet(packId: String?, onDismiss: () -> Unit) {
-        Show(packId?.let(StorePresentation::upgrade) ?: StorePresentation(), onDismiss)
-    }
+    // iOS `upgradeSheet(packId:)`, the store opened from a locked filter, hand theme or other
+    // pack, is `PaywallSheet` (ui/store/PaywallSheet.kt): studio's `PaywallHost.open` shows it.
 
     /**
      * Root of `HandStrudelApp`: shows the unlock screen for `navigator.lockedSound` (title and
