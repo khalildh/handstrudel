@@ -34,12 +34,28 @@ extension ScreenshotSuite {
         return mode
     }
 
-    /// The stage in a test window of the given size (iPad only: an iPhone screen is smaller than most of them).
-    func stageInWindow(_ size: String, name: String) throws {
+    /// The stage in a test window of the given size, taken in the one orientation the window fits in
+    /// (docs/ipad-native.md, 6.2). iPad only: an iPhone screen is smaller than the windows.
+    func stageInWindow(_ size: String, name: String, landscape: Bool) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Window sizes are an iPad screen.")
+        try XCTSkipUnless(wantsLandscape == landscape, "\(name) is taken in \(landscape ? "landscape" : "portrait") only.")
         launch(["--uitest-window=\(size)"])
+        let wanted = size.split(separator: "x").compactMap { Double($0) }
+        let screen = app.windows.firstMatch.frame.size
+        try XCTSkipUnless(wanted.count == 2 && wanted[0] <= screen.width + 1 && wanted[1] <= screen.height + 1,
+                          "A \(size) window does not fit on a \(screen) screen.")
         guard startSession() else { return }
         shot(name)
+    }
+
+    /// Taps record and waits until the take is running (the count-in is over). Needs `--uitest-fake-recorder`.
+    @discardableResult
+    func startFakeTake(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
+        guard tap(element("record-button"), "record-button", file: file, line: line) else { return nil }
+        let stop = app.buttons.matching(NSPredicate(format: "identifier == 'record-button' AND label == 'Stop recording'"))
+            .firstMatch
+        guard expect(stop, "the take after the count-in", timeout: 20, file: file, line: line) else { return nil }
+        return stop
     }
 
     // MARK: - Wheels and lanes
@@ -111,15 +127,66 @@ extension ScreenshotSuite {
         shot("Stage-Learn", settle: 1.5)
     }
 
-    // MARK: - Window sizes (iPad): bars, condensed bar, rails with More, wide rails
+    // MARK: - Window sizes (iPad, 6.2): compact, condensed bar, bars, bars beside the canvas, rails with More
 
-    func test35_StageWindow375() throws { try stageInWindow("375x812", name: "Stage-Scale-W375") }
+    func test35_StageWindow375() throws { try stageInWindow("375x812", name: "Stage-Scale-W375", landscape: false) }
 
-    func test36_StageWindow320() throws { try stageInWindow("320x700", name: "Stage-Scale-W320") }
+    func test35a_StageWindow320() throws { try stageInWindow("320x480", name: "Stage-Scale-W320", landscape: false) }
 
-    func test37_StageWindow700() throws { try stageInWindow("700x900", name: "Stage-Scale-W700") }
+    func test35b_StageWindow700() throws { try stageInWindow("700x600", name: "Stage-Scale-W700", landscape: false) }
 
-    func test38_StageWindow720Short() throws { try stageInWindow("720x540", name: "Stage-Scale-W720") }
+    func test35c_StageWindow720() throws { try stageInWindow("700x720", name: "Stage-Scale-W720", landscape: false) }
 
-    func test39_StageWindow1000() throws { try stageInWindow("1000x744", name: "Stage-Scale-W1000") }
+    func test35d_StageWindow1000() throws { try stageInWindow("1000x480", name: "Stage-Scale-W1000", landscape: true) }
+
+    // TODO(social): S19 Stage-Instrument-Surface starts from S11 (My instruments opened with the instrument
+    // fixture through HANDSTRUDEL_TEST_OPEN_FILE). Stage adds the shot here once that fixture is in Tools/fixtures.
+
+    // MARK: - Recording and drafts (these leave drafts behind, so they come after the stage screens)
+
+    /// A take running, with the take region and the watermark (`--uitest-fake-recorder`: ReplayKit does not record
+    /// in the simulator). Stopping it leaves a draft.
+    func test36_Recording() {
+        launch(["--uitest-fake-recorder"])
+        guard startSession(), let stop = startFakeTake() else { return }
+        shot("Recording")
+        stop.tap()
+        _ = app.navigationBars["Review take"].waitForExistence(timeout: 20)
+    }
+
+    /// iPad only: the review opens at once while the take is still becoming a portrait video.
+    func test37_FinishingTake() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Only an iPad take is reframed.")
+        launch(["--uitest-fake-recorder", "--uitest-reframe=hold"])
+        guard startSession(), let stop = startFakeTake() else { return }
+        Thread.sleep(forTimeInterval: 2)
+        stop.tap()
+        guard expect(element("finishing-take"), "Finishing take", timeout: 20) else { return }
+        shot("Finishing-Take")
+        let release = element("uitest-release-reframe")
+        if release.exists { release.tap() }
+        _ = element("finishing-take").waitForNonExistence(timeout: 60)
+    }
+
+    /// Private drafts with at least one take, then the rename sheet of one of them.
+    func test38_Drafts() {
+        if let fixtureDirectory {
+            // The sample take opens in the review; Done goes back to Music home with the draft kept.
+            launch(environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"])
+            if app.navigationBars["Review take"].waitForExistence(timeout: 12) { app.buttons["Done"].firstMatch.tap() }
+        } else {
+            launch()
+        }
+        let drafts = element("private-drafts-button")
+        guard expect(drafts, "private-drafts-button") else { return }
+        if !drafts.isHittable { app.swipeUp() }
+        drafts.tap()
+        guard expect(app.navigationBars["Private drafts"], "Private drafts") else { return }
+        guard expect(app.cells.firstMatch, "a draft in the list") else { return }
+        shot("Drafts")
+        app.cells.firstMatch.tap()
+        guard tap(element("rename-private-draft"), "rename-private-draft") else { return }
+        guard expect(element("private-draft-name"), "the name field") else { return }
+        shot("Draft-Rename")
+    }
 }
