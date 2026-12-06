@@ -153,6 +153,7 @@
 		5A1D0C0E0F1A2B3C4D5E601B /* PostInstrumentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */; };
 		7E3C0F1A2B4D4E5F8A9C0009 /* AIInstrumentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9C000A /* AIInstrumentTests.swift */; };
 		7E3C0F1A2B4D4E5F8A9C000B /* AIInstrumentUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3C0F1A2B4D4E5F8A9C000C /* AIInstrumentUITests.swift */; };
+		A72FA80590E05B803E1CED8D /* ScreenshotSuite.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F72B692A1A4A20DC34DF61 /* ScreenshotSuite.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -321,6 +322,7 @@
 		5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PostInstrumentUITests.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9C000A /* AIInstrumentTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIInstrumentTests.swift; sourceTree = "<group>"; };
 		7E3C0F1A2B4D4E5F8A9C000C /* AIInstrumentUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIInstrumentUITests.swift; sourceTree = "<group>"; };
+		C0F72B692A1A4A20DC34DF61 /* ScreenshotSuite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "ScreenshotSuite.swift"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -513,6 +515,7 @@
 				7E3C0F1A2B4D4E5F8A9B000C /* RemoteConfigUITests.swift */,
 				5A1D0C0E0F1A2B3C4D5E601A /* PostInstrumentUITests.swift */,
 				7E3C0F1A2B4D4E5F8A9C000C /* AIInstrumentUITests.swift */,
+				C0F72B692A1A4A20DC34DF61 /* ScreenshotSuite.swift */,
 			);
 			path = HandStrudelUITests;
 			sourceTree = "<group>";
@@ -851,6 +854,7 @@
 				7E3C0F1A2B4D4E5F8A9B000B /* RemoteConfigUITests.swift in Sources */,
 				5A1D0C0E0F1A2B3C4D5E601B /* PostInstrumentUITests.swift in Sources */,
 				7E3C0F1A2B4D4E5F8A9C000B /* AIInstrumentUITests.swift in Sources */,
+				A72FA80590E05B803E1CED8D /* ScreenshotSuite.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
