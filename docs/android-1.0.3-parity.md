@@ -80,6 +80,15 @@ menu behind its key; the AI generator only makes wheels; the instrument editor o
   instrument is not. So after "setup unavailable", an engine start error or a start that
   never finishes it stays set, and it plays at the start of the next session the player
   opens, whatever that session was opened for. Ported as it is (`InstrumentFlow`, 3.4).
+- `InstrumentSurfaceView.drawBands` for a wedge (iOS lines 113-118) adds the first band arc,
+  then `move(to:)` the point at the second band radius on the wedge's **end** edge, then
+  `addArc` for the second band. SwiftUI joins the current point to the start of the new arc
+  with a straight line, so every banded wedge (for example every note wedge of the starter
+  Halo, radial with `octave_bands`) shows a dashed chord from its end edge to its start edge
+  at the second band radius. The likely iOS fix is to start each arc on a fresh subpath
+  (move to the arc's own start point first). Android draws the same chord on purpose
+  (`InstrumentSurfaceView.kt` `drawBands`: `moveTo`, then `arcTo(forceMoveTo = false)`) and
+  should change only after iOS does.
 
 ---
 
