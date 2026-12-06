@@ -21,7 +21,7 @@ jobs:
   test:
     name: Build & Test
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # What the Gradle build uses: compileSdk 36, the CMake version pinned in
       # android/app/build.gradle.kts, and the build-tools and NDK that AGP 8.7.0
@@ -77,3 +77,36 @@ jobs:
           name: android-unit-test-reports
           path: android/app/build/reports/tests
           if-no-files-found: ignore
+
+      # No emulator here: the instrumented tests (src/androidTest) are compiled and packaged,
+      # never run. Running them stays a device check.
+      - name: Build the instrumented test APK
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleDebugAndroidTest
+
+      # This runner has no upload key, RevenueCat key, Google client id or Firebase value, so a
+      # release task must stop at the guard in android/app/build.gradle.kts and name all four.
+      # A dry run is enough: the guard runs when the task graph is ready, before any task.
+      - name: Check that the release guard stops a release without its keys
+        working-directory: android
+        run: |
+          log="$RUNNER_TEMP/release-guard.log"
+          if ./gradlew --no-daemon --dry-run :app:bundleRelease > "$log" 2>&1; then
+            cat "$log"
+            echo "::error::bundleRelease passed the release guard although no key is set"
+            exit 1
+          fi
+          for item in "release build (:app:bundleRelease) is missing:" "the upload keystore" "the RevenueCat key" \
+              "the Google client id" "the Firebase values for push"; do
+            if ! grep -qF "$item" "$log"; then
+              cat "$log"
+              echo "::error::the release guard did not say: $item"
+              exit 1
+            fi
+          done
+
+      # R8 and lintVital only run for a release. The APK is unsigned and has no keys; it is
+      # built to prove the release variant builds, and is not kept.
+      - name: Build the release app (no keys, unsigned)
+        working-directory: android
+        run: ./gradlew --no-daemon :app:assembleRelease -Phandstrudel.allowIncompleteRelease=true
