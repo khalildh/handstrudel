@@ -10,7 +10,6 @@ import androidx.core.app.NotificationManagerCompat
 import com.google.firebase.messaging.FirebaseMessaging
 import com.handstrudel.app.AppServices
 import com.handstrudel.app.HandStrudelApplication
-import com.handstrudel.app.SharedPrefsStore
 import com.handstrudel.social.SocialServices
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -39,11 +38,14 @@ class PlatformServices private constructor(
         fun start(app: Context, services: AppServices) {
             if (current != null || !PushConfig.isConfigured) return
             val social = SocialServices.current ?: return
+            // Now, not at the first push: the channel is then listed in the system's notification
+            // settings (where the sheet's "Open Settings" leads) before anything has arrived.
+            PushNotifications.ensureChannel(app)
             val registrar = FcmPushRegistrar(
                 tokens = FirebaseTokenSource,
                 backend = SupabasePushBackend(social.rest),
-                // Our own keys in the app's preferences file (`AppPrefs` is frozen).
-                flags = SharedPrefsStore(app),
+                // Per-install flags, kept out of the phone's backup (not the app's preferences file).
+                flags = PushInstallState.of(app),
                 system = AndroidPushSystem(app),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
             )
@@ -79,13 +81,17 @@ internal class AndroidPushSystem(private val app: Context) : PushSystem {
 
     /**
      * Through the navigator, which owns the activity's permission launcher. Fetched at the
-     * moment of asking: it does not exist yet while `AppServices.create` runs.
+     * moment of asking: it does not exist yet while `AppServices.create` runs. The navigator
+     * answers on the main thread, where this runs too.
      */
-    override fun requestPermission(onResult: (granted: Boolean) -> Unit) {
+    override fun requestPermission(onResult: (PushPermissionAnswer) -> Unit) {
         val ask = Runnable {
             val navigator = (app.applicationContext as? HandStrudelApplication)?.navigator
-            if (navigator == null) onResult(false)
-            else navigator.requestPermission(Manifest.permission.POST_NOTIFICATIONS, onResult)
+            if (navigator == null) {
+                onResult(PushPermissionAnswer.NOT_SHOWN)
+            } else {
+                PushPermissionAnswer.request({ navigator.requestPermission(Manifest.permission.POST_NOTIFICATIONS, it) }, onResult)
+            }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) ask.run() else Handler(Looper.getMainLooper()).post(ask)
     }

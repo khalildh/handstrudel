@@ -10,6 +10,8 @@ import com.handstrudel.diagnostics.CrashDiagnostics
 import com.handstrudel.push.FirebaseBootstrap
 import com.handstrudel.push.PlatformServices
 import com.handstrudel.push.Push
+import com.handstrudel.push.PushConfig
+import com.handstrudel.push.PushInstallState
 
 /**
  * Platform's hooks into process start and intents (1.0.2, docs/android-1.0.2-parity.md 3.2 "Launch
@@ -26,6 +28,9 @@ object PlatformLaunch {
     fun onApplicationCreate(app: Application) {
         CrashDiagnostics.start(app)
         FirebaseBootstrap.initIfConfigured(app)
+        // Read push's small state file on its own thread now, so `start` finds it in memory
+        // and does no disk work on the main thread.
+        if (PushConfig.isConfigured) PushInstallState.of(app).preload()
     }
 
     /**

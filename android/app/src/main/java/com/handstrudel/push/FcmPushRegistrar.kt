@@ -34,8 +34,44 @@ interface PushSystem {
     /** Android 13+: showing notifications needs the `POST_NOTIFICATIONS` runtime permission. */
     val needsRuntimePermission: Boolean
 
-    /** Shows the system prompt and reports the answer; false when it could not be shown. */
-    fun requestPermission(onResult: (granted: Boolean) -> Unit)
+    /** Asks for the permission and reports what came of it, exactly once. */
+    fun requestPermission(onResult: (PushPermissionAnswer) -> Unit)
+}
+
+/** What came of asking for the notification permission. */
+enum class PushPermissionAnswer {
+    GRANTED,
+
+    /** The system said no: the user's answer, or its own refusal after "don't ask again". */
+    DENIED,
+
+    /** The system prompt could not be shown, so nobody was asked. */
+    NOT_SHOWN;
+
+    companion object {
+        /**
+         * Runs [request] (the navigator's `requestPermission`, which only reports yes or no) and
+         * tells its three outcomes apart.
+         *
+         * The navigator says no *before it returns* exactly when it could not ask: no activity
+         * is attached, or a dialog for another permission is open. An answer to the prompt
+         * always arrives later, through the activity result; that includes the system refusing
+         * without a dialog once the user has declined for good, which is a real "no".
+         */
+        fun request(request: (onResult: (granted: Boolean) -> Unit) -> Unit, onResult: (PushPermissionAnswer) -> Unit) {
+            var returned = false
+            request { granted ->
+                onResult(
+                    when {
+                        granted -> GRANTED
+                        returned -> DENIED
+                        else -> NOT_SHOWN
+                    },
+                )
+            }
+            returned = true
+        }
+    }
 }
 
 /** iOS `UNAuthorizationStatus`, reduced to what the settings sheet shows. */
@@ -77,6 +113,9 @@ class SupabasePushBackend(private val rest: SupabaseRest) : PushBackend {
  *
  * The system prompt is shown once, [ASK_DELAY_MS] after a moment that shows why pushes are
  * useful (a first post, a follow), never at launch.
+ *
+ * [flags] holds what belongs to this install only ([ASKED_KEY], [REGISTERED_TOKEN_KEY]); the app
+ * gives it a store that is not part of the phone's backup ([PushInstallState]).
  */
 class FcmPushRegistrar(
     private val tokens: PushTokenSource,
@@ -91,6 +130,8 @@ class FcmPushRegistrar(
     private var signedInUser: UUID? = null
     private var token: String? = null
     private var uploaded: Pair<String, UUID>? = null
+    /** A milestone prompt is on its way or on screen; a second milestone must not add another. */
+    private var milestoneAsking = false
 
     private val _authorization = MutableStateFlow(currentAuthorization())
     /** For the settings sheet. Refreshed by [refreshAuthorization] and after every prompt. */
@@ -134,21 +175,18 @@ class FcmPushRegistrar(
     /** Asks once, after a first post or a follow. Signed in only, and never asked before. */
     override fun askAfterMilestone() {
         synchronized(lock) {
-            if (signedInUser == null || flags.getString(ASKED_KEY).toBoolean()) return
-            flags.putString(ASKED_KEY, "true")
+            if (signedInUser == null || milestoneAsking || asked()) return
+            milestoneAsking = true
         }
         scope.launch {
             // Let the composer or follow animation finish before the system dialog appears.
             pause(ASK_DELAY_MS)
-            ask()
+            ask { synchronized(lock) { milestoneAsking = false } }
         }
     }
 
     /** The settings sheet's "Turn on notifications" (iOS `requestPermission`). */
-    fun requestPermission() {
-        flags.putString(ASKED_KEY, "true")
-        ask()
-    }
+    fun requestPermission() = ask()
 
     /** Re-reads the system state (the sheet appearing, the app returning from Settings) and registers if it is on. */
     fun refreshAuthorization() {
@@ -156,16 +194,29 @@ class FcmPushRegistrar(
         scope.launch { register() }
     }
 
-    private fun ask() {
-        // Android 12 and lower have no prompt: notifications are simply on.
-        if (!system.needsRuntimePermission) return refreshAuthorization()
-        system.requestPermission { refreshAuthorization() }
+    private fun ask(onDone: () -> Unit = {}) {
+        // Android 12 and lower have no prompt: notifications are simply on. Nobody was asked,
+        // so the flag stays unset and the prompt is still to come after an upgrade to Android 13.
+        if (!system.needsRuntimePermission) {
+            onDone()
+            return refreshAuthorization()
+        }
+        system.requestPermission { answer ->
+            // Like iOS, which sets the flag right before the real prompt: only an answer uses
+            // up the one prompt. When it could not be shown (no activity, a dialog for another
+            // permission open) the next milestone asks again and the sheet keeps its button.
+            if (answer != PushPermissionAnswer.NOT_SHOWN) flags.putString(ASKED_KEY, "true")
+            onDone()
+            refreshAuthorization()
+        }
     }
+
+    private fun asked(): Boolean = flags.getString(ASKED_KEY).toBoolean()
 
     private fun currentAuthorization(): PushAuthorization = authorization(
         enabled = system.notificationsEnabled(),
         needsRuntimePermission = system.needsRuntimePermission,
-        asked = flags.getString(ASKED_KEY).toBoolean(),
+        asked = asked(),
     )
 
     // ---- token --------------------------------------------------------------------------
@@ -194,9 +245,9 @@ class FcmPushRegistrar(
     }
 
     companion object {
-        /** iOS `PushManager.askedKey`. */
+        /** iOS `PushManager.askedKey`: the system prompt was answered on this install. */
         const val ASKED_KEY = "pushPermissionAsked"
-        /** The token last registered for an account from this device (Android only). */
+        /** The token last registered for an account from this install (Android only). */
         const val REGISTERED_TOKEN_KEY = "pushRegisteredToken"
         const val ASK_DELAY_MS = 800L
 
