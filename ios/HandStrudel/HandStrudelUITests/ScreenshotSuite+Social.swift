@@ -209,6 +209,9 @@ extension ScreenshotSuite {
 
     /// A deep-linked performance (a form sheet in regular width), then its toolbar share as a popover.
     func test49_PerformanceDetail() throws {
+        // While the navigation bar's Share menu is open over the playing clip the app never reports its animations
+        // complete, so XCTest waits its full minute before each of the two menu taps: the run's maximum, not 2 min.
+        executionTimeAllowance = 180
         try requireFixture()
         launch([feedLoop], environment: ["HANDSTRUDEL_TEST_OPEN_URL": "handstrudel://watch/30000000-0000-0000-0000-000000000001"],
                fixture: true)
