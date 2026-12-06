@@ -8,6 +8,14 @@ struct AISongAccount: Equatable {
     let ready: Bool
 }
 
+/// Where the remembered library flag of 2.2 is kept: `UserDefaults` in the app, memory in tests.
+protocol AISongFlagStore: AnyObject {
+    func bool(forKey defaultName: String) -> Bool
+    func set(_ value: Bool, forKey defaultName: String)
+}
+
+extension UserDefaults: AISongFlagStore {}
+
 /// The shared holder of section 2.2 and 2.3: the last successful `ai_song_status` answer for the
 /// current account, the refresh triggers, the remembered library flag, and the library sheet.
 /// Shared like `InviteManager.shared`, because the draft editor is presented outside the root
@@ -19,11 +27,14 @@ final class AISongCenter: ObservableObject {
     /// nil until a call succeeds; reset when the account changes. A failed refresh keeps it.
     @Published private(set) var status: AISongStatus?
     @Published private(set) var account: AISongAccount?
+    /// False until the sign-in state is known (a cold launch restores the session
+    /// asynchronously). Until then an answer can't be trusted to be the account's.
+    @Published private(set) var accountKnown = false
     @Published var libraryPresented = false
     @Published var linkAlert: String?
 
     private(set) var service: AISongService
-    private let defaults: UserDefaults
+    private let defaults: AISongFlagStore
     private let statusRequest: () -> AISongStatusRequest
     private let sleep: (Double) async -> Void
     private var generation = 0
@@ -33,15 +44,20 @@ final class AISongCenter: ObservableObject {
     private var isForeground = true
     /// Set by tests and the UI-test fake: the account doesn't follow AuthManager.
     private var accountPinned = false
+    /// The `handstrudel://ai-songs` link waiting for an answer for the current account (2.3).
+    private var pendingLink: UUID?
+    /// How many AI song screens are showing; the instrument stays paused while any of them is.
+    private var instrumentHolds = 0
 
     weak var drafts: RecordingDrafts?
     weak var storeManager: StoreManager?
     weak var auth: AuthManager?
-    /// Pause and resume the instrument while an AI song plays over a running session.
+    /// Pause and resume the instrument while an AI song plays over a running session. Called
+    /// through `holdInstrument` / `releaseInstrument`.
     var pauseInstrument: () -> Void = {}
     var resumeInstrument: () -> Void = {}
 
-    init(service: AISongService? = nil, defaults: UserDefaults = .standard,
+    init(service: AISongService? = nil, defaults: AISongFlagStore = UserDefaults.standard,
          statusRequest: @escaping () -> AISongStatusRequest = { AISongClientInfo.statusRequest() },
          sleep: @escaping (Double) async -> Void = { seconds in
              try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
@@ -60,6 +76,7 @@ final class AISongCenter: ObservableObject {
             self.service = fake
             fake.onCall = { [weak self] in self?.objectWillChange.send() }
             account = AISongAccount(id: AISongUITestScenario.fakeAccount, ready: true)
+            accountKnown = true
             accountPinned = true
             status = fake.currentStatus()
         }
@@ -76,7 +93,7 @@ final class AISongCenter: ObservableObject {
     /// Tests: use this account and never follow AuthManager.
     func pinAccount(_ account: AISongAccount?) {
         accountPinned = true
-        setAccountValue(account)
+        setAccountValue(account, known: true)
     }
 
     // MARK: Visibility
@@ -101,15 +118,17 @@ final class AISongCenter: ObservableObject {
 
     // MARK: Account
 
-    /// The signed-in account changed, or finished its profile.
-    func accountChanged(_ id: UUID?, ready: Bool) {
+    /// The signed-in account changed, or finished its profile. `known` is false while the auth
+    /// layer has not yet reported its first session (a cold launch).
+    func accountChanged(_ id: UUID?, ready: Bool, known: Bool = true) {
         guard !accountPinned else { return }
-        setAccountValue(id.map { AISongAccount(id: $0, ready: ready) })
+        setAccountValue(id.map { AISongAccount(id: $0, ready: ready) }, known: known)
     }
 
-    private func setAccountValue(_ next: AISongAccount?) {
+    private func setAccountValue(_ next: AISongAccount?, known: Bool) {
         let changed = next?.id != account?.id
         account = next
+        accountKnown = known
         if changed {
             generation += 1
             status = nil
@@ -118,6 +137,7 @@ final class AISongCenter: ObservableObject {
             retryTask = nil
             libraryPresented = false
         }
+        resolvePendingLink()
     }
 
     // MARK: Refresh
@@ -138,6 +158,7 @@ final class AISongCenter: ObservableObject {
         status = answer
         lastRefresh = Date()
         if let id = accountID { defaults.set(answer.library, forKey: AISongVisibility.rememberKey(id)) }
+        resolvePendingLink()
         return answer
     }
 
@@ -158,19 +179,20 @@ final class AISongCenter: ObservableObject {
         }
     }
 
-    /// The draft editor opened: refresh at most once per 60 s.
+    /// The draft editor opened: refresh at most once per 60 s (2.2). Attempts count as well as
+    /// answers, so an editor that keeps opening while offline doesn't keep asking.
     func editorOpened() {
         let now = Date()
         if let lastRefresh, now.timeIntervalSince(lastRefresh) < 60 { return }
-        // The editor's init runs on every re-render; ask once per opening, not once per render.
-        if let lastEditorTrigger, now.timeIntervalSince(lastEditorTrigger) < 5 { return }
+        if let lastEditorTrigger, now.timeIntervalSince(lastEditorTrigger) < 60 { return }
         lastEditorTrigger = now
         refreshSoon()
     }
 
     func scenePhaseChanged(active: Bool) {
         isForeground = active
-        if active { refreshSoon() } else { retryTask?.cancel() }
+        // Before the sign-in state is known, the account change that follows asks instead.
+        if active { if accountKnown { refreshSoon() } } else { retryTask?.cancel() }
     }
 
     // MARK: Library and link
@@ -180,28 +202,52 @@ final class AISongCenter: ObservableObject {
         libraryPresented = true
     }
 
-    /// `handstrudel://ai-songs`: open the library, waiting up to 8 s for an answer.
+    /// `handstrudel://ai-songs`: open the library once there is an answer for the current
+    /// account, waiting up to 8 s for it (2.3). On a cold launch the link can arrive before the
+    /// session is restored; an answer asked as nobody then doesn't count. The 8 s are counted
+    /// from the link, whatever requests are still on their way.
     func openFromLink() {
+        guard isConfigured else { return }
+        let token = UUID()
+        pendingLink = token
+        if resolvePendingLink() { return }
+        // Once the account is known an answer is asked for here; before that, the account
+        // change asks (the root modifier refreshes on every change).
+        if accountKnown { refreshSoon() }
         Task { [weak self] in
-            guard let self else { return }
-            if self.status == nil {
-                let deadline = Date().addingTimeInterval(8)
-                if await self.refresh() == nil {
-                    while self.status == nil, Date() < deadline {
-                        await self.sleep(0.5)
-                        if Date() < deadline, self.status == nil { _ = await self.refresh() }
-                    }
-                }
-            }
-            guard self.isConfigured else { return }
-            guard let status = self.status else {
-                self.linkAlert = AISongText.linkNoAnswer
-                return
-            }
-            if status.library { self.libraryPresented = true }
+            guard let wait = self?.sleep else { return }
+            await wait(8)
+            guard let self, self.pendingLink == token else { return }
+            self.pendingLink = nil
+            self.linkAlert = AISongText.linkNoAnswer
         }
+    }
+
+    /// Opens the library for a waiting link once the answer is the current account's.
+    @discardableResult
+    private func resolvePendingLink() -> Bool {
+        guard pendingLink != nil, accountKnown, let status else { return false }
+        pendingLink = nil
+        if status.library { libraryPresented = true }
+        return true
     }
 
     /// Something changed on the server (an action, a consent change): ask again.
     func changed() { refreshSoon() }
+
+    // MARK: Instrument
+
+    /// An AI song screen appeared: the instrument is paused while any of them shows.
+    func holdInstrument() {
+        instrumentHolds += 1
+        if instrumentHolds == 1 { pauseInstrument() }
+    }
+
+    /// A screen that held the instrument went away; the last one resumes it (only if it was
+    /// paused for AI songs).
+    func releaseInstrument() {
+        guard instrumentHolds > 0 else { return }
+        instrumentHolds -= 1
+        if instrumentHolds == 0 { resumeInstrument() }
+    }
 }

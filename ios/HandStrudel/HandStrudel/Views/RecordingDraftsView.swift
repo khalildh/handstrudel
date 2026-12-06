@@ -466,6 +466,8 @@ private struct RecordingDraftEditor: View {
             .disabled(busy)
         }
         .background(palette.background)
+        // AI songs: the editor opening is a status refresh trigger (docs/ai-songs.md 2.2).
+        .onAppear { AISongCenter.shared.editorOpened() }
         .task(id: auth.userId) { await refreshPostStatus(waitForResult: false) }
         .task {
             let url = store.videoURL(for: draft.id)

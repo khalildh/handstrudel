@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import SwiftUI
 import UIKit
 
@@ -221,9 +222,13 @@ struct AISongDraftButton: View {
         self.savedTrim = savedTrim
         self.busy = busy
         self.onWillPresent = onWillPresent
-        _latched = State(initialValue: AISongCenter.shared.showsCreate)
-        AISongCenter.shared.editorOpened()
+        // Only the first value is kept by SwiftUI; later inits (re-renders) don't change it. The
+        // refresh of 2.2 is triggered by the editor's onAppear, not here.
+        _latched = State(initialValue: Self.createRule(AISongCenter.shared))
     }
+
+    /// The create rule the button latches when the editor appears.
+    static func createRule(_ center: AISongCenter) -> Bool { center.showsCreate }
 
     var body: some View {
         if latched {
@@ -382,16 +387,27 @@ final class AISongFlowModel: ObservableObject, Identifiable {
     /// The job `submit` returned, shown while the first `get` is on its way.
     var startedJob: AISongJob?
     let runner: AISongCreateRunner
+    let center: AISongCenter
+    /// False once the sheet has gone away: an attempt that ends later shows and asks nothing.
+    private(set) var isPresented = true
+    private var observers: [AnyCancellable] = []
 
-    init(draft: RecordingDraft, outputSeconds: Double, page: Page) {
+    init(draft: RecordingDraft, outputSeconds: Double, page: Page, center: AISongCenter? = nil,
+         runner: AISongCreateRunner? = nil) {
         self.draft = draft
         self.outputSeconds = outputSeconds
         self.page = page
-        let center = AISongCenter.shared
+        let center = center ?? AISongCenter.shared
+        self.center = center
         // A fresh runner, so every presentation of the sheet starts with a new request id (4.11).
-        runner = AISongCreateRunner(AISongCreateRunner.Dependencies(
+        self.runner = runner ?? AISongCreateRunner(AISongCreateRunner.Dependencies(
             export: { format in
                 guard let drafts = center.drafts else { throw AISongSourceError.unreadable }
+                // Lets a short export finish when the player switches apps (2.9).
+                let background = UIApplication.shared.beginBackgroundTask(withName: "AI song audio")
+                defer {
+                    if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+                }
                 return try await AISongSourceAudio.export(draft: draft, drafts: drafts, format: format)
             },
             create: { request in
@@ -408,11 +424,36 @@ final class AISongFlowModel: ObservableObject, Identifiable {
                 try await center.service.delete(id, accountID: account)
             },
             refreshStatus: { await center.refresh() }))
+        // The sheet reads the runner's phase (swipe-to-dismiss is blocked while it runs), so its
+        // changes are this model's changes.
+        observers.append(self.runner.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        })
+        observers.append(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)
+            .sink { [weak self] _ in self?.runner.noteBackgrounded() })
+    }
+
+    /// The sheet went away however it was closed: an export or upload in progress is cancelled
+    /// like Cancel does (its reservation is deleted). A job that is already starting carries on
+    /// and shows up under AI songs.
+    func sheetDisappeared() {
+        isPresented = false
+        runner.cancel()
+    }
+
+    /// "Not now" on the consent page: close, sending nothing.
+    func decline() {
+        closeRequested = true
+    }
+
+    /// The agree button of the consent page (2.6).
+    func acceptConsent(version: Int) async throws {
+        guard let account = center.account?.id else { throw AISongError.signedOut }
+        _ = try await center.service.acceptTerms(version: version, accountID: account)
     }
 
     /// After consent or the HandStrudel+ page: ask the coordinator again with a fresh status.
     func continueFlow() async {
-        let center = AISongCenter.shared
         let fresh = await center.refresh()
         let step = AISongFlow.next(.init(draft: draft, hasAudio: true, outputSeconds: outputSeconds,
                                          signedInWithProfile: center.account?.ready == true,
@@ -443,7 +484,9 @@ struct AISongFlowSheet: View {
         }
         .tint(palette.accent)
         // A job that was sent cannot be stopped, and an upload in progress has its own Cancel.
+        // The model forwards the runner's changes, so this follows the phase.
         .interactiveDismissDisabled(model.runner.isRunning)
+        .onDisappear { model.sheetDisappeared() }
         .alert(AISongText.alertTitle, isPresented: Binding(get: { model.alert != nil },
                                                            set: { if !$0 { model.alert = nil } })) {
             Button("OK", role: .cancel) { dismiss() }
@@ -461,7 +504,8 @@ struct AISongFlowSheet: View {
         case .info(let jobID):
             AISongInfoPage(onSee: { model.page = .job(jobID) }, onClose: { dismiss() })
         case .consent:
-            AISongConsentPage(onAgreed: { Task { await model.continueFlow() } }, onDecline: { dismiss() })
+            AISongConsentPage(accept: { version in try await model.acceptConsent(version: version) },
+                              onAgreed: { Task { await model.continueFlow() } }, onDecline: { model.decline() })
         case .plus:
             AISongPlusPage(onContinue: { Task { await model.continueFlow() } }, onDecline: { dismiss() })
         case .create:
@@ -504,6 +548,8 @@ struct AISongInfoPage: View {
 struct AISongConsentPage: View {
     @ObservedObject private var center = AISongCenter.shared
     @Environment(\.studioPalette) private var palette
+    /// Records the agreement to this disclosure version (`ai_song_accept_terms`).
+    let accept: (Int) async throws -> Void
     let onAgreed: () -> Void
     let onDecline: () -> Void
     @State private var saving = false
@@ -557,13 +603,13 @@ struct AISongConsentPage: View {
     }
 
     private func agree() {
-        guard let consent, let account = center.account?.id, !saving else { return }
+        guard let consent, center.account != nil, !saving else { return }
         saving = true
         error = nil
         Task {
             defer { saving = false }
             do {
-                _ = try await center.service.acceptTerms(version: consent.version, accountID: account)
+                try await accept(consent.version)
                 onAgreed()
             } catch AISongError.server(let code, _, _) where code == AISongCode.consentVersion {
                 // The text changed meanwhile: show the new one.
@@ -772,8 +818,19 @@ struct AISongCreatePage: View {
         .sheet(isPresented: $showSignIn, onDismiss: {
             guard let auth = center.auth, auth.isSignedIn, !auth.needsProfileSetup, !retriedAfterSignIn else { return }
             retriedAfterSignIn = true
+            let previous = center.account?.id
             center.accountChanged(auth.userId, ready: true)
-            submit()
+            Task {
+                if previous != auth.userId {
+                    // Another account: its status, consent and allowance are its own, so go
+                    // through the flow again instead of sending (2.5).
+                    runner.resetAttempt()
+                    await model.continueFlow()
+                    return
+                }
+                // 2.15: retry once, with a status answer to send with.
+                if await center.refresh() != nil { submit() } else { show(AISongText.noAnswer) }
+            }
         }) {
             if let auth = center.auth { SignInView(auth: auth, reason: "Sign in to make AI songs from your takes.") }
         }
@@ -907,9 +964,12 @@ struct AISongCreatePage: View {
             case .started(let job):
                 model.startedJob = job
                 model.page = .job(job.id)
+                center.changed()
+                // Closed meanwhile (a dismissal while starting): no announcement and no prompt
+                // over whatever screen is showing now.
+                guard model.isPresented else { return }
                 AISongAnnounce.say("Making your AI song")
                 PushManager.shared.askAfterMilestone()
-                center.changed()
             case .failed(let job):
                 show(AISongText.failure(job.failure, provider: job.provider))
                 center.changed()
@@ -942,10 +1002,19 @@ enum AISongFiles {
         URL.cachesDirectory.appending(path: "AISongs", directoryHint: .isDirectory)
     }
 
+    static func cacheFolder(jobID: UUID) -> URL {
+        cacheRoot.appending(path: jobID.uuidString.lowercased(), directoryHint: .isDirectory)
+    }
+
     static func cacheURL(jobID: UUID, version: AISongVersion) -> URL {
         let ext = version.ext.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
-        return cacheRoot.appending(path: jobID.uuidString.lowercased(), directoryHint: .isDirectory)
-            .appending(path: "v\(version.n).\(ext.isEmpty ? "bin" : ext)")
+        return cacheFolder(jobID: jobID).appending(path: "v\(version.n).\(ext.isEmpty ? "bin" : ext)")
+    }
+
+    /// Removes this AI song's downloaded versions (after a delete, or when the server no longer
+    /// knows it).
+    static func removeCache(jobID: UUID) {
+        try? FileManager.default.removeItem(at: cacheFolder(jobID: jobID))
     }
 
     /// The version's file on this device: downloaded through a fresh link from `get` unless it
@@ -1088,6 +1157,7 @@ struct AISongJobView: View {
     @State private var toast: String?
     @State private var actionError: String?
     @State private var working = false
+    @State private var holdsInstrument = false
 
     private var shown: AISongJob? { job ?? initial }
     private var copy: AISongCopy { center.status?.copy ?? .fallback }
@@ -1134,10 +1204,20 @@ struct AISongJobView: View {
         }
         .aiSongToast($toast)
         .task(id: jobID) { await watch() }
-        .onAppear { center.pauseInstrument() }
+        .onAppear {
+            // Paired with onDisappear, wherever this screen is shown (flow sheet or library).
+            if !holdsInstrument {
+                holdsInstrument = true
+                center.holdInstrument()
+            }
+        }
         .onDisappear {
             player.stop()
             restoreInstrumentAudio()
+            if holdsInstrument {
+                holdsInstrument = false
+                center.releaseInstrument()
+            }
         }
         .sheet(item: $sharing, onDismiss: nil) { item in
             ShareSheet(activityItems: [item.url, item.text])
@@ -1457,6 +1537,7 @@ struct AISongJobView: View {
                 wait = center.status?.pollInterval ?? 5
             } catch AISongError.server(let code, _, _) where code == AISongCode.notFound {
                 notFound = true
+                AISongFiles.removeCache(jobID: jobID)
                 onChanged()
                 return
             } catch is CancellationError {
@@ -1478,6 +1559,8 @@ struct AISongJobView: View {
             do {
                 try await center.service.delete(jobID, accountID: account)
                 player.stop()
+                // "Its versions are removed from HandStrudel": the downloaded copies too.
+                AISongFiles.removeCache(jobID: jobID)
                 center.changed()
                 onChanged()
                 if let onClose { onClose() } else { dismiss() }
@@ -1506,6 +1589,21 @@ struct AISongReportView: View {
         Reason(value: "voice", text: "It uses someone's voice"),
         Reason(value: "other", text: "Something else"),
     ]
+
+    /// The server's limit (4.6 `report`), counted the way it counts: in Unicode code points.
+    static let noteMax = 300
+
+    /// The note as it may be typed: at most `noteMax` code points and no U+0000, which the server
+    /// refuses.
+    static func limitedNote(_ text: String) -> String {
+        var cleaned = text
+        if cleaned.unicodeScalars.contains("\u{0}") {
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: cleaned.unicodeScalars.filter { $0 != "\u{0}" })
+            cleaned = String(view)
+        }
+        return AISongStyleRule.limited(cleaned, max: noteMax)
+    }
 
     let job: AISongJob
     let onSent: () -> Void
@@ -1559,11 +1657,12 @@ struct AISongReportView: View {
                     TextField("Add a note (optional)", text: $note, axis: .vertical)
                         .lineLimit(1...5)
                         .onChange(of: note) { text in
-                            if text.count > 300 { note = String(text.prefix(300)) }
+                            let limited = Self.limitedNote(text)
+                            if limited != text { note = limited }
                         }
                 } footer: {
-                    Text("\(note.count)/300")
-                        .accessibilityLabel("\(note.count) of 300 characters")
+                    Text("\(AISongStyleRule.codePoints(note))/\(Self.noteMax)")
+                        .accessibilityLabel("\(AISongStyleRule.codePoints(note)) of \(Self.noteMax) characters")
                 }
                 if let error {
                     Section { Text(error) }
@@ -1698,6 +1797,7 @@ struct AISongLibraryView: View {
     @State private var loaded = false
     @State private var failed = false
     @State private var loadingMore = false
+    @State private var holdsInstrument = false
 
     private var copy: AISongCopy { center.status?.copy ?? .fallback }
     private var activeKey: String {
@@ -1745,7 +1845,18 @@ struct AISongLibraryView: View {
             .task(id: activeKey) { await pollActive() }
         }
         .tint(palette.accent)
-        .onAppear { center.pauseInstrument() }
+        .onAppear {
+            if !holdsInstrument {
+                holdsInstrument = true
+                center.holdInstrument()
+            }
+        }
+        .onDisappear {
+            if holdsInstrument {
+                holdsInstrument = false
+                center.releaseInstrument()
+            }
+        }
     }
 
     @ViewBuilder private var rows: some View {

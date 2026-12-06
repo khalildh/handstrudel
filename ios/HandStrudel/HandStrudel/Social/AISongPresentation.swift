@@ -19,18 +19,18 @@ private struct AISongsModifier: ViewModifier {
                 center.storeManager = storeManager
                 center.drafts = drafts
             }
-            .task(id: "\(auth.userId?.uuidString ?? "-")|\(ready)") {
+            .task(id: "\(auth.userId?.uuidString ?? "-")|\(ready)|\(auth.sessionKnown)") {
                 center.auth = auth
                 center.storeManager = storeManager
                 center.drafts = drafts
-                center.accountChanged(auth.userId, ready: ready)
-                center.refreshSoon()
+                center.accountChanged(auth.userId, ready: ready, known: auth.sessionKnown)
+                // 2.2: the first refresh waits until the sign-in state is known at launch.
+                if auth.sessionKnown { center.refreshSoon() }
             }
             .onChange(of: scenePhase) { phase in
                 center.scenePhaseChanged(active: phase == .active)
             }
             .sheet(isPresented: $center.libraryPresented, onDismiss: {
-                center.resumeInstrument()
                 restoreInstrumentAudio()
             }) {
                 AISongLibraryView()
