@@ -36,7 +36,8 @@ extension ContentView {
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
                             onSignIn: { destination = .account })) : nil,
                         onInstruments: { showInstruments = true },
-                        keysEnabled: !homeCovered
+                        keysEnabled: !homeCovered,
+                        onPresentingChange: { homeUI.musicHomePresenting = $0 }
                     )
                 case .account:
                     if SocialConfig.isConfigured {
@@ -135,7 +136,8 @@ extension ContentView {
 
     /// Something the shell presents covers Music home, so its plain keys and Return stay off (section 1.8).
     var homeCovered: Bool {
-        destination != .music || engine.isRunning || startingSession || rootSheetOpen
+        HomeUIModel.shellCoversHome(onMusic: destination == .music, sessionRunning: engine.isRunning,
+                                    starting: startingSession, sheetOpen: rootSheetOpen)
     }
 
     /// A sheet, alert or importer of the root is up.

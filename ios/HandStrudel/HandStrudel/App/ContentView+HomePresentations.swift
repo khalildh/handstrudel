@@ -108,15 +108,15 @@ extension ContentView {
                 destination = .account
             }
             .onAppCommand(.openStore) {
-                guard !engine.isRunning else { return }
+                guard !engine.isRunning, !homePresentationOpen else { return }
                 homeUI.showStore = true
             }
             .onAppCommand(.openInstrumentFile) {
-                guard !engine.isRunning else { return }
+                guard !engine.isRunning, !homePresentationOpen else { return }
                 homeUI.showInstrumentImporter = true
             }
             .onAppCommand(.startSession) {
-                guard !engine.isRunning, !startingSession, !rootSheetOpen else { return }
+                guard !engine.isRunning, !startingSession, !homePresentationOpen else { return }
                 destination = .music
                 startSession()
             }
@@ -124,12 +124,19 @@ extension ContentView {
             .onChange(of: engine.isRunning) { _ in updateHomeCommands() }
             .onChange(of: startingSession) { _ in updateHomeCommands() }
             .onChange(of: rootSheetOpen) { _ in updateHomeCommands() }
+            .onChange(of: homeUI.musicHomePresenting) { _ in updateHomeCommands() }
+    }
+
+    /// A presentation of the root or of Music home itself is up. The Store and the importer are presented
+    /// by the root, which shows one presentation at a time, so their commands wait for it to close.
+    var homePresentationOpen: Bool {
+        rootSheetOpen || homeUI.musicHomePresenting
     }
 
     func updateHomeCommands() {
         AppCommandRouter.shared.setEnabled(
             HomeUIModel.enabledCommands(sessionRunning: engine.isRunning, starting: startingSession,
-                                        sheetOpen: rootSheetOpen),
+                                        sheetOpen: homePresentationOpen),
             for: .home)
     }
 
