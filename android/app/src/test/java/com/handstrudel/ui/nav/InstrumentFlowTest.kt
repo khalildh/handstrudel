@@ -184,29 +184,44 @@ class InstrumentFlowTest {
         assertTrue(engine.playedInstruments.isEmpty())
     }
 
-    @Test fun anInstrumentWhoseSoundCannotBeOpenedIsDropped() = runTest {
+    // ---- The session does not start: the request waits (iOS `pendingInstrument`, docs 0.3) ---
+    // iOS clears a waiting lesson or reply when its session does not start, but not a waiting
+    // instrument: it plays in the next session the player opens. Ported as it is.
+
+    @Test fun anInstrumentWhoseSoundCannotBeOpenedWaitsForTheNextSession() = runTest {
         val navigator = navigator()
         navigator.playInstrument(request.copy(sound = INVALID_SETUP))
         assertEquals(DefaultAppNavigator.SETUP_UNAVAILABLE, navigator.error.value?.message)
         assertFalse("start" in engine.calls)
+        assertTrue(engine.playedInstruments.isEmpty())
 
-        // Android drops the request with the failed start; iOS would play it in the next
-        // session (docs/android-1.0.3-parity.md 0.2).
+        // The player's next session: the instrument plays, and its sound is refused once more.
+        navigator.dismissError()
         navigator.startSession()
         assertTrue(engine.isRunning.value)
-        assertTrue(engine.playedInstruments.isEmpty())
+        assertEquals(listOf(document to post), engine.playedInstruments)
+        assertEquals(DefaultAppNavigator.SETUP_UNAVAILABLE, navigator.error.value?.message)
+        assertTrue(engine.applied.isEmpty())
+        assertTrue(engine.routedWheelSound.isEmpty())
+
+        // Once played it is gone.
+        engine.stop()
+        navigator.startSession()
+        assertEquals(1, engine.playedInstruments.size)
     }
 
-    @Test fun anInstrumentIsDroppedWhenTheSessionDoesNotStart() = runTest {
+    @Test fun anInstrumentOutlivesAStartThatFails() = runTest {
         val navigator = navigator()
         engine.onStart = { engine.status.value = "error: audio" }
         navigator.playInstrument(request)
         assertFalse(navigator.isStartingSession.value)
-        engine.isRunning.value = true
         assertTrue(engine.playedInstruments.isEmpty())
+
+        engine.isRunning.value = true
+        assertEquals(listOf(document to post), engine.playedInstruments)
     }
 
-    @Test fun anInstrumentIsDroppedByTheStartWatchdog() = runTest {
+    @Test fun anInstrumentOutlivesTheStartWatchdog() = runTest {
         val navigator = navigator()
         engine.onStart = {}
         navigator.playInstrument(request)
@@ -214,8 +229,22 @@ class InstrumentFlowTest {
 
         advanceTimeBy(20_001)
         assertFalse(navigator.isStartingSession.value)
-        engine.isRunning.value = true
         assertTrue(engine.playedInstruments.isEmpty())
+
+        engine.isRunning.value = true
+        assertEquals(listOf(document to post), engine.playedInstruments)
+    }
+
+    @Test fun aNewerRequestReplacesTheOneThatWaits() = runTest {
+        val navigator = navigator()
+        navigator.playInstrument(request.copy(sound = INVALID_SETUP))
+        navigator.dismissError()
+
+        val other = InstrumentDocument.fromSpec(InstrumentLibrary.splitWheel.copy(id = "community.other", name = "Other"))
+        navigator.playInstrument(PlayInstrumentRequest(other))
+        assertTrue(engine.isRunning.value)
+        assertEquals(listOf<Pair<InstrumentDocument, UUID?>>(other to null), engine.playedInstruments)
+        assertNull(navigator.error.value)
     }
 
     // ---- A session is starting ------------------------------------------------------------

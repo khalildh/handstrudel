@@ -135,6 +135,8 @@ class DefaultAppNavigator(
                     val action = pendingOnRunning
                     pendingOnRunning = null
                     action?.invoke()
+                    // 1.0.3: then the instrument waiting for a session (iOS `pendingInstrument`).
+                    instruments.onSessionRunning()
                 } else {
                     replies.onSessionEnded()
                     learn.onSessionEnded()
@@ -217,6 +219,7 @@ class DefaultAppNavigator(
     override fun trySharedSound(setup: SoundSetup) {
         if (services.engine.isRunning.value || _startingSession.value) {
             pendingOnRunning = null
+            instruments.dropPending()
             showError(ALERT_TITLE, CLOSE_SESSION_FIRST)
             return
         }
@@ -241,32 +244,22 @@ class DefaultAppNavigator(
 
     override fun replyWithTake(request: ReplyTakeRequest) = replies.start(request)
 
-    override fun playInstrument(request: PlayInstrumentRequest) = instruments.play(request)
-
     /**
-     * 1.0.3: a normal session start (the player's own sound) that runs [onRunning] once the
-     * session is up (iOS `pendingInstrument` with no sound). The action follows the rules of
-     * [trySharedSound]'s: it is dropped when the session does not start.
+     * 1.0.3 (iOS `openInstrument`). The request waits in [InstrumentFlow], apart from
+     * [pendingOnRunning]: iOS keeps `pendingInstrument` beside `pendingLearn` and `pendingReply`
+     * and clears it in fewer places (docs/android-1.0.3-parity.md 0.3).
      */
-    internal fun startSession(onRunning: () -> Unit) {
-        pendingOnRunning = onRunning
-        openingSharedSound = true
-        try {
-            startSession()
-        } finally {
-            openingSharedSound = false
-        }
-        if (!_startingSession.value && !services.engine.isRunning.value) pendingOnRunning = null
-    }
+    override fun playInstrument(request: PlayInstrumentRequest) = instruments.play(request)
 
     override fun cancelReply() = replies.cancel()
 
     /** The unlock screen closed (`StoreEntryPoints.LockedSoundPaywallHost`; iOS `resumeUnlockedSound`). */
     fun onLockedSoundDismissed() = lockedSounds.onDismissed()
 
-    /** For [LockedSoundFlow]: the sound stayed locked, so the lesson or reply waiting for it is dropped. */
+    /** For [LockedSoundFlow]: the sound stayed locked, so the lesson, reply or instrument waiting for it is dropped. */
     internal fun dropPendingAction() {
         pendingOnRunning = null
+        instruments.dropPending()
     }
 
     override fun prepareBacking(video: Video) {
