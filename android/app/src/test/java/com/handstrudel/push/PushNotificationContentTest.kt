@@ -97,6 +97,14 @@ class PushNotificationContentTest {
         assertEquals("handstrudel.push.kind", Push.EXTRA_KIND)
     }
 
+    @Test fun theChannelShowsABannerLikeIos() {
+        // iOS presents banner, list and sound for every push, in the foreground too. On Android
+        // only a high-importance channel shows a heads-up banner, and the app cannot raise the
+        // importance of a channel that already exists on a device.
+        assertEquals(android.app.NotificationManager.IMPORTANCE_HIGH, PushNotifications.CHANNEL_IMPORTANCE)
+        assertEquals(4, PushNotifications.CHANNEL_IMPORTANCE)
+    }
+
     @Test fun onlyAFreshNotificationTapIsCounted() {
         val launchedFromHistory = 0x00100000 // Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY
         val newTask = 0x10000000

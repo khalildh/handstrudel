@@ -66,11 +66,22 @@ object PushNotifications {
     const val CHANNEL_NAME = "Activity"
     const val CHANNEL_DESCRIPTION = "Play-alongs, replies, likes, comments, new posts and challenges"
 
+    /**
+     * High: a sound and a heads-up banner, which is what iOS shows for every push, with the
+     * app open too (`willPresent` answers banner, list and sound). Once the channel exists on a
+     * device only the user can change this, so it must be right in the first release with push.
+     */
+    const val CHANNEL_IMPORTANCE = NotificationManager.IMPORTANCE_HIGH
+
+    /**
+     * Creates the channel if it is not there. Called when push starts (`PlatformServices.start`),
+     * so the system's notification settings list it before the first push, and before each post.
+     */
     fun ensureChannel(context: Context) {
         val manager = NotificationManagerCompat.from(context)
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_DEFAULT).apply {
+            NotificationChannel(CHANNEL_ID, CHANNEL_NAME, CHANNEL_IMPORTANCE).apply {
                 description = CHANNEL_DESCRIPTION
             },
         )
@@ -95,7 +106,8 @@ object PushNotifications {
             .setGroup(content.group)
             .setAutoCancel(true)
             .setCategory(NotificationCompat.CATEGORY_SOCIAL)
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            // The channel decides on every supported Android version; kept in step with it.
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(pendingIntent(context, content.tap, requestCode))
             .build()
         try {
@@ -145,5 +157,6 @@ object PushNotifications {
             .build()
     }
 
-    private const val SUMMARY_ID = 1
+    /** The id of a group's summary; its tag is the group. */
+    internal const val SUMMARY_ID = 1
 }
