@@ -238,4 +238,47 @@ class WheelRulesTouchTest {
         assertTrue(WheelOverlayLabels.drawsNoteBand(false, setOf(1), 0))
         assertTrue(WheelOverlayLabels.drawsNoteBand(false, emptySet(), -1))
     }
+
+    /** Port of iOS `testTouchUsesTheInstrumentsRestHoleAndOctaveRim` (a 400 × 400 wheel, 5 notes, note band on). */
+    @Test fun testTouchUsesTheInstrumentsRestHoleAndOctaveRim() {
+        fun zoneAt(degrees: Double, fraction: Double, radius: Double, g: InstrumentWheelGeometry): Zone? {
+            val a = Math.toRadians(degrees)
+            val x = (200 + sin(a) * 200 * radius * fraction).toFloat()
+            val y = (200 - cos(a) * 200 * radius * fraction).toFloat()
+            return WheelGeometry.splitZoneForPoint(
+                x, y, 400f, 400f, zoneCount = 4, melodyCount = 5, swapHands = false, melodyOctaveBand = true,
+                wheelRadius = g.radius, restRadius = g.restRadius, octaveBandRadius = g.octaveBandRadius,
+            )
+        }
+        val wedge = 180.0 / 5
+        // Standard wheel: 0.32 of the radius is still the rest hole.
+        assertNull(zoneAt(0.5 * wedge, 0.32, 1.0, InstrumentWheelGeometry.STANDARD))
+
+        val g = InstrumentWheelGeometry(radius = 0.94, restRadius = 0.28, octaveBandRadius = 0.74)
+        assertEquals(Zone.Melody(4, 0), zoneAt(0.5 * wedge, 0.32, 0.94, g))
+        assertEquals(Zone.Melody(4, 1), zoneAt(0.25 * wedge, 0.77, 0.94, g))
+        assertEquals(Zone.Melody(4, -1), zoneAt(0.75 * wedge, 0.77, 0.94, g))
+        assertNull(zoneAt(0.5 * wedge, 0.25, 0.94, g))
+    }
+
+    /**
+     * The manager half of iOS `testPlayingAnInstrumentKeepsThePlayersSoundAndAdaptsToIt`: the Wide
+     * Wheel in D pentatonic configures the Scale layout with its radii, fans one wedge per scale
+     * note and keeps the player's 7ths. (The engine half is in `EngineInstrumentsTest`.)
+     */
+    @Test fun theWideWheelAdaptsToThePlayersMusic() {
+        val rules = rulesOf(wideWheel, ChordVoicing.SEVENTH)
+        val config = WheelManagerRules.configure(StudioMode.SCALE, rules, playerSwap = false)
+        assertEquals(WheelManagerRules.Layout.SCALE, config.layout)
+        assertEquals(InstrumentWheelGeometry(1.0, 0.26, 0.7), config.geometry)
+        val pentatonic = ScaleSelection.BuiltIn(Scale.PENTATONIC)
+        val tones = WheelManagerRules.toneRules(StudioMode.SCALE, rules, ChordVoicing.SEVENTH)
+        assertEquals(5, tones.noteLanes(MusicKey.D, pentatonic, 0).size)
+        assertEquals(
+            com.handstrudel.models.chordNotesWithSeventh(MusicKey.D, pentatonic, 0),
+            tones.chordTones(MusicKey.D, pentatonic, 0),
+        )
+        // Changing the player's scale reshapes the same instrument.
+        assertEquals(7, tones.noteLanes(MusicKey.D, major, 0).size)
+    }
 }
