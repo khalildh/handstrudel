@@ -10,6 +10,8 @@ import com.handstrudel.social.SocialServices
 import com.handstrudel.social.moderation.ModerationAccess
 import com.handstrudel.social.moderation.ModerationService
 import com.handstrudel.social.replies.ReplyService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -48,20 +50,56 @@ class GrowthServices private constructor(val social: SocialServices, val invites
             val growth = GrowthServices(social, invites)
             instance = growth
 
-            // An invite link is captured before anything else looks at the URL (iOS
-            // `openSocialLink`): redeemed at once for a set-up account, kept for sign-up otherwise.
-            LinkHooks.inviteCapture = { url ->
-                invites.capture(url, signedInAndReady = social.auth.isSignedIn && !social.auth.needsProfileSetup)
-            }
-
-            // A confirmed post: count a reply, and look for the invite reward a first take earns.
-            social.scope.launch {
-                PostEvents.published.collect { event ->
-                    if (event.wasReply) Funnel.replyPosted()
-                    invites.postPublished()
-                }
-            }
+            val auth = social.auth
+            LinkHooks.inviteCapture = inviteCapture(
+                invites,
+                awaitRestored = { auth.awaitRestored() },
+                isSignedIn = { auth.isSignedIn },
+                needsProfileSetup = { auth.needsProfileSetup },
+            )
+            collectPublished(social.scope, invites)
             return growth
+        }
+
+        /** iOS `auth.isSignedIn && !auth.needsProfileSetup`: an account that can use a code now. */
+        internal fun signedInAndReady(isSignedIn: Boolean, needsProfileSetup: Boolean): Boolean =
+            isSignedIn && !needsProfileSetup
+
+        /**
+         * What `LinkHooks.inviteCapture` runs. An invite link is captured before anything else
+         * looks at the URL (iOS `openSocialLink`): redeemed at once for a set-up account, kept
+         * for sign-up otherwise.
+         *
+         * Which of the two it is, is asked only after [awaitRestored]. A link that starts the
+         * app arrives before the saved session is back, when an account that is signed in still
+         * reads as signed out and would be told "Invite code … saved. Create an account …".
+         * (iOS asks at once.)
+         */
+        internal fun inviteCapture(
+            invites: InviteManager,
+            awaitRestored: suspend () -> Unit,
+            isSignedIn: () -> Boolean,
+            needsProfileSetup: () -> Boolean,
+        ): (String) -> Boolean = { url ->
+            invites.capture(url) {
+                awaitRestored()
+                signedInAndReady(isSignedIn(), needsProfileSetup())
+            }
+        }
+
+        /**
+         * A confirmed post: count a reply (`reply_posted`, only when it was sent as one), and
+         * look for the invite reward a first take earns (iOS `InviteManager.postPublished()`
+         * after `DraftPostUpdate.posted`).
+         */
+        internal fun onPublished(event: PostEvents.Published, invites: InviteManager) {
+            if (event.wasReply) Funnel.replyPosted()
+            invites.postPublished()
+        }
+
+        /** Runs [onPublished] for every post published from now on, for as long as [scope] lives. */
+        internal fun collectPublished(scope: CoroutineScope, invites: InviteManager): Job = scope.launch {
+            PostEvents.published.collect { event -> onPublished(event, invites) }
         }
     }
 }
