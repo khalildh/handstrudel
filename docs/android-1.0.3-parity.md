@@ -58,7 +58,9 @@ menu behind its key; the AI generator only makes wheels; the instrument editor o
 | Opening an instrument file | Document type `com.handstrudel.instrument`, extension `.handstrudel-instrument`, from Files / AirDrop / Messages | `ACTION_VIEW` intent filters (section 3.10) plus the in-app "Import" button, which uses the system document picker and always works. Export goes through the share sheet with `FileProvider`. |
 | "Play this instrument" where a post sheet has no start handoff | Works everywhere (notification) | Shown only where the hosting screen passes an `onStart` handoff, the same rule Android 1.0.2 uses for "Play this sound" (`ClipPresetCard` in `AND/ui/social/feed/CreatorVideoSheet.kt`). Save and Remix always show. |
 | UI-test probes `MIDIProbe`, `EngineNoteLog` | DEBUG, `--uitesting` only | Not ported. They exist only for XCUITest. Android has no UI test libraries; note counts are asserted in JVM tests through a fake sound sink instead. |
-| Stored draft whose instrument no longer loads | draft fails to decode | The instrument is dropped and the draft still opens (lenient decode). Report this difference; do not change iOS. |
+| Stored draft whose instrument no longer loads | The draft's details file fails to decode as a whole. The draft is still listed, but bare: its title, mode, sound, notes, reply target and instrument are lost. | Only the instrument is dropped; the draft keeps every other detail (`LenientPostedInstrumentSerializer`, 3.6). Report this difference; do not change iOS. |
+| Feed row whose instrument columns have the wrong type | Only the instrument summary is dropped (`try?`); the post still shows. | The eight columns are typed nullable fields of `Video`, so such a row fails to decode like a row with any other wrong-typed column. The feed views always send the right types. Report this difference. |
+| Importing a file that is not JSON | The system's decoding error text. | "This isn't a HandStrudel instrument this app can play." (the loader's `malformed`, 3.2). |
 
 ### 0.3 iOS oddities found (port as they are, already reported here)
 
@@ -70,6 +72,13 @@ menu behind its key; the AI generator only makes wheels; the instrument editor o
 - The hand-tracked wheel scales hand distance by 0.92 for every wheel while drawing and touch
   use the instrument's `radius` (PR #107 note). The file's `radius` drives drawing and touch only.
 - The post sheet's "Save to My instruments" is disabled when the creator turned remixes off.
+- `ContentView.pendingInstrument` (the instrument waiting for a session to start) is cleared
+  only when it plays, when the unlock screen closes with the sound still locked, and when a
+  sound is refused because a session is already running or starting. `pendingLearn` and
+  `pendingReply` are also cleared when the session does not start (`trySharedSound`); the
+  instrument is not. So after "setup unavailable", an engine start error or a start that
+  never finishes it stays set, and it plays at the start of the next session the player
+  opens, whatever that session was opened for. Ported as it is (`InstrumentFlow`, 3.4).
 
 ---
 
@@ -120,9 +129,12 @@ Unknown fields are ignored by the spec but kept by the document (section 1.2).
 Rejections return `spec = null` and exactly one issue; they stop at the first failing rule:
 
 1. `bytes.size > 16384` → `too_large`.
-2. Not a JSON object with a string `format` → `malformed`.
-3. `format != "handstrudel.instrument"` → `unsupported_format`.
-4. `format_version` missing, not an integer, or not in 1..2 → `unsupported_version`.
+2. Not JSON, not a JSON object, or a header field of the wrong type (a `format` that is not a
+   string; a `format_version` that is not a whole number) → `malformed`.
+3. `format` missing, null or not `"handstrudel.instrument"` → `unsupported_format`.
+4. `format_version` missing, null or not in 1..2 → `unsupported_version`.
+   (iOS decodes a header of two optional fields first, `InstrumentSpec.load`; 3.2 "Decoding
+   rules".)
 5. Full decode fails (missing field, wrong type, value outside its vocabulary such as an unknown
    `surface.type`, `chords.side`, `notes.source`, zone role, style) → `malformed`.
    A `surface.type` other than `split_wheel` with `format_version` 1 → `malformed`.
@@ -446,7 +458,8 @@ Holds `json` (the file as received, a `JsonObject`) and `spec` (the repaired ins
   `instrument-export-<UUID>/<safeName>.handstrudel-instrument`, where `safeName` is the name
   without any of `/\:?%*|"<>`, trimmed, or "Instrument" when empty.
 - `importBytes(bytes)` (iOS `importFile`): rejects more than `16384 * 4` bytes with `too_large`
-  before parsing.
+  before parsing. Bytes that are not JSON are rejected as `malformed`, with the third text
+  above (0.2).
 - `FILE_EXTENSION = "handstrudel-instrument"`, MIME `application/vnd.handstrudel.instrument+json`.
 - `isInstrumentFile(name)`: ends with `.handstrudel-instrument`, case-insensitive.
 - `PostedInstrument(document, sourceVideoId: UUID?)`.
@@ -966,8 +979,10 @@ Playing (`AppNavigator.playInstrument(request)`, iOS `openInstrument` / `playIns
 1. Close the My instruments sheet and the navigator's post sheet; the caller closes its own.
 2. Session running → play now. Otherwise remember the request, then open the post's sound
    (`trySharedSound(sound)`) when the request has one, else start a normal session; play when
-   the session is running. The request is dropped wherever a pending lesson or reply is dropped
-   (session did not start, sound stayed locked); it waits while the sound's unlock screen is up.
+   the session is running. It waits while the sound's unlock screen is up and is dropped when
+   that screen closes with the sound still locked, or when the sound is refused because a
+   session is already running or starting. Unlike a pending lesson or reply it is **not**
+   dropped when the session does not start: it plays in the next session (iOS oddity, 0.3; 3.4).
 3. Play now: if the request has a sound, `engine.applySoundSetup(sound, store)`; on failure show
    the alert "This setup is unavailable or requires a sound pack you don't own." and keep going
    with the player's sound. Then `engine.playInstrument(document, sourceVideoId)`. Then, when the
@@ -1249,7 +1264,7 @@ Files to finish or change:
 | `AND/instruments/InstrumentLibrary.kt` | `install(context)`: list `assets/instruments/library`, read each `*.json`, pass the bytes to `internal fun installFrom(sources: List<ByteArray>)`, which loads, drops rejects, sorts by `(isBuiltIn ? 0 : 1, isSurfaceInstrument ? 1 : 0, name)` and publishes `all`. `scaleWheel` / `splitWheel` come from `all` by id, else the code fallbacks. Never throws. |
 | `android/app/build.gradle.kts`, block `// --- instruments (assets) ---` | Created by Seams. Confirm the debug APK holds the 15 files: `unzip -l android/app/build/outputs/apk/debug/app-debug.apk` shows `assets/instruments/library/*.json`. |
 | `core/handstrudel-core/src/chord_melody_mode.rs` | Per-manager wheel radii (below). |
-| `AND/engine/instruments/EngineInstruments.kt` | Seams wrote the state rules of 1.1. Add `musicContext` (key, scale, `chordMelodyProgression` degrees, no voicing) and anything the wheel connection needs. |
+| `AND/engine/instruments/EngineInstruments.kt` | Seams wrote the state rules of 1.1 and `musicContext` (key, scale, `chordMelodyProgression` degrees, no voicing), all through the `Host` interface (3.4). Add what the wheel connection needs; if that is more of the engine, extend `Host` here and its implementation in `HandStrudelEngine.kt`, and the fake host in the test. |
 | `AND/engine/HandStrudelEngine.kt` | `layout` getter: in SPLIT and SCALE modes `CoreLayout.SCALE` when `rules.noteSource == SCALE_ONE_OCTAVE \|\| rules.notesOctaveBand`, else `CoreLayout.SPLIT`. `swapHandsOn`: `wheelSwapHands` in SPLIT and SCALE modes, the player's swap elsewhere. `wheelChordTones`, `wheelMelodyLanes`, `wheelChordName` and the touch handlers `wheelTouchEnterChord` / `wheelTouchEnterMelody` read `wheelRules` in SPLIT and SCALE modes (the Split built-in's rules with the player's voicing elsewhere). `wheelTouchEnterMelody` passes `rules.notesOctaveBand` where it passed `scaleMode` to `WheelTouch.melody`, and takes its lanes from `rules.noteLanes(...)`. |
 | `AND/engine/modes/ChordMelodyModeController.kt`, `SoundFontModeController.kt` | `prepareManager`: also push `setGeometry(restRadius, octaveBandRadius)` and `setMelodyOctaveBand(...)` when they changed (keep the "only when changed" pattern; UniFFI calls are slow). Standard geometry and band `true` outside SPLIT and SCALE. `TablesKey` gains the rules' `noteSource` (so a custom instrument rebuilds the tables); `toneTables` builds chord = `rules.chordTones`, melody = `rules.noteLanes`. |
 | `AND/engine/WheelTouch.kt` | No signature change (`scaleMode` only decides the band). |
@@ -1300,8 +1315,9 @@ Unit tests to write:
 | `AT/instruments/InstrumentLayoutValidationTest` | `testMinimumZoneSizeIsEnforcedOnEverySurface`, `testZoneCountPerHand`, `testOverlappingZonesAreRejected`, `testOneExpressionPerGesture`, `testV1FilesStillLoadAndWheelsKeepTheirFields`. |
 | `AT/instruments/InstrumentSurfaceGeometryTest` | `testGridHitTesting`, `testKeysHitTestingWithOctaveBands`, `testVerticalStripsAreLowToHighAndRespectHands`, `testRadialHitTesting`, `testArcHitTesting`, `testPadsHitTesting`, `testOrbsAreHitWhereTheyHaveMoved`; `capacity` values (vertical strips 10, horizontal 7). |
 | `AT/instruments/InstrumentDocumentTest` | `testDocumentKeepsTheFileAndPlaysTheRepairedSpec`, `testReceivedFilesAreValidatedBeforeUse` (the three error texts), `testRemixCopyGetsItsOwnIdAndKeepsUnknownFields` ("gen.orbit" + suffix "abc123" → id "gen.orbit.remix-abc123", name "Orbit remix"; an 80-character id is cut to 67 before the suffix), `testExportAndImportRoundTrip` (file name, extension, pretty sorted JSON, 64 KB import limit), `PostedInstrument` JSON round trip, `isAIGenerated` from `ai_generated` and from `generator.kind`. |
-| `AT/instruments/InstalledInstrumentsTest` | `all` = bundled then catalogue without bundled ids; `setCatalog` / `setMine` publish; defaults. |
-| `AT/engine/EngineInstrumentsTest` | With the engine fakes used by `AT/engine/EngineLogicTest`: `testPlayingAnInstrumentKeepsThePlayersSoundAndAdaptsToIt`, `testPlayingABuiltInWheelFileSwitchesMode`, every `switchMode` clears the custom instrument, `instrumentForPosting` rules (null for built-in, bundled and catalogue; the stored source when it matches; a bare document otherwise), `routeWheelSound` per mode, `testEngineSwitchesToAndFromASurfaceInstrument`. |
+| `AT/instruments/InstalledInstrumentsTest` | From seams (5 tests): `all` = bundled then catalogue without bundled ids; `setCatalog` / `setMine` publish; defaults; `all` follows a library installed later. |
+| `AT/instruments/SeamsSmokeTest` | From seams (9 tests, 3.12). Keep its cases passing; move them into the classes above if that reads better. |
+| `AT/engine/EngineInstrumentsTest` | From seams (10 tests), with a fake `EngineInstruments.Host` (3.4; the engine itself cannot be built in a JVM test): `testPlayingAnInstrumentKeepsThePlayersSoundAndAdaptsToIt`, `testPlayingABuiltInWheelFileSwitchesMode`, every `switchMode` clears the custom instrument, `instrumentForPosting` rules (null for built-in, bundled and catalogue; the stored source when it matches; a bare document otherwise), `routeWheelSound` per mode, `testEngineSwitchesToAndFromASurfaceInstrument`. |
 | `AT/engine/WheelRulesTouchTest` | Touch with a custom wheel: rest hole from the file, band only when `octave_band`, lanes from `noteLanes`; Radial chord names carry "⁷" with sevenths. |
 | existing | `AT/engine/WheelTouchTest`, `AT/ui/studio/OverlayGeometryTest`, `WheelTouchOctaveTest`, `StudioCoreLogicTest`, `ChordVoicingTest` pass **unchanged**. |
 
@@ -1405,6 +1421,7 @@ Unit tests:
 
 | Class | Proves |
 | --- | --- |
+| `AT/remote/RemoteKeysTest` | From seams (5 tests): the `RemoteValues()` defaults against `shared/remote-config/keys.json`, `publish`, the launch page size read once and then fixed. |
 | `AT/remote/AppVersionTest` | `shared/remote-config/fixtures/versions.json` (`testVersionFixtures`), `testUpdateRequirement`. |
 | `AT/remote/RemoteRolloutTest` | `buckets.json` (`testBucketFixtures`, at least 15 cases), `testRaisingARolloutOnlyAddsInstalls`. |
 | `AT/remote/RemoteConfigResolveTest` | `resolve.json` (`testResolveFixtures`, every case, `expect` null = no value), unknown keys ignored, `testWronglyTypedValuesKeepTheDefault`, rounding 12.6 → 13 and -0.5 → -1, string cuts, the App Store URL prefix rule. |
@@ -1440,7 +1457,7 @@ Files:
 | --- | --- |
 | `AND/social/model/PostInstrument.kt` | Complete from seams (`PostInstrumentSummary`). Add `InstrumentChainLink(depth, videoId, username, instrumentName, instrumentKind)` with the wire names of 1.4. |
 | `AND/social/instruments/PostInstrumentService.kt` | `suspend fun instrument(videoId): InstrumentDocument` (error text of 1.4), `suspend fun chain(videoId): List<InstrumentChainLink>` over `SupabaseRest`. |
-| `AND/social/instruments/MyInstrumentsApi.kt` | From seams (`MyInstrument`, the interface, `Unavailable`). |
+| `AND/social/instruments/MyInstrumentsApi.kt` | From seams (`MyInstrument`, the interface, `Unavailable`; 3.7). `update` returns nothing, like iOS; `contains` has a default body. |
 | `AND/social/instruments/MyInstrumentsRemote.kt` | `interface MyInstrumentsRemote { fetch(); insert(item): InsertResult (Uploaded, Refused); update(id, spec); delete(id) }` and `SupabaseMyInstrumentsRemote` (requests of 1.4; `42501` → `Refused`, `23505` → `Uploaded`). |
 | `AND/social/instruments/MyInstrumentsStore.kt` | The store of 1.4, implements `MyInstrumentsApi`. Constructor `(directory: File, remote: MyInstrumentsRemote?, scope, clock, publish: (List<KeptInstrument>) -> Unit)`. Cache JSON per account; lenient item decode. `LIMIT = 500`. |
 | `AND/social/instruments/InstrumentFileOpener.kt` | The `LinkHooks.instrumentFile` handler: accepts `content://` and `file://` URLs, reads at most `BYTE_LIMIT * 4 + 1` bytes off the main thread, `store.importFile`, then on the main thread the notice rule of 1.4 ("Added <name> to My instruments." or the error text; running session → `navigator.showError("HandStrudel", text)`, else `navigator.select(Destination.Music)` and `SharingSlots.openMyInstruments(text)`). Resolve the navigator at call time from `HandStrudelApplication`, never in `start`. Returns true for every `content://` / `file://` URL (only the instrument filters deliver those). |
@@ -1452,7 +1469,7 @@ Files:
 | `AND/ui/social/instruments/InstrumentExport.kt` | Writes under `cacheDir/instrument-export/`, shares with `FileProvider` (`${applicationId}.fileprovider`), `ACTION_SEND`, the instrument MIME type, `FLAG_GRANT_READ_URI_PERMISSION`. |
 | `AND/ui/social/instruments/ComposerInstrumentToggles.kt` | The two switches and caption (use the composer's switch style, `IosSwitch`). |
 | `AND/ui/social/instruments/StageInstrumentChip.kt` | Stage chip. |
-| `AND/ui/slots/SharingSlots.kt` | Bodies; `RootHost` hosts My instruments (its own state holder: open flag + notice), follows `services.auth.userId` → `store.setAccount(id)` then `sync()`; `openMyInstruments(notice)`. |
+| `AND/ui/slots/SharingSlots.kt` | Bodies; `RootHost` hosts My instruments (its own state holder: open flag + notice), follows `services.auth.userId` → `store.setAccount(id)` then `sync()`; `openMyInstruments(notice)`; `showsMyInstrumentsShortcut` returns true once the screen opens (until then Music home hides the shortcut). |
 | `AND/capture/upload/InstrumentSharingOptions.kt` | Complete from seams; you own it. |
 | Lines between `// --- sharing (instrument) ---` markers in `RecordingDraft.kt`, `RecordingDrafts.kt`, `CaptureControllerImpl.kt`, `UploadModels.kt`, `VideoUploader.kt` | Yours to fix if a test shows a fault. Nothing else in those files. |
 
@@ -1462,20 +1479,22 @@ Behaviour notes:
 - "Play this instrument" builds `PerformanceStart.Instrument(PlayInstrumentRequest(document, video.id, sound))`
   and hands it to `onStart`; the buttons are hidden when `onStart` is null (0.2).
 - My instruments' play button calls `navigator.playInstrument(request)` after closing the screen.
-- Icons: `Icons.Outlined.Adjust` (instrument), `Icons.Filled.AutoAwesome` (AI).
+- Icons: `StudioIcons.CircleCircle` (instrument; iOS `circle.circle`, the icon of the Music home
+  shortcut), `Icons.Filled.AutoAwesome` (AI; iOS `sparkles`).
 
 Unit tests:
 
 | Class | Proves |
 | --- | --- |
 | `AT/social/instruments/PostInstrumentSummaryTest` | `testFeedRowsCarryTheInstrumentChip`: decoding a feed row with the eight columns, absent without `has_instrument`, unknown kind → copy, defaults, the three credit lines, `remixLine`, `remixCountLine` (null, 0, 1, 7). |
+| `AT/social/instruments/MyInstrumentsApiTest` | From seams (5 tests): `origin` texts, `isEditable`, `Kind.from`, `contains`, the `Unavailable` default. |
 | `AT/social/instruments/PostInstrumentServiceTest` | With `fakeRest` (`AT/social/SocialTestSupport.kt`): the exact request paths and bodies of 1.4; missing row and null spec → "This post's instrument is no longer available."; a rejected file → the document error text; chain decoding. |
 | `AT/social/instruments/MyInstrumentsStoreTest` | With a fake remote and a temp directory: `testStoreSyncsToTheAccountAndKeepsRefusedInstrumentsOnDevice`, `testServerRowsThatDoNotLoadAreSkipped`, device items adopted on sign-in, account switch keeps each account's file, save twice does not duplicate, `hasSaved`, import of an identical document returns the kept one, `update` only for editable kinds, deletes sent once, newer `updated_at` wins unless edited locally, the 500 limit text, sync failure text and local data kept, result discarded when the account changed mid-sync, `setMine` publication, `origin` texts, `isDeviceOnly`. |
 | `AT/social/instruments/MyInstrumentsRemoteTest` | Request shapes; `42501` → refused; `23505` → uploaded. |
 | `AT/social/instruments/InstrumentEditorLogicTest` | `editedDocument` sets the five paths, rounds radii to 2 decimals, keeps unknown fields, result re-validates. |
 | `AT/social/instruments/PostInstrumentModelTest` | Button enablement (working, remixes off, already saved), save → kind `saved` with maker username (source username for a copy), remix → `remixCopy` kind `remixed`, messages, "Play this exactly" only with a sound setup and its locked label. |
 | `AT/capture/InstrumentPostPlumbingTest` | `testTheDraftKeepsTheInstrumentAndPostsItBesideTheSound`: draft round trip with `playedInstrument`; a draft whose instrument no longer loads still decodes (instrument null); `VideoPostFields.attach` (four fields; all omitted from JSON when nothing is shared; `instrument_ai_generated` only when true); `instrument_spec` is the document's `json` including unknown fields; the pending submission in the draft keeps the fields; `InstrumentSharingOptions` captions and `sharedInstrument`. |
-| `AT/ui/nav/InstrumentFlowTest` | With `NavigatorTestSupport`: running session → plays at once; no session and no sound → starts a session and plays when running; with a sound → `trySharedSound` path, `applySoundSetup` failure shows the alert and still plays; locked sound waits for the unlock and is dropped when the unlock is dismissed; `PerformanceStart.Instrument` routes to `playInstrument`; `openLink` asks the instrument-file hook first. (`testPlayingAPostInstrumentKeepsTheSoundAndIsCapturedForPosting`) |
+| `AT/ui/nav/InstrumentFlowTest` | With `NavigatorTestSupport`: running session → plays at once; no session and no sound → starts a session and plays when running; with a sound → `trySharedSound` path, `applySoundSetup` failure shows the alert and still plays; locked sound waits for the unlock and is dropped when the unlock is dismissed; a request whose session does not start waits for the next session (0.3); `PerformanceStart.Instrument` routes to `playInstrument`; `openLink` asks the instrument-file hook first. (`testPlayingAPostInstrumentKeepsTheSoundAndIsCapturedForPosting`) |
 | `AT/social/instruments/InstrumentFileOpenerTest` | URL acceptance, size limit, notice texts (logic class with injected reader). |
 
 Device checks to hand over:
@@ -1514,7 +1533,10 @@ Files:
 
 Saving and listing go through `MyInstrumentsApi.current` (3.7): `items` for the "My
 instruments" chip row, `addCreated`, `update`, `sync`, `syncError`. With sharing's store absent
-(`Unavailable`) the panel still makes and plays instruments; Save shows the returned error.
+(`Unavailable`) the panel still makes and plays instruments; Save shows the returned error
+(`MyInstrumentsApi.Unavailable.MESSAGE`). `update` returns nothing, as on iOS: after it or
+after a successful `addCreated` the panel shows "Saved to My instruments.", runs `sync()`
+and then shows `syncError` when there is one.
 Playing uses `engine.playInstrument(document, null)` directly (a session is already running).
 
 Unit tests (all with a fake `AIInstrumentBackend`; the instrument in fake responses is built
@@ -1553,13 +1575,21 @@ seams commit those shared files are **frozen**: a workstream that needs a change
 bodies so fakes keep compiling. No new `AppServices` constructor fields: each workstream builds
 its own holder lazily from `SocialServices.current`, `SharedPrefsStore(app)` and the app context.
 
+**State of this section.** The seams exist: the Seams agent checked every seam below against
+the Android code, created the stubs and edits, and rewrote this section to describe the code
+as it is on `android/1.0.3`. Where the first draft of a seam did not fit the code the design
+was changed; those changes are listed in 3.13. Every seam file starts with a comment naming its
+owner and what is real and what is a stub. At the seams commit the app behaves exactly like
+1.0.2: no instrument is installed, every slot draws nothing, remote values are the defaults.
+The final ownership table is 3.14.
+
 ### 3.1 File and package ownership
 
 New packages:
 
 | Package / files | Owner |
 | --- | --- |
-| `AND/instruments/**` except `surface/` (`InstrumentSpec.kt`, `InstrumentLayout.kt`, `InstrumentDocument.kt`, `InstrumentSurfaceGeometry.kt`, `InstrumentLibrary.kt`, `InstalledInstruments.kt`, `PlayInstrumentRequest.kt`) | format |
+| `AND/instruments/**` except `surface/` (`InstrumentSpec.kt`, `InstrumentLayout.kt`, `InstrumentJsonReader.kt`, `InstrumentDocument.kt`, `InstrumentSurfaceGeometry.kt`, `InstrumentLibrary.kt`, `InstalledInstruments.kt`, `PlayInstrumentRequest.kt`) | format |
 | `AND/engine/instruments/EngineInstruments.kt` | format |
 | `AND/ui/nav/InstrumentFlow.kt` | format |
 | `AND/app/launch/InstrumentsLaunch.kt` | format |
@@ -1569,12 +1599,17 @@ New packages:
 | `AND/remote/**`, `AND/ui/remote/**`, `AND/ui/slots/RemoteSlots.kt`, `AND/app/launch/RemoteLaunch.kt` | remote |
 | `AND/social/instruments/**`, `AND/ui/social/instruments/**`, `AND/ui/slots/SharingSlots.kt`, `AND/app/launch/SharingLaunch.kt`, `AND/social/model/PostInstrument.kt`, `AND/capture/upload/InstrumentSharingOptions.kt` | sharing |
 | `AND/ai/**`, `AND/ui/studio/ai/**`, `AND/ui/slots/AiSlots.kt`, `AND/app/launch/AiLaunch.kt` | ai |
-| Tests: `AT/instruments/**` (not `surface/`; includes the Seams smoke test), `AT/engine/EngineInstrumentsTest.kt`, `AT/engine/WheelRulesTouchTest.kt` | format |
+| Tests: `AT/instruments/**` (not `surface/`), `AT/engine/EngineInstrumentsTest.kt`, `AT/engine/WheelRulesTouchTest.kt`. Created by Seams, extended by format: `AT/instruments/SeamsSmokeTest.kt`, `AT/instruments/InstalledInstrumentsTest.kt`, `AT/engine/EngineInstrumentsTest.kt` | format |
 | Tests: `AT/instruments/surface/**`, `AT/ui/studio/instruments/**` | surfaces |
-| Tests: `AT/remote/**` | remote |
-| Tests: `AT/social/instruments/**`, `AT/capture/InstrumentPostPlumbingTest.kt`, `AT/ui/nav/InstrumentFlowTest.kt` (test only; the flow file is format's) | sharing |
+| Tests: `AT/remote/**`. Created by Seams, extended by remote: `AT/remote/RemoteKeysTest.kt` | remote |
+| Tests: `AT/social/instruments/**`, `AT/capture/InstrumentPostPlumbingTest.kt`, `AT/ui/nav/InstrumentFlowTest.kt` (test only; the flow file is format's). Created by Seams, extended by sharing: `AT/social/instruments/PostInstrumentSummaryTest.kt`, `AT/social/instruments/MyInstrumentsApiTest.kt`, `AT/capture/InstrumentPostPlumbingTest.kt`, `AT/ui/nav/InstrumentFlowTest.kt` | sharing |
 | Tests: `AT/ai/**` | ai |
 | Test support `AT/support/SharedFiles.kt` (repo-file lookup, created by Seams) | frozen |
+| Test support `AT/ui/nav/NavigatorTestSupport.kt` (1.0.2; Seams added `FakeSessionEngine.playedInstruments` and `routedWheelSound`) | frozen |
+
+A test file "created by Seams" already holds the tests for the logic the seams commit
+introduced (69 tests). Its owner adds the cases of section 2 to it and may reorganise it; nobody
+else edits it.
 
 Existing files:
 
@@ -1582,32 +1617,34 @@ Existing files:
 | --- | --- | --- |
 | `AND/app/AppServices.kt` | adds four launch-hook calls | frozen |
 | `AND/app/HandStrudelApplication.kt`, `AND/ui/MainActivity.kt` | none | frozen |
-| `AND/ui/HandStrudelApp.kt` | feed switch, placeholder text, `RemoteSlots.UpdateGate`, `SharingSlots.RootHost` | frozen |
+| `AND/ui/HandStrudelApp.kt` | feed switch (`feedAvailable`), the `FEED_PAUSED` text, `RemoteSlots.UpdateGate`, `SharingSlots.RootHost` | frozen |
 | `AND/ui/common/SocialUnavailable.kt` | adds `detail: String? = null` | frozen |
-| `AND/ui/nav/AppNavigator.kt`, `DefaultAppNavigator.kt` | `playInstrument`, `startSession(onRunning)`, `instruments` delegate, `openLink` hook | frozen |
+| `AND/ui/nav/AppNavigator.kt`, `DefaultAppNavigator.kt` | `playInstrument`, the `instruments` delegate and its three calls (3.4), `openLink` asks `LinkHooks.instrumentFile` first | frozen |
 | `AND/ui/social/feed/PerformanceStart.kt` | `Instrument` case and routing | frozen |
 | `AND/app/LinkHooks.kt` | `instrumentFile` hook | frozen |
 | `android/app/src/main/AndroidManifest.xml` | instrument-file intent filters | frozen |
 | `android/app/src/main/res/xml/file_paths.xml` | export path | frozen |
 | `android/app/build.gradle.kts` | version bump, `// --- instruments (assets) ---` block | format (that block only); rest frozen |
 | `AND/engine/StudioEngine.kt` | instrument members with defaults | frozen |
-| `AND/engine/HandStrudelEngine.kt` | delegate fields and calls (3.4) | format |
+| `AND/engine/HandStrudelEngine.kt` | delegate fields and calls (3.4) | format. Surfaces does not edit it: everything its sink and mode controller need is already `internal` or public (3.4) |
 | `AND/engine/modes/ChordMelodyModeController.kt`, `SoundFontModeController.kt`, `AND/engine/WheelTouch.kt`, `AND/models/**`, `core/**`, `android/core/**` | none | format |
 | `AND/ui/studio/overlays/ScaleWheelOverlay.kt`, `RadialWheelOverlay.kt`, `AND/ui/studio/common/WheelGeometry.kt`, `AND/ui/studio/onboarding/OnboardingOverlay.kt` | none | format |
-| `AND/ui/studio/stage/Stage.kt` | surface overlay, hidden melodic chrome, top-bar slots, panel slot | frozen |
-| `AND/ui/studio/sheet/PlayTab.kt`, `ControlSheet.kt`, `ControlSheetLogic.kt` | picker and toggle slots | frozen |
-| `AND/ui/studio/home/MusicHome.kt` (start overlay) | "Instruments" shortcut | frozen |
+| `AND/ui/studio/stage/Stage.kt` | surface slot, hidden melodic chrome, `TopBar(trailing = …)` with the two top-bar slots, panel slot | frozen |
+| `AND/ui/studio/sheet/PlayTab.kt` | section, picker and toggle slots; the PERFORMANCE panel also shows with a surface instrument | frozen |
+| `AND/ui/studio/sheet/ControlSheet.kt`, `ControlSheetLogic.kt` | none | frozen |
+| `AND/ui/studio/home/MusicHome.kt` (start overlay) | "Instruments" shortcut, shown when `SharingSlots.showsMyInstrumentsShortcut` | frozen |
 | `AND/ui/capture/StageOverlays.kt`, `StageBottomControls.kt`, `DraftEditor.kt` | none | frozen |
 | `AND/ui/capture/PostComposerSheet.kt` | sharing state, slot, post arguments | frozen |
 | `AND/capture/CaptureControllerImpl.kt`, `capture/drafts/RecordingDraft.kt`, `RecordingDrafts.kt`, `capture/upload/UploadModels.kt`, `VideoUploader.kt` | instrument plumbing (3.6) | frozen; sharing owns only the lines between `// --- sharing (instrument) ---` markers |
 | `AND/social/model/Video.kt` | eight columns and `postInstrument` | frozen |
+| `AT/ui/nav/NavigatorTestSupport.kt` | `FakeSessionEngine` records `playInstrument(document, sourceVideoId)` and `routeWheelSound` | frozen |
 | `AND/social/data/FeedService.kt` | `PAGE_SIZE` reads the remote seam | frozen |
 | `AND/ui/social/feed/FeedCell.kt`, `FeedTab.kt`, `CreatorVideoSheet.kt` | chip slot, sheet host | frozen |
 | `AND/ui/store/StoreScreen.kt`, `StoreScreenLogic.kt` (store screens) | none | remote (Pro card only) |
 | `AND/store/**`, `AND/social/SupabaseProvider.kt`, `AND/social/data/SupabaseRest.kt`, `AND/social/AuthSession.kt`, `AND/app/AppAnalytics.kt`, `AND/app/Funnel.kt` | none | frozen (nobody needs them changed) |
 | Strings | Kotlin literals in each owner's files; no shared strings file exists | each owner |
 | `supabase/**`, `shared/**`, `scripts/**` | none | remote, only if unavoidable (1.3) |
-| `docs/android-1.0.3-parity.md` (this spec, committed by Seams) | adds | integrator |
+| `docs/android-1.0.3-parity.md` (this spec, committed by Seams) | adds; section 3 rewritten to match the code | integrator |
 
 ### 3.2 Seam A: instrument model types and the installed-instruments store
 
@@ -1619,11 +1656,12 @@ so no workstream redefines a type. What is real and what is a stub at the seams 
 
 | File | Real at seams | Stub at seams (format fills) |
 | --- | --- | --- |
-| `InstrumentSpec.kt` | all types, kotlinx coding (decode and encode, both formats), `load`, format-1 `validated()` (id, name, description, three clamps), `rounded`, derived properties, `WheelRules` | calls `layout.validated()` (stub) for format 2 |
-| `InstrumentLayout.kt` | all types, enums with their JSON names, ranges, zone helpers, coding | `validated()` returns `Validation.Accepted(this, emptyList())` |
-| `InstrumentDocument.kt` | everything in 1.2 "InstrumentDocument", `PostedInstrument`, serializers | none |
-| `InstrumentSurfaceGeometry.kt` | `ZoneShape`, `InstrumentHit`, constants, class and method signatures | `shape` returns the whole rect, `hit` returns null, `hasOverlappingZones` false, `capacity` `Int.MAX_VALUE`, `bandedExtent` 0.0 |
-| `InstrumentLibrary.kt` | `scaleWheel`, `splitWheel` code fallbacks; `all` = those two | reading the bundled assets |
+| `InstrumentSpec.kt` | all types, JSON coding (`decode` and `toJson`, both formats), `load`, format-1 `validated()` (id, name, description, three clamps), `rounded`, derived properties, `InstrumentWheelGeometry`, `WheelRules` | calls `layout.validated()` (stub) for format 2 |
+| `InstrumentLayout.kt` | all types, enums with their JSON names (`raw`), ranges, zone helpers, coding | `validated()` returns `Validation.Accepted(this, emptyList())` |
+| `InstrumentJsonReader.kt` | the JSON reading rules of Swift's `JSONDecoder` that the two files above share (see "Decoding rules" below) | none |
+| `InstrumentDocument.kt` | everything in 1.2 "InstrumentDocument", `PostedInstrument`, `InstrumentDocumentSerializer`, `LenientPostedInstrumentSerializer` | none |
+| `InstrumentSurfaceGeometry.kt` | `ZoneShape`, `InstrumentHit`, constants, class and method signatures | `shape` returns the whole play area, `hit` returns null, `contains` / `overlaps` / `hasOverlappingZones` false, `capacity` `Int.MAX_VALUE`, `bandedExtent` 0.0, `octaveBand` 0, `value` 0.0, `expanded` and `envelope` unchanged; `bounds`, `anchorX/Y` and `minimumSide` are exact only for `Rect` |
+| `InstrumentLibrary.kt` | `scaleWheel`, `splitWheel` code fallbacks; `all` = those two; `installFrom(sources)` (load, drop rejected files, the iOS sort, publish) | `install(context)` does nothing: format lists `ASSET_DIRECTORY`, reads each `.json` file and calls `installFrom` |
 | `InstalledInstruments.kt`, `PlayInstrumentRequest.kt` | complete | none |
 
 Signatures (package `com.handstrudel.instruments`):
@@ -1647,24 +1685,36 @@ data class InstrumentSpec(
     val surface: SplitWheel, val chords: Chords, val notes: Notes,
     val layout: InstrumentLayout? = null,
 ) {
-    data class SplitWheel(val radius: Double, val restRadius: Double, val octaveBandRadius: Double)
-    enum class Side { LEFT, RIGHT }                                   // "left" | "right"
+    data class SplitWheel(val radius: Double, val restRadius: Double, val octaveBandRadius: Double) {
+        companion object {
+            const val TYPE = "split_wheel"
+            val RADIUS_RANGE = 0.7..1.0; val REST_RADIUS_RANGE = 0.2..0.5
+            const val OCTAVE_BAND_RADIUS_MAX = 0.92; const val OCTAVE_BAND_RADIUS_MIN = 0.6
+            const val MINIMUM_BASE_BAND = 0.25
+            val UNUSED: SplitWheel                                       // iOS `unusedWheel`: 1.0 / 0.36 / 0.8
+        }
+    }
+    enum class Side(val raw: String) { LEFT("left"), RIGHT("right") }
     data class Chords(val side: Side)
-    enum class NoteSource { SCALE_ONE_OCTAVE, CHORD_TONES_THREE_OCTAVES }  // snake_case in JSON
+    enum class NoteSource(val raw: String) { SCALE_ONE_OCTAVE("scale_one_octave"), CHORD_TONES_THREE_OCTAVES("chord_tones_three_octaves") }
     data class Notes(val source: NoteSource, val octaveBand: Boolean, val highlightChordTones: Boolean? = null)
 
     val isBuiltIn: Boolean; val isAIGenerated: Boolean; val isSurfaceInstrument: Boolean
     val surfaceType: String; val baseMode: StudioMode; val rules: WheelRules
     fun validated(): Loaded
-    fun toJson(): JsonObject
+    fun toJson(): JsonObject                                              // iOS `encode(to:)`
 
-    data class Loaded(val spec: InstrumentSpec?, val issues: List<InstrumentIssue>)
+    data class Loaded(val spec: InstrumentSpec?, val issues: List<InstrumentIssue>) { val accepted: Boolean }
     companion object {
         const val FORMAT_NAME = "handstrudel.instrument"; const val FORMAT_VERSION = 2
         val SUPPORTED_VERSIONS = 1..2
         const val NAME_LIMIT = 40; const val DESCRIPTION_LIMIT = 200; const val BYTE_LIMIT = 16 * 1024
         fun load(bytes: ByteArray): Loaded
-        fun rounded(value: Double): Double
+        internal fun decode(json: JsonObject): InstrumentSpec             // iOS `init(from:)`; throws InstrumentDecodeException
+        fun isValidId(id: String): Boolean
+        fun trim(text: String, limit: Int): String                        // trim, cut to `limit` graphemes, trim
+        fun clamp(value: Double, range: ClosedFloatingPointRange<Double>): Double
+        fun rounded(value: Double): Double                                // six decimals, half away from zero
     }
 }
 
@@ -1681,7 +1731,8 @@ data class WheelRules(
     val chordNameSuffix: String
     fun chordTones(key: MusicKey, scale: ScaleSelection, degree: Int): List<Int>
     fun noteLanes(key: MusicKey, scale: ScaleSelection, chordDegree: Int): List<Int>
-    fun chordToneLanes(key: MusicKey, scale: ScaleSelection, chordDegree: Int): Set<Int>
+    /** Indexes of [lanes] (the result of `noteLanes`) that belong to the held chord; empty when highlighting is off. */
+    fun chordToneLanes(key: MusicKey, scale: ScaleSelection, chordDegree: Int, lanes: List<Int>): Set<Int>
 }
 
 data class InstrumentLayout(val surface: Surface, val zones: List<Zone>,
@@ -1689,22 +1740,31 @@ data class InstrumentLayout(val surface: Surface, val zones: List<Zone>,
     // Surface, SurfaceType, Orientation, Motion, Frame, Hand, Behavior, Axis, PadShape, Drum,
     // Expression, Zone, Role, Gestures, Play, GestureExpression, GestureHand, GestureInput,
     // Visuals, Palette, Shape, Effect, Labels: fields and JSON names exactly as in 1.2.
+    // Every enum carries its JSON name as `raw`. The ranges and limits are companion constants
+    // (`Surface.ROWS_RANGE`, `Zone.DEGREE_RANGE`, `Zone.LABEL_LIMIT`, `Gestures.EXPRESSION_LIMIT`, …).
     sealed interface Validation {
         data class Accepted(val layout: InstrumentLayout, val issues: List<InstrumentIssue>) : Validation
         data class Rejected(val issue: InstrumentIssue) : Validation
     }
     fun validated(): Validation
-    companion object { const val MAXIMUM_ZONES_PER_HAND = 16 }
+    fun toJson(): JsonObject                                              // the four top-level fields
+    companion object {
+        const val MAXIMUM_ZONES_PER_HAND = 16
+        internal fun decode(json: JsonObject): InstrumentLayout           // from the instrument's top-level object
+    }
 }
 
 class InstrumentLoadException(val issue: InstrumentIssue?) : Exception(/* message per 1.2 */)
 
+@Serializable(with = InstrumentDocumentSerializer::class)
 class InstrumentDocument private constructor(val json: JsonObject, val spec: InstrumentSpec) {
     val data: ByteArray; val name: String; val isAIGenerated: Boolean
     fun remixCopy(suffix: String = UUID.randomUUID().toString().take(6).lowercase()): InstrumentDocument
-    fun setting(path: String, value: JsonElement): InstrumentDocument
+    fun edited(change: (MutableMap<String, JsonElement>) -> Unit): InstrumentDocument   // iOS `edited(_:)`; throws
+    fun setting(path: List<String>, value: JsonElement): InstrumentDocument             // iOS `setting(_:to:)`; throws
+    fun setting(path: String, value: JsonElement): InstrumentDocument                   // dotted: "surface.rest_radius"
     fun exportFile(directory: File): File
-    override fun equals(other: Any?): Boolean   // json equality
+    override fun equals(other: Any?): Boolean   // json equality, numbers by value
     companion object {
         const val FILE_EXTENSION = "handstrudel-instrument"
         const val MIME_TYPE = "application/vnd.handstrudel.instrument+json"
@@ -1716,8 +1776,14 @@ class InstrumentDocument private constructor(val json: JsonObject, val spec: Ins
     }
 }
 
+/** An `InstrumentDocument` as its JSON object. Decoding validates; a rejected file fails the decode. */
+object InstrumentDocumentSerializer : KSerializer<InstrumentDocument>
+
 /** Serialised as { "document": <json object>, "sourceVideoId": "<uuid>" }. */
 @Serializable data class PostedInstrument(val document: InstrumentDocument, val sourceVideoId: UUID? = null)
+
+/** A stored `PostedInstrument` that may no longer load: decodes to null instead of failing its holder (the draft, 3.6). */
+object LenientPostedInstrumentSerializer : KSerializer<PostedInstrument?>
 
 /** iOS `PlayInstrumentRequest`. */
 data class PlayInstrumentRequest(val document: InstrumentDocument, val sourceVideoId: UUID? = null, val sound: SoundSetup? = null)
@@ -1737,19 +1803,48 @@ object InstalledInstruments {
     val all: StateFlow<List<InstrumentSpec>>
     fun setCatalog(instruments: List<InstrumentSpec>)    // caller: remote only
     fun setMine(items: List<KeptInstrument>)             // caller: sharing only
+    internal fun libraryChanged()                        // caller: InstrumentLibrary only
+    internal fun merge(bundled: List<InstrumentSpec>, catalog: List<InstrumentSpec>): List<InstrumentSpec>  // iOS `InstrumentCatalog.merge`
 }
 
 object InstrumentLibrary {
     const val SCALE_WHEEL_ID = "builtin.scale-wheel"; const val SPLIT_WHEEL_ID = "builtin.split-wheel"
-    val scaleWheel: InstrumentSpec; val splitWheel: InstrumentSpec
+    const val ASSET_DIRECTORY = "instruments/library"
+    val scaleWheel: InstrumentSpec; val splitWheel: InstrumentSpec    // the bundled file, else the code fallback
     val all: List<InstrumentSpec>
-    /** Reads `assets/instruments/library/*.json`. Called once from `InstrumentsLaunch.start`. */
+    fun builtIn(id: String): InstrumentSpec?
+    /** Reads `assets/instruments/library/*.json`. Called once from `InstrumentsLaunch.start`. Stub at seams. */
     fun install(context: Context)
+    /** iOS `loadAll`: load, drop rejected files, sort (built-in, wheels before surfaces, name), publish. */
+    internal fun installFrom(sources: List<ByteArray>)
+    internal fun resetForTests()
 }
 ```
 
 Defaults when nothing is installed: `catalog` and `mine` are empty, `all` is the two built-in
-wheels (plus the bundled library once format loads it).
+wheels (plus the bundled library once format loads it). `InstalledInstruments.all` follows the
+library: `InstrumentLibrary.installFrom` calls `libraryChanged()`. Both objects are
+process-wide, so a test that touches either restores it afterwards
+(`InstrumentLibrary.resetForTests()`, `setCatalog(emptyList())`, `setMine(emptyList())`).
+
+**Decoding rules** (`InstrumentJsonReader.kt`, taken from Swift's `JSONDecoder` as the iOS
+loader uses it; pinned by `SeamsSmokeTest` and the shared fixtures):
+- A missing key and JSON `null` are both "absent". A value of the wrong type, or a name outside
+  an enum's vocabulary, fails the whole decode and the loader reports `malformed`. Unknown keys
+  are ignored.
+- An integer field accepts any JSON number with a whole value (`2`, `2.0`, `2e0`) and fails on a
+  fraction.
+- The header is read first: a `format` or `format_version` of the **wrong type** is `malformed`;
+  a **missing** `format` (or another name) is `unsupported_format`; a missing or out-of-range
+  `format_version` is `unsupported_version`.
+- Doubles are written the way Swift's `JSONEncoder` writes them: a whole value has no fraction
+  (`1`, not `1.0`).
+- `InstrumentDocument` holds numbers **by value**, like iOS's `InstrumentJSON`: `1` and `1.0`
+  are the same document, `0.50` equals `0.5`. `data` is compact JSON with sorted keys.
+- `InstrumentDocument.importBytes` rejects bytes that are not JSON as `malformed`, with the
+  loader's text (iOS shows a system decoding error there; see 0.2).
+- Kotlin block comments nest: never write a slash followed by a star inside a comment in these
+  files (a path pattern such as "every `.json` file of `library/`" must be worded like this).
 
 `InstrumentSurfaceGeometry` (format implements, surfaces and the loader call):
 
@@ -1821,11 +1916,20 @@ object RemoteKeys {
     fun publish(values: RemoteValues)
     /** Remote only; called from `RemoteLaunch.start` before anything reads `launchFeedPageSize`. */
     fun setLaunchFeedPageSize(provider: () -> Int)
+    /** Tests only: back to the defaults, with the launch page size unread. */
+    internal fun resetForTests()
 }
 ```
 
 Until remote calls `publish`, every reader sees the defaults above: feed on, page size 10,
 built-in Pro copy, no update prompt, surfaces picker hidden in release builds, AI off.
+
+`launchFeedPageSize` asks the provider on its **first read** and keeps the answer for the life
+of the process. A provider that throws or answers 0 or less gives 10. `setLaunchFeedPageSize`
+is ignored once the value has been read, and `publish` never changes it. `RemoteKeysTest`
+checks the defaults against `shared/remote-config/keys.json` and these rules; a test that sets
+either calls `RemoteKeys.resetForTests()` before and after, because other tests read
+`FeedService.PAGE_SIZE` in the same process.
 
 ### 3.4 Seam C: play this instrument on stage
 
@@ -1859,34 +1963,63 @@ val instrumentForPosting: PostedInstrument? get() = null
 val instrumentSurface: InstrumentSurfacePlayer? get() = null
 ```
 
-`AND/engine/instruments/EngineInstruments.kt` (format; the Seams agent writes the state logic
-of 1.1 "Engine behaviour" in full, format connects the wheel manager):
+`AND/engine/instruments/EngineInstruments.kt` (format; the Seams agent wrote the state logic
+of 1.1 "Engine behaviour" in full, format connects the wheel manager). It talks to the engine
+through a small `Host` interface instead of holding `HandStrudelEngine`, because the engine
+needs an Android `Context` and the native core and so cannot be built in a JVM test; with a
+fake `Host` the rules are tested directly (`AT/engine/EngineInstrumentsTest`):
 
 ```kotlin
-internal class EngineInstruments(private val engine: HandStrudelEngine) {
+internal class EngineInstruments(private val host: Host) {
+    interface Host {
+        val currentMode: StudioMode
+        fun switchMode(mode: StudioMode)             // the engine's `switchMode`, which calls `clearForModeSwitch`
+        fun setUseSoundFont(mode: StudioMode, enabled: Boolean)
+        val key: MusicKey
+        val scale: ScaleSelection
+        val progressionDegrees: List<Int>            // `chordMelodyProgression.degrees`
+        val surface: InstrumentSurfacePlayer
+        val sink: InstrumentSoundSink
+    }
     val custom: StateFlow<InstrumentSpec?>
     var source: PostedInstrument?; private set
+    val musicContext: InstrumentMusicContext         // key, scale, progression; never a voicing (triads)
     fun play(instrument: InstrumentSpec)
     fun play(document: InstrumentDocument, sourceVideoId: UUID?)
-    fun routeWheelSound(useSoundFont: Boolean)
+    fun routeWheelSound(useSoundFont: Boolean)       // `setUseSoundFont(mode, …)` in SCALE or SPLIT, else nothing
     val forPosting: PostedInstrument?
-    /** Called by `HandStrudelEngine.switchMode` after the mode changed. */
-    fun onModeSwitched()
-    val musicContext: InstrumentMusicContext
+    /** iOS `switchMode`'s three lines: `customInstrument = nil`, `instrumentSurface.load(nil)`, `customInstrumentSource = nil`. */
+    fun clearForModeSwitch()
 }
 ```
 
-Edits the Seams agent makes in `AND/engine/HandStrudelEngine.kt` (then the file is format's):
-- fields `internal val instruments = EngineInstruments(this)`,
-  `override val instrumentSurface = InstrumentSurfacePlayer()`,
-  `private val instrumentSurfaceMode = InstrumentSurfaceModeController()`
-- overrides of the six members above delegating to `instruments`
-- `activeMode`: after the `LEARN` case, `if (surfaceInstrument != null) instrumentSurfaceMode`
+Edits the Seams agent made in `AND/engine/HandStrudelEngine.kt` (the file is format's from now on):
+- fields `override val instrumentSurface = InstrumentSurfacePlayer()`,
+  `private val instrumentSink: InstrumentSoundSink = EngineInstrumentSink(this)`,
+  `private val instrumentSurfaceMode = InstrumentSurfaceModeController()`,
+  `internal val instruments = EngineInstruments(object : EngineInstruments.Host { … })`
+- overrides of `customInstrument`, both `playInstrument`, `routeWheelSound` and
+  `instrumentForPosting` delegating to `instruments` (the other members keep their interface
+  defaults)
+- `activeMode`: `LEARN` → `learnMode`; else a surface instrument → `instrumentSurfaceMode`; else
+  the mode's own controller (the former body, now `private val modeController`)
 - `silenceAll()`: `instrumentSurface.releaseAll()`
-- `switchMode(...)`: `instruments.onModeSwitched()` right after `_mode.value = mode`
+- `switchMode(...)`: `instruments.clearForModeSwitch()` after `silenceAll()` and `clearTouches()`
+  and **before** `_mode.value = mode`, the order of iOS `switchMode`
   (`EngineInstruments.play` sets the custom instrument **after** calling `switchMode`)
-- `tick()`: the guard `if (!strudel.isReady && mode !is SoundFontModeController) return` also
-  lets `instrumentSurfaceMode` through (it can voice through the sampler)
+
+Not changed, like iOS: `tick()` keeps its guard
+`if (!strudel.isReady && mode !is SoundFontModeController) return` (iOS:
+`guard strudelBridge.isReady || mode is SoundFontModeController`), so a surface instrument's
+hand play waits for the Strudel engine even when it voices through the sampler; and `stop()`
+does not clear the custom instrument (it is cleared by the next mode switch, and a session start
+without a posted sound switches to Scale mode).
+
+Surfaces works only in its own files. Everything the iOS sink and mode controller use already
+exists on `HandStrudelEngine` as `internal` or public: `soundFont`, `strudel`, `haptics`,
+`smoothed`, `currentHands`, `lastGridNote`, `lastDrumHit`, `elapsed()`,
+`evaluateDrumLoopsIfChanged`, `noteCapture`, `selectedWaveform`, `scaleUseSoundFont`, `cameraAspect`.
+The Android engine has no loop recorder and no jam session (see the last list of this document).
 
 Surfaces' types the engine needs, created by Seams as stubs in surfaces' files:
 
@@ -1927,6 +2060,13 @@ internal class EngineInstrumentSink(private val engine: HandStrudelEngine) : Ins
 internal class InstrumentSurfaceModeController : ModeController { override fun tick(engine: HandStrudelEngine) {} }
 ```
 
+The `InstrumentSurfacePlayer` stub is not empty: `load(instrument)` keeps the instrument (only
+one with a `layout`) and clears the published state, `releaseAll()` clears `activeZones` and
+`latchedZones`, and `context` starts as C major, I–V–vi–IV. `begin`, `move`, `end`,
+`setPlayRect` and `setExpression` do nothing until surfaces ports the player. Surfaces keeps
+the member signatures: the engine and `EngineInstruments` call `sink`, `context`, `load` and
+`releaseAll`.
+
 Navigator (the app-level entry sharing and ai call). Added to `AppNavigator`:
 
 ```kotlin
@@ -1937,19 +2077,23 @@ fun playInstrument(request: PlayInstrumentRequest) = Unit
 `PerformanceStart` gains `data class Instrument(val request: PlayInstrumentRequest) : PerformanceStart`
 and `AppNavigator.start` routes it to `playInstrument(request)`.
 
-`AND/ui/nav/InstrumentFlow.kt` (the Seams agent writes it complete; owner format):
+`AND/ui/nav/InstrumentFlow.kt` (the Seams agent wrote it complete; owner format):
 
 ```kotlin
 class InstrumentFlow(private val navigator: DefaultAppNavigator, private val services: AppServices, private val scope: CoroutineScope) {
-    fun play(request: PlayInstrumentRequest) {
+    /** iOS `pendingInstrument`: cleared when it plays and by `dropPending()`, and by nothing else. */
+    private var pending: PlayInstrumentRequest? = null
+
+    fun play(request: PlayInstrumentRequest) {             // iOS `openInstrument`
         navigator.dismissSheet()
-        val engine = services.engine
-        if (engine.isRunning.value) return playNow(request)
+        if (services.engine.isRunning.value) return playNow(request)
+        pending = request
         val sound = request.sound
-        if (sound != null) navigator.trySharedSound(sound) { playNow(request) }
-        else navigator.startSession { playNow(request) }
+        if (sound != null) navigator.trySharedSound(sound) else navigator.startSession()
     }
-    internal fun playNow(request: PlayInstrumentRequest) {
+    internal fun onSessionRunning() { val request = pending ?: return; pending = null; playNow(request) }
+    internal fun dropPending() { pending = null }
+    internal fun playNow(request: PlayInstrumentRequest) {  // iOS `playInstrument`
         val engine = services.engine
         val sound = request.sound?.takeIf { engine.applySoundSetup(it, services.store) }
         if (request.sound != null && sound == null)
@@ -1960,21 +2104,38 @@ class InstrumentFlow(private val navigator: DefaultAppNavigator, private val ser
 }
 ```
 
-`DefaultAppNavigator` gets `internal val instruments = InstrumentFlow(this, services, scope)`,
-`override fun playInstrument(request) = instruments.play(request)`, and
+`DefaultAppNavigator` got `internal val instruments = InstrumentFlow(this, services, scope)`,
+`override fun playInstrument(request) = instruments.play(request)`, and three calls:
 
-```kotlin
-/** A normal session start that runs [onRunning] once the session is up (iOS `pendingInstrument` without a sound). */
-internal fun startSession(onRunning: () -> Unit) {
-    pendingOnRunning = onRunning
-    openingSharedSound = true
-    try { startSession() } finally { openingSharedSound = false }
-    if (!_startingSession.value && !services.engine.isRunning.value) pendingOnRunning = null
-}
-```
+- the `isRunning` collector, when a session comes up: the waiting lesson or reply action
+  first, then `instruments.onSessionRunning()` (the order of iOS `onChange(of: engine.isRunning)`)
+- `trySharedSound(setup)`, where it refuses because a session is running or starting:
+  `instruments.dropPending()`
+- `dropPendingAction()` (the unlock screen closed with the sound still locked):
+  `instruments.dropPending()`
 
-The existing pending-action rules then apply unchanged (dropped when the session does not
-start; kept while an unlock screen is up).
+The waiting instrument is kept **apart** from the navigator's one waiting action
+(`pendingOnRunning`, iOS `pendingLearn` / `pendingReply`), because iOS clears
+`pendingInstrument` in fewer places than the other two. The rules, all in
+`AT/ui/nav/InstrumentFlowTest`:
+
+- With a session **running**, the instrument plays at once. A request with a sound applies it
+  first; a sound that cannot be applied (unavailable, or it needs Pro) shows
+  `SETUP_UNAVAILABLE` and the instrument still plays, with no unlock offer (iOS `playInstrument`).
+- With a session **starting**, a request without a sound joins that start and plays when it is
+  running; a request with a sound gets `CLOSE_SESSION_FIRST` and is dropped (iOS the same).
+- A sound that needs Pro: the unlock screen is offered and the request waits. Bought: the
+  session opens with the sound and the instrument plays. Closed still locked: dropped.
+- A session that **does not start** (the sound cannot be opened, an engine error, the 20 s
+  watchdog): the request **stays** and plays in the next session the player opens, whatever
+  that session was opened for. This is the iOS oddity of 0.3, ported as it is. A newer request
+  replaces the waiting one.
+
+`AT/ui/nav/NavigatorTestSupport.kt`: `FakeSessionEngine` gained `playedInstruments`
+(the arguments of `playInstrument(document, sourceVideoId)`) and `routedWheelSound`; both calls
+are still listed in `calls`. `engine.customInstrument` answers null on that fake (it is a
+`java.lang.reflect.Proxy`, and interface defaults go through its handler), so navigator code must
+not read it.
 
 ### 3.5 Seam D: the instrument picker and the stage
 
@@ -2018,74 +2179,124 @@ object AiSlots {
 Edits the Seams agent makes:
 
 `AND/ui/studio/stage/Stage.kt`
-- `val custom by engine.customInstrument.collectAsState()`; `val surface = custom?.takeIf { it.isSurfaceInstrument }`
-- `val melodicActive = mode.isMelodicFamily && surface == null`
-- mode overlays: `if (surface != null) InstrumentSlots.Surface(enabled = touchEnabled, Modifier.fillMaxSize()) else when (mode) { … }`
-- `var showMakeInstrument by remember { mutableStateOf(false) }`; `val canMake = AiSlots.canMakeInstrument()`
-- `TopBar`: before the Presets button, `SharingSlots.StageInstrumentChip()` then
-  `AiSlots.MakeInstrumentButton(showMakeInstrument, { showMakeInstrument = !showMakeInstrument })`
-  (pass them in as a `trailing: @Composable () -> Unit` parameter)
-- bottom: `if (showMakeInstrument && canMake) AiSlots.MakeInstrumentPanel({ showMakeInstrument = false }, Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) else` the existing `CaptureEntryPoints.StageBottomControls(...)` box
+- `val customInstrument by engine.customInstrument.collectAsState()`;
+  `val surfaceInstrument = customInstrument?.takeIf { it.isSurfaceInstrument }`
+- `val melodicActive = mode.isMelodicFamily && surfaceInstrument == null`. The melodic touch
+  layer, the chrome-hiding tap layer, the code pill, the note badge and the beat ring all hang
+  on `melodicActive`, which covers the three iOS `surfaceInstrument == nil` conditions.
+- mode overlays: the `when (mode) { … }` block is untouched; right after it
+  `if (surfaceInstrument != null) InstrumentSlots.Surface(enabled = touchEnabled, modifier = Modifier.fillMaxSize())`.
+  A surface instrument always runs in Melodic mode, which has no overlay of its own, so nothing
+  is drawn under the surface (iOS composes `InstrumentSurfaceView` the same way, after the mode
+  overlays).
+- `var showMakeInstrument by remember { mutableStateOf(false) }`; `val canMakeInstrument = AiSlots.canMakeInstrument()`
+- `TopBar` gained `trailing: @Composable RowScope.() -> Unit = {}`, called right before the
+  Presets button. The stage passes
+  `SharingSlots.StageInstrumentChip(Modifier.padding(end = 8.dp))` then
+  `AiSlots.MakeInstrumentButton(open = showMakeInstrument, onToggle = { showMakeInstrument = !showMakeInstrument }, modifier = Modifier.padding(end = 8.dp))`.
+  Each slot applies the modifier to what it draws, so an empty slot leaves no gap.
+- bottom: `if (showMakeInstrument && canMakeInstrument) AiSlots.MakeInstrumentPanel(onClose = { showMakeInstrument = false }, modifier = Modifier.padding(horizontal = 12.dp).padding(bottom = 12.dp)) else` the existing `CaptureEntryPoints.StageBottomControls(...)` box
 
 `AND/ui/studio/sheet/PlayTab.kt`
-- the PERFORMANCE panel shows when `ControlSheetLogic.hasModeContextControls(mode) || surface != null`
+- `val customInstrument by engine.customInstrument.collectAsState()`;
+  `val onSurface = customInstrument?.isSurfaceInstrument == true`
+- the PERFORMANCE panel shows when `ControlSheetLogic.hasModeContextControls(mode) || onSurface`
+  (iOS `hasModeContextControls`: `default: engine.surfaceInstrument != nil`).
+  `ControlSheetLogic.kt` itself is not changed.
 - `ModeSection`: first child `InstrumentSlots.SurfaceSection()`; in the
   `CHORD_MELODY, RADIAL, SPLIT, SCALE` branch, between the "Swap hands (right = chords)" toggle
   and the "Auto-strum (re-articulate on each beat)" toggle:
   `InstrumentSlots.WheelFilePicker(mode)` then `AiSlots.ForceToggle()`
 
+Slots read what they need from `LocalAppServices` (the engine, `capture.state`), `LocalAppNavigator`
+and their owner's holder; none takes the engine as a parameter. With a fake engine built on
+`java.lang.reflect.Proxy`, `engine.customInstrument` is null, so these two composables are only
+for the real engine (no JVM test composes them).
+
 ### 3.6 Seam E: the instrument on a take (composer and uploader)
 
-Owner: sharing. Capture honours it. The Seams agent does all the plumbing; sharing fills the
-slot body and writes the tests.
+Owner: sharing. Capture honours it. The Seams agent did all the plumbing; sharing fills the
+slot body. `AT/capture/InstrumentPostPlumbingTest` (created by Seams, sharing's from now on)
+covers the draft, the four upload fields and the option texts.
 
 ```kotlin
 // AND/capture/upload/InstrumentSharingOptions.kt (iOS PostSharingOptions.shareInstrument / allowRemixes)
 data class InstrumentSharingOptions(val shareInstrument: Boolean = true, val allowRemixes: Boolean = true) {
     fun sharedInstrument(played: PostedInstrument?): PostedInstrument? = if (shareInstrument) played else null
-    val caption: String   // the three texts in 1.4
+    val caption: String   // NOT_SHARED, else REMIXABLE or PLAY_ONLY
+    companion object {
+        const val REMIXABLE = "Viewers can play, save and remix this instrument, with credit to you."
+        const val PLAY_ONLY = "Viewers can play this instrument but not save or remix it."
+        const val NOT_SHARED = "Your instrument won't be shared."
+        fun shareLabel(played: PostedInstrument): String = "Share instrument: ${played.document.name}"
+        const val ALLOW_REMIXES_LABEL = "Allow remixes"
+    }
 }
 ```
 
-- `RecordingDraft`: `val playedInstrument: PostedInstrument? = null`, decoded leniently (an
-  instrument that no longer loads becomes null).
+The slot body takes the two switch labels from `shareLabel` and `ALLOW_REMIXES_LABEL`, so every
+text of the composer's instrument rows lives in one tested place.
+
+- `RecordingDraft`:
+  `@Serializable(with = LenientPostedInstrumentSerializer::class) val playedInstrument: PostedInstrument? = null`.
+  Omitted from `draft.json` when null. Read leniently: a stored instrument this version can no
+  longer load becomes null and the draft keeps its title, sound, notes and reply target (0.2).
 - `RecordingDrafts.begin(…, replyTo: ReplyTarget? = null, playedInstrument: PostedInstrument? = null)`.
-- `CaptureControllerImpl.startRecording`: passes `playedInstrument = engine.instrumentForPosting`.
+- `CaptureControllerImpl.startRecording`:
+  `drafts.begin(…, replyTo = navigator?.replyTarget?.value, playedInstrument = engine.instrumentForPosting)`.
 - `VideoPostFields`: `@SerialName("instrument_spec") val instrumentSpec: JsonObject? = null`,
   `@SerialName("instrument_source_id") val instrumentSourceId: UUID? = null` (UuidSerializer),
   `@SerialName("instrument_remixes_allowed") val instrumentRemixesAllowed: Boolean? = null`,
   `@SerialName("instrument_ai_generated") val instrumentAiGenerated: Boolean? = null`, and
-  `fun attach(played: PostedInstrument?, allowRemixes: Boolean): VideoPostFields` (1.4).
-  `UploadJson` has `explicitNulls = false`, so nulls are omitted.
+  `fun attach(played: PostedInstrument?, allowRemixes: Boolean): VideoPostFields` (1.4): the
+  document's `json`, its source post, `allowRemixes` only with an instrument, the AI flag only
+  when true. `UploadJson` has `explicitNulls = false`, so nulls are omitted.
 - `VideoUploader.post(…, noteTrack: NoteTrack? = null, playedInstrument: PostedInstrument? = null, allowRemixes: Boolean = true, onScreeningStarted: () -> Unit = {})`:
   `fields = VideoPostFields(…).attach(playedInstrument, allowRemixes)`.
-- `CaptureControllerImpl.post(…, noteTrack: NoteTrack? = null, playedInstrument: PostedInstrument? = null, allowRemixes: Boolean = true, onLeave: () -> Unit)`.
-- `PostComposerSheet`: `var instrumentSharing by remember { mutableStateOf(InstrumentSharingOptions()) }`;
-  `val played = stored?.playedInstrument ?: draft.playedInstrument`; after
-  `GrowthSlots.PostAsReplyToggle(…)` and before "Allow comments":
-  `SharingSlots.ComposerInstrumentToggles(played, instrumentSharing, enabled = !locked) { instrumentSharing = it }`;
-  `controller.post(…, playedInstrument = instrumentSharing.sharedInstrument(played), allowRemixes = instrumentSharing.allowRemixes, …)`.
+- `CaptureControllerImpl.post(…, noteTrack: NoteTrack? = null, playedInstrument: PostedInstrument? = null, allowRemixes: Boolean = true, onLeave: () -> Unit)`;
+  it passes both to the uploader by name.
+- `PostComposerSheet`: `val playedInstrument = stored?.playedInstrument ?: draft.playedInstrument`;
+  `var instrumentSharing by remember { mutableStateOf(InstrumentSharingOptions()) }`; after
+  `GrowthSlots.PostAsReplyToggle(…)` and before "Allow comments" (the iOS order: playable
+  preset, post as reply, instrument, comments):
+  `SharingSlots.ComposerInstrumentToggles(playedInstrument, instrumentSharing, enabled = !locked) { instrumentSharing = it }`;
+  `controller.post(…, playedInstrument = instrumentSharing.sharedInstrument(playedInstrument), allowRemixes = instrumentSharing.allowRemixes, …)`.
+
+In the five capture files (`CaptureControllerImpl.kt`, `RecordingDraft.kt`, `RecordingDrafts.kt`,
+`UploadModels.kt`, `VideoUploader.kt`) every added line sits between
+`// --- sharing (instrument) ---` and `// --- end sharing (instrument) ---`, or, where it is a
+single argument of an existing call, carries a trailing `// sharing (instrument)` comment. Those
+lines are sharing's to fix if a test shows a fault; the rest of each file stays frozen.
 
 ### 3.7 Seam F: sharing's slots, My instruments API, feed chip, file links
 
-`AND/social/model/PostInstrument.kt` (Seams writes it complete; owner sharing):
+`AND/social/model/PostInstrument.kt` (Seams wrote it complete; owner sharing):
 
 ```kotlin
 data class PostInstrumentSummary(
-    val name: String, val kind: Kind, val remixesAllowed: Boolean, val aiGenerated: Boolean,
-    val sourceVideoId: UUID?, val sourceUsername: String?, val remixCount: Int?,
+    val name: String, val kind: Kind, val remixesAllowed: Boolean = true, val aiGenerated: Boolean = false,
+    val sourceVideoId: UUID? = null, val sourceUsername: String? = null, val remixCount: Int? = null,
 ) {
-    enum class Kind { OWN, COPY, REMIX }
+    enum class Kind(val raw: String) {
+        OWN("own"), COPY("copy"), REMIX("remix");
+        companion object { fun from(raw: String?): Kind }   // unknown or missing: COPY (iOS `?? .copy`)
+    }
     fun credit(poster: String?): String?
     val remixLine: String?
     val remixCountLine: String?
+    companion object {
+        /** iOS `init(from:)` over a feed row: null unless `has_instrument` is true; no name: "Instrument"; a flag the row lacks: false. */
+        fun fromColumns(hasInstrument: Boolean?, name: String?, kind: String?, remixesAllowed: Boolean?, aiGenerated: Boolean?,
+                        sourceVideoId: UUID?, sourceUsername: String?, remixCount: Int?): PostInstrumentSummary?
+    }
 }
 ```
 
-`Video` gets the eight nullable columns of 1.4 (`hasInstrument`, `instrumentSpecName`,
+`Video` has the eight nullable columns of 1.4 (`hasInstrument`, `instrumentSpecName`,
 `instrumentKind: String?`, `instrumentRemixesAllowed`, `instrumentAiGenerated`,
 `instrumentSourceId`, `instrumentSourceUsername`, `instrumentRemixCount`) and
-`val postInstrument: PostInstrumentSummary?` (null unless `hasInstrument == true`).
+`val postInstrument: PostInstrumentSummary?`, which is `PostInstrumentSummary.fromColumns(…)`.
+The columns are typed fields, so a column of the wrong type fails the row (0.2).
 
 `AND/ui/slots/SharingSlots.kt` (owner sharing):
 
@@ -2102,52 +2313,81 @@ object SharingSlots {
     @Composable fun StageInstrumentChip(modifier: Modifier = Modifier) {}
     /** Root of `HandStrudelApp`: hosts My instruments, follows the account, runs sync. */
     @Composable fun RootHost() {}
+    /** Whether Music home shows its "Instruments" shortcut. False until sharing opens the screen. */
+    val showsMyInstrumentsShortcut: Boolean get() = false
     /** Opens My instruments (Music home shortcut; a file open passes the notice). No-op until sharing fills it. */
     fun openMyInstruments(notice: String? = null) {}
 }
 ```
 
-`AND/social/instruments/MyInstrumentsApi.kt` (owner sharing; ai and the picker call it):
+`showsMyInstrumentsShortcut` exists because the seams commit must not change the app: a
+shortcut that opens nothing would. iOS always shows it; sharing makes it return true in the
+same change that makes `openMyInstruments` open the screen.
+
+`AND/social/instruments/MyInstrumentsApi.kt` (owner sharing; ai's panel calls it; the picker
+reads the same list through `InstalledInstruments.mine`, which sharing's store republishes on
+every change):
 
 ```kotlin
 interface MyInstrumentsApi {
-    val items: StateFlow<List<MyInstrument>>
+    val items: StateFlow<List<MyInstrument>>                // newest first
     val syncError: StateFlow<String?>
-    fun contains(document: InstrumentDocument): Boolean
-    /** Kind `created`. Failure carries the text to show (the 500 limit). */
+    /** iOS `items.contains { $0.document == made }`. */
+    fun contains(document: InstrumentDocument): Boolean = items.value.any { it.document == document }
+    /** Kind `created`. A failure's message is the text to show (the 500 limit). */
     fun addCreated(document: InstrumentDocument): Result<MyInstrument>
-    fun update(id: UUID, document: InstrumentDocument): Result<MyInstrument>
+    /** iOS `update(_:document:)`: nothing happens for an unknown id, a saved item or an unchanged document. */
+    fun update(id: UUID, document: InstrumentDocument)
     suspend fun sync()
+    object Unavailable : MyInstrumentsApi { const val MESSAGE = "My instruments is unavailable in this build." }
     companion object {
-        /** Sharing installs the real store from `SharingLaunch.start`. Default: empty and refusing. */
+        /** Sharing installs the real store from `SharingLaunch.start`. Default: [Unavailable]. */
         @Volatile var current: MyInstrumentsApi = Unavailable
     }
 }
+
+data class MyInstrument(val id: UUID, val document: InstrumentDocument, val kind: Kind,
+                        val sourceVideoId: UUID? = null, val sourceUsername: String? = null,
+                        val createdAt: Instant, val updatedAt: Instant) {
+    enum class Kind(val raw: String) { SAVED("saved"), CREATED("created"), REMIXED("remixed"), IMPORTED("imported");
+        companion object { fun from(raw: String?): Kind? } }
+    val name: String; val isEditable: Boolean               // every kind but SAVED
+    val origin: String                                      // the four texts of 1.4
+}
 ```
 
-`MyInstrument` (data class, 1.4) is declared in the same file by Seams. `Unavailable` has an
-empty list, `addCreated` / `update` fail with
-"Couldn't sync your instruments. They're safe on this device.", `sync` does nothing.
+`Unavailable` has an empty list and no sync error, `addCreated` fails with `MESSAGE`, `update`
+and `sync` do nothing. `MESSAGE` is this build's own text (iOS has no such state: its store
+always exists); no player sees it once sharing's store is installed. `update` returns nothing,
+as on iOS: the caller shows "Saved to My instruments.", runs `sync()` and then shows
+`syncError` if there is one (`iOS/Views/MakeInstrumentPanel.swift` `save`).
 
-Edits the Seams agent makes:
+Edits the Seams agent made:
 
-`AND/ui/social/feed/FeedCell.kt`: new parameter `showInstrument: () -> Unit = {}`; after the
-sound row / instrument label block and before the "Inspired by" text:
-`SharingSlots.PostInstrumentChip(video, onMedia = true, onClick = showInstrument)`.
+`AND/ui/social/feed/FeedCell.kt`: new last parameter `showInstrument: () -> Unit = {}`, passed
+on to the private `PostControls`; there, after the sound row / instrument label block and before
+the "Inspired by" text: `SharingSlots.PostInstrumentChip(video, onMedia = true, onClick = showInstrument)`.
 
 `AND/ui/social/feed/FeedTab.kt`: state `var instrumentVideo by remember { mutableStateOf<Video?>(null) }`;
 `showInstrument = { instrumentVideo = video }`; `instrumentVideo = null` in `closeSheets()`;
-`instrumentVideo == null` joins the conditions of `allowsFeedPlayback`; host
-`instrumentVideo?.let { SharingSlots.PostInstrumentSheet(it, onDismiss = { instrumentVideo = null }, onStart = ::startPerformance) }`.
+`instrumentVideo == null` joins the conditions of `allowsFeedPlayback`; host, after the sound
+page's:
+`instrumentVideo?.let { video -> key(video.id) { SharingSlots.PostInstrumentSheet(video, onDismiss = { instrumentVideo = null }, onStart = ::startPerformance) } }`
+(`startPerformance` closes the feed's sheets first, as it does for the sound page).
 
 `AND/ui/social/feed/CreatorVideoSheet.kt` (`PerformanceDetail`): state `showInstrument`; after
 the preset card / instrument label and before the caption:
 `SharingSlots.PostInstrumentChip(video, onMedia = false) { showInstrument = true }`;
-`!showInstrument` joins `isCurrent`; host
-`if (showInstrument) SharingSlots.PostInstrumentSheet(video, onDismiss = { showInstrument = false }, onStart = start?.let { s -> { chosen -> showInstrument = false; s(chosen) } })`.
+`!showInstrument` joins `isCurrent`; the existing `start` wrapper (it closes the sound page and
+the nested post, pauses the clip and hands the start up) also sets `showInstrument = false`;
+host `if (showInstrument) SharingSlots.PostInstrumentSheet(video, onDismiss = { showInstrument = false }, onStart = start)`.
+`start` is null when the detail was opened without an `onStart` handoff, and the sheet then
+hides its two play buttons (0.2).
 
 `AND/ui/studio/home/MusicHome.kt`: after each "Loops" shortcut (both layouts):
-`LibraryShortcut("Instruments", Icons.Outlined.Adjust, "my-instruments-button", …) { SharingSlots.openMyInstruments() }`.
+`if (SharingSlots.showsMyInstrumentsShortcut) LibraryShortcut("Instruments", StudioIcons.CircleCircle, "my-instruments-button", …) { SharingSlots.openMyInstruments() }`.
+`StudioIcons.CircleCircle` is the app's drawing of the SF Symbol `circle.circle`, which iOS uses
+for this shortcut and for instruments on posts.
 
 `AND/app/LinkHooks.kt`:
 ```kotlin
@@ -2168,31 +2408,41 @@ object RemoteSlots {
 }
 ```
 
-Edits the Seams agent makes in `AND/ui/HandStrudelApp.kt`:
+Edits the Seams agent made in `AND/ui/HandStrudelApp.kt`:
 - `val remote by RemoteKeys.values.collectAsState()`; `val feedAvailable = socialConfigured && remote.feedEnabled`
 - every use of `socialConfigured` that decides whether the **feed** is composed or covers the
-  screen becomes `feedAvailable` (the feed box, `forceDark`, the
+  screen is now `feedAvailable` (the feed box, `forceDark`, the
   `destination != Destination.Feed || !feedAvailable` test); the Account tab keeps `socialConfigured`
-- `Destination.Feed -> SocialUnavailable(Destination.Feed, detail = if (socialConfigured) "The feed is taking a short break. Your music, drafts and account still work." else null)`
+- `Destination.Feed -> SocialUnavailable(Destination.Feed, detail = if (socialConfigured) FEED_PAUSED else null)`,
+  with `internal const val FEED_PAUSED = "The feed is taking a short break. Your music, drafts and account still work."`
+  at the bottom of the file
 - after `GrowthSlots.RootHost()`: `SharingSlots.RootHost()`
-- last child of the root `Box`: `RemoteSlots.UpdateGate(showsBanner = !running)`
+- last child of the root `Box`, after `NoticeHost`: `RemoteSlots.UpdateGate(showsBanner = !running)`
 
-`AND/social/data/FeedService.kt`: `const val PAGE_SIZE = 10` becomes
-`val PAGE_SIZE: Int get() = RemoteKeys.launchFeedPageSize`.
+`AND/ui/common/SocialUnavailable.kt`: `SocialUnavailable(destination, modifier = Modifier, detail: String? = null)`;
+`detail` replaces "This section is unavailable in this build." (iOS `socialUnavailable(_:icon:detail:)`).
+
+`AND/social/data/FeedService.kt`: `const val PAGE_SIZE = 10` became
+`val PAGE_SIZE: Int get() = RemoteKeys.launchFeedPageSize`. Nothing used it as a compile-time
+constant.
 
 ### 3.9 Launch hooks
 
-Four new objects in `AND/app/launch/`, each `fun start(app: Context, services: AppServices) = Unit`
-at the seams commit, called at the end of `AppServices.create` after the five existing hooks,
-in this order: `InstrumentsLaunch` (format), `RemoteLaunch` (remote), `SharingLaunch` (sharing),
-`AiLaunch` (ai). The rules of 1.0.2 hold: cheap, never throws, the navigator does not exist yet.
+Four new objects in `AND/app/launch/`, each with `fun start(app: Context, services: AppServices)`,
+called at the end of `AppServices.create` after the five existing hooks, in this order:
+`InstrumentsLaunch` (format), `RemoteLaunch` (remote), `SharingLaunch` (sharing), `AiLaunch`
+(ai). The rules of 1.0.2 hold: cheap, never throws, the navigator does not exist yet. At the
+seams commit three of them are `= Unit`; `InstrumentsLaunch.start` already calls
+`InstrumentLibrary.install(app)`, which is itself a stub until format fills it (3.2).
 
-- `InstrumentsLaunch.start`: `InstrumentLibrary.install(app)`.
+- `InstrumentsLaunch.start`: `InstrumentLibrary.install(app)`. It runs first, so the bundled
+  instruments are installed before the catalogue and My instruments publish theirs.
 - `RemoteLaunch.start`: builds the config and catalogue stores (reads both caches), calls
   `RemoteKeys.setLaunchFeedPageSize`, `RemoteKeys.publish`, `InstalledInstruments.setCatalog`.
   No network here; the first fetch is triggered by `RemoteSlots.UpdateGate`.
 - `SharingLaunch.start`: builds `MyInstrumentsStore`, sets `MyInstrumentsApi.current`, installs
-  `LinkHooks.instrumentFile`, publishes `InstalledInstruments.setMine`.
+  `LinkHooks.instrumentFile` (here, not in `RootHost`, so a file that launches the app is
+  handled before the first screen), publishes `InstalledInstruments.setMine`.
 - `AiLaunch.start`: nothing required; available for the client holder.
 
 ### 3.10 Deep links and file opens
@@ -2200,10 +2450,11 @@ in this order: `InstrumentsLaunch` (format), `RemoteLaunch` (remote), `SharingLa
 No new `handstrudel://` or `https://handstrudel.com` route is added by 1.0.3 on iOS (the web
 `/play?v=` page of #115 is out of scope). The only new entry is the instrument file.
 
-Manifest, inside the `MainActivity` element, added by Seams:
+Manifest, inside the `MainActivity` element, added by Seams (a comment above the first filter
+names the owner and says what each filter is for):
 
 ```xml
-<!-- sharing (instrument files): .handstrudel-instrument opened from a file manager, mail or chat app -->
+<!-- sharing (instrument files) -->
 <intent-filter>
     <action android:name="android.intent.action.VIEW" />
     <category android:name="android.intent.category.DEFAULT" />
@@ -2220,6 +2471,7 @@ Manifest, inside the `MainActivity` element, added by Seams:
     <data android:scheme="file" />
     <data android:host="*" />
     <data android:mimeType="*/*" />
+    <!-- One pattern per number of dots in the path: `.*` stops at the first dot it must match. -->
     <data android:pathPattern=".*\\.handstrudel-instrument" />
     <data android:pathPattern=".*\\..*\\.handstrudel-instrument" />
     <data android:pathPattern=".*\\..*\\..*\\.handstrudel-instrument" />
@@ -2227,12 +2479,18 @@ Manifest, inside the `MainActivity` element, added by Seams:
 <!-- end sharing -->
 ```
 
+The first filter matches senders that label the type (this app's own export does). The second
+matches by file name, for senders that label the file as generic data. A content URI whose path
+does not carry the file name (some download providers) matches neither: such a file is opened
+with "Import" in My instruments, which always works. A path with more than three dots before
+the extension is not matched either.
+
 `MainActivity` already passes `intent.dataString` of any `ACTION_VIEW` to
 `navigator.openLink(url)`; with the `LinkHooks.instrumentFile` hook first, no activity change is
 needed. Sharing's hook reads the bytes at once through `contentResolver.openInputStream`
 (application context; the URI grant is valid while the launching activity lives), then imports.
 
-`android/app/src/main/res/xml/file_paths.xml`: add
+`android/app/src/main/res/xml/file_paths.xml`: added
 `<cache-path name="instrument_exports" path="instrument-export/" />`.
 
 ### 3.11 Gradle and manifest needs per workstream
@@ -2240,15 +2498,17 @@ needed. Sharing's hook reads the bytes at once through `contentResolver.openInpu
 No workstream needs a new library. Everything used is already a dependency:
 kotlinx-serialization-json 1.7.3, coroutines 1.9.0 (+ test), OkHttp 4.12.0, Compose BOM
 2024.10.00 (Material 3 with `PullToRefreshBox`), `material-icons-extended`
-(`Icons.Outlined.Adjust` for the instrument icon, `Icons.Filled.AutoAwesome` for sparkles),
-`activity-compose` (`ActivityResultContracts.OpenDocument`), `androidx.core` `FileProvider`,
-JUnit 4 and `org.json` for tests. SHA-256 is `java.security.MessageDigest`.
+(`Icons.Filled.AutoAwesome` for sparkles), `activity-compose`
+(`ActivityResultContracts.OpenDocument`), `androidx.core` `FileProvider`, JUnit 4 and `org.json`
+for tests. SHA-256 is `java.security.MessageDigest`. The instrument icon is the app's own
+`StudioIcons.CircleCircle` (`AND/ui/theme/StudioIcons.kt`).
 
 The only Gradle change (added by Seams in `android/app/build.gradle.kts`, owned by format):
 
 ```kotlin
 // --- instruments (assets) ---
-// The starter instruments are shared/instruments/library, copied at build time. Nothing is duplicated in git.
+// Owner: format. The starter instruments are the files of shared/instruments/library, copied at
+// build time. Nothing is duplicated in git.
 val instrumentLibrary = rootProject.file("../shared/instruments/library")
 val instrumentAssetsOut = layout.buildDirectory.dir("generated/assets/instruments")
 val generateInstrumentAssets by tasks.registering(Copy::class) {
@@ -2261,28 +2521,32 @@ tasks.named("preBuild") { dependsOn(generateInstrumentAssets) }
 // --- end instruments (assets) ---
 ```
 
-plus `versionCode = 4`, `versionName = "1.0.3"`.
+plus `versionCode = 4`, `versionName = "1.0.3"`. Checked at the seams commit: the debug APK
+holds the 15 files under `assets/instruments/library/`.
 
 | Workstream | Gradle | Manifest |
 | --- | --- | --- |
 | format | the assets block above; `core/` rebuild (changing `core/` changes the cargo target hash, so the first build after it is a full native build) | none |
 | surfaces | none | none |
 | remote | none | none (`INTERNET` exists) |
-| sharing | none | the two intent filters; `file_paths.xml` line |
+| sharing | none | the two intent filters; `file_paths.xml` line (both in place) |
 | ai | none | none |
 
-### 3.12 Stub list for the Seams agent (create before the workstreams start)
+### 3.12 What the Seams agent created
 
-Do these in one commit on `android/1.0.3`, build (`:app:assembleDebug`) and run the existing
-unit tests (all 1.0.2 tests must still pass).
+Done on `android/1.0.3`: seven commits (spec; format and engine; remote keys; posting plumbing;
+navigator; slots, launch hooks and manifest; tests), then one that ports iOS's
+waiting-instrument rule (3.4) and one that rewrites this section. Checked on the last code
+commit: `:app:assembleDebug`, `:app:testDebugUnitTest` (1158 tests: the 1089 of 1.0.2
+unchanged plus 69 new; 1 skipped as before; no failures),
+`:app:assembleDebugAndroidTest`, `:app:assembleRelease -Phandstrudel.allowIncompleteRelease=true`,
+and the release guard (`--dry-run :app:bundleRelease` fails as designed without the keys).
 
 New files (signatures in the sections named):
 
-1. `AND/instruments/InstrumentSpec.kt`, `InstrumentLayout.kt`, `InstrumentDocument.kt`,
-   `InstrumentSurfaceGeometry.kt`, `InstrumentLibrary.kt`, `InstalledInstruments.kt`,
-   `PlayInstrumentRequest.kt` (3.2). Add one smoke test `AT/instruments/SeamsSmokeTest.kt`:
-   `valid-scale-wheel.json`, `clamps-geometry.json` and `v2-valid-grid.json` load as their
-   `expect.accepted` says, and a document round-trips an unknown field.
+1. `AND/instruments/InstrumentSpec.kt`, `InstrumentLayout.kt`, `InstrumentJsonReader.kt`,
+   `InstrumentDocument.kt`, `InstrumentSurfaceGeometry.kt`, `InstrumentLibrary.kt`,
+   `InstalledInstruments.kt`, `PlayInstrumentRequest.kt` (3.2).
 2. `AND/instruments/surface/InstrumentMusic.kt`, `InstrumentSurfacePlayer.kt` (3.4, stubs).
 3. `AND/engine/instruments/EngineInstruments.kt` (3.4, state logic real),
    `EngineInstrumentSink.kt`, `AND/engine/modes/InstrumentSurfaceModeController.kt` (stubs).
@@ -2291,7 +2555,7 @@ New files (signatures in the sections named):
 6. `AND/ui/slots/InstrumentSlots.kt`, `AiSlots.kt`, `SharingSlots.kt`, `RemoteSlots.kt`
    (3.5, 3.7, 3.8; empty bodies).
 7. `AND/social/model/PostInstrument.kt`, `AND/social/instruments/MyInstrumentsApi.kt` (3.7),
-   `AND/capture/upload/InstrumentSharingOptions.kt` (3.6).
+   `AND/capture/upload/InstrumentSharingOptions.kt` (3.6); all complete.
 8. `AND/app/launch/InstrumentsLaunch.kt`, `RemoteLaunch.kt`, `SharingLaunch.kt`, `AiLaunch.kt` (3.9).
 9. `AT/support/SharedFiles.kt`:
    ```kotlin
@@ -2304,6 +2568,18 @@ New files (signatures in the sections named):
    }
    ```
    Fixtures are always read from the repo through this; no test keeps its own copy.
+10. Tests for the logic the seams introduced (69, each file handed to the owner named):
+
+    | File | Tests | Owner | Covers |
+    | --- | --- | --- | --- |
+    | `AT/instruments/SeamsSmokeTest.kt` | 9 | format | `valid-scale-wheel.json`, `clamps-geometry.json`, `v2-valid-grid.json` load as their `expect` says; loader rejections; document round trip with an unknown field; numbers by value; error texts; lenient decode; library fallbacks; `installFrom` over the 15 library files |
+    | `AT/instruments/InstalledInstrumentsTest.kt` | 5 | format | defaults, `setCatalog`, `setMine`, the merge rule, the library change |
+    | `AT/engine/EngineInstrumentsTest.kt` | 10 | format | play a built-in, a custom wheel and a surface; mode switches clear; `forPosting`; `routeWheelSound` (fake `Host`) |
+    | `AT/remote/RemoteKeysTest.kt` | 5 | remote | defaults against `shared/remote-config/keys.json`; `publish`; the launch page size |
+    | `AT/ui/nav/InstrumentFlowTest.kt` | 17 | sharing | running, starting and closed sessions; locked and unavailable sounds; a request that outlives a start that fails (0.3); `PerformanceStart.Instrument`; sheet dismissal; the file hook order |
+    | `AT/capture/InstrumentPostPlumbingTest.kt` | 9 | sharing | the draft's instrument, lenient decode, the four `instrument_*` fields, `attach`, the option texts |
+    | `AT/social/instruments/PostInstrumentSummaryTest.kt` | 9 | sharing | feed row columns, kinds, credit and remix lines |
+    | `AT/social/instruments/MyInstrumentsApiTest.kt` | 5 | sharing | `MyInstrument` texts, `Kind.from`, `contains`, `Unavailable` |
 
 Edits to existing files: `StudioEngine.kt`, `HandStrudelEngine.kt` (3.4); `AppNavigator.kt`,
 `DefaultAppNavigator.kt`, `PerformanceStart.kt`, `LinkHooks.kt` (3.4, 3.7);
@@ -2312,10 +2588,114 @@ Edits to existing files: `StudioEngine.kt`, `HandStrudelEngine.kt` (3.4); `AppNa
 `Video.kt`, `FeedCell.kt`, `FeedTab.kt`, `CreatorVideoSheet.kt`, `MusicHome.kt` (3.7);
 `HandStrudelApp.kt`, `SocialUnavailable.kt`, `FeedService.kt` (3.8); `AppServices.kt` (3.9);
 `AndroidManifest.xml`, `file_paths.xml` (3.10); `android/app/build.gradle.kts` (3.11);
-test fakes that implement changed signatures (`AT/ui/nav/NavigatorTestSupport.kt` and any fake
-`StudioEngine` compile unchanged because every addition has a default).
+`AT/ui/nav/NavigatorTestSupport.kt` (3.4). No other test or fake needed a change: every
+interface addition has a default.
 
-Also: copy this spec to `docs/android-1.0.3-parity.md`.
+Not verified (no device or emulator here): anything drawn through the slots, the Stage and Play
+tab edits on screen, the feed and post detail edits on screen, the intent filters and file
+opens, and anything that needs the real engine. The instrument assets are in the APK but are
+not read yet (`InstrumentLibrary.install` is a stub).
+
+### 3.13 Design changes made while creating the seams
+
+Where the first draft of this section did not compile, did not fit the Android code or did not
+match the Swift, the design was changed. The sections above describe the result; this is the
+list of what moved and why.
+
+| Seam | First draft | As built | Why |
+| --- | --- | --- | --- |
+| A (loader, 1.1) | A file without a string `format` is `malformed`; a `format_version` that is not an integer is `unsupported_version` | Wrong **type** in the header is `malformed`; a **missing** `format` is `unsupported_format`; a missing or out-of-range `format_version` is `unsupported_version` | iOS decodes an optional header first (`InstrumentSpec.load`): absent fields pass that step and fail the next guard |
+| A | (none) | `InstrumentJsonReader.kt`, one reader shared by `InstrumentSpec.kt` and `InstrumentLayout.kt` | The rules of Swift's `JSONDecoder` (absent and null, whole numbers as integers, unknown keys) have to be the same in both files |
+| A | Document equality is `JsonObject` equality | Numbers compare **by value** (`1` equals `1.0`) | iOS's `InstrumentJSON` reads a whole number as an integer whether the file says `1` or `1.0`; kotlinx compares the text of numbers |
+| A | `setting(path: String, value)` | `setting(path: List<String>, value)` plus the dotted overload; `edited(change)` | iOS has `setting(_ path: [String], to:)` and `edited(_:)`; `remixCopy` is built on `edited` |
+| A | `importBytes` only limits the size | Bytes that are not JSON are `malformed`, with the loader's text | iOS shows a system decoding error there; Android has no equivalent text (0.2) |
+| A | `chordToneLanes(key, scale, chordDegree)` | Takes the `lanes` it indexes as a fourth argument | The iOS signature (`chordToneLanes(key:scale:chordDegree:lanes:)`): the indexes refer to the caller's list |
+| A | `InstrumentLibrary.install` reads the assets | `install(context)` is a stub; `installFrom(sources)` is real and tested with the 15 library files | `install` needs an Android `Context`; the load, the drop and the sort are plain logic and are pinned now |
+| A | (none) | `InstrumentLibrary.resetForTests()`, `InstalledInstruments.libraryChanged()` and `merge(...)`, all `internal` | Process-wide state needs a way back for tests; `all` must follow the library; the merge rule is iOS `InstrumentCatalog.merge` and is tested on its own |
+| A, E | "decoded leniently" (no mechanism) | `LenientPostedInstrumentSerializer` in `InstrumentDocument.kt`, named on the draft's field | kotlinx fails the whole object when one field fails; the draft must survive |
+| B | (none) | `RemoteKeys.resetForTests()` | Other tests read `FeedService.PAGE_SIZE` in the same process |
+| C | `EngineInstruments(engine: HandStrudelEngine)`, tested "with the engine fakes" | `EngineInstruments(host: Host)`, a small interface (eight members) the engine implements inline | The engine needs a `Context` and the native core and cannot be built in a JVM test; the test fakes of `StudioEngine` are proxies with no state |
+| C | `onModeSwitched()` right after `_mode.value = mode` | `clearForModeSwitch()` after `silenceAll()` and `clearTouches()` and before the mode changes | The order of iOS `switchMode`; observers of `mode` must not see the old instrument with the new mode |
+| C | `tick()` also lets the surface controller through while Strudel is not ready | `tick()` unchanged | iOS has the same guard (`strudelBridge.isReady \|\| mode is SoundFontModeController`); do not improve on iOS |
+| C | (not said) | `stop()` does not clear the custom instrument | iOS does not; the next mode switch clears it |
+| C | A waiting instrument is one more `pendingOnRunning` action, set through a new `startSession(onRunning)`; "the existing pending-action rules apply unchanged", so it is dropped when the session does not start | `InstrumentFlow` holds its own waiting request; the navigator calls `onSessionRunning()` and `dropPending()`; there is no `startSession(onRunning)` | iOS keeps `pendingInstrument` beside `pendingLearn` and `pendingReply` and does not clear it when a start fails (0.3). The rule is to port iOS as it is, so the request waits for the next session on Android too |
+| C | (none) | `FakeSessionEngine` records `playInstrument(document, sourceVideoId)` and `routeWheelSound` | `InstrumentFlowTest` needs the arguments; the file stays frozen |
+| C | `InstrumentSurfacePlayer` is a stub (no behaviour said) | `load` keeps the instrument and clears state; `releaseAll` clears; `context` starts as C major | `EngineInstruments` and its test need `load(null)` to mean something before surfaces lands |
+| C | (not said whether surfaces edits the engine) | Checked: surfaces edits no engine file; every member its sink and controller need is already `internal` or public | One owner for `HandStrudelEngine.kt` (format) |
+| D (Stage) | `if (surface != null) Surface(...) else when (mode) { … }` | The `when` is untouched; the surface slot is composed right after it | A surface instrument always runs in Melodic mode, which has no overlay; iOS composes it the same way, and the frozen file changes less |
+| D (Stage) | `trailing: @Composable () -> Unit` | `trailing: @Composable RowScope.() -> Unit = {}`; each slot takes a `modifier` and applies the end padding to what it draws | The top bar is a `Row`; an empty slot must leave no gap |
+| E | Label texts written in the slot | `InstrumentSharingOptions.shareLabel`, `ALLOW_REMIXES_LABEL` and the three caption constants | One tested place for the composer's instrument texts |
+| F | `Kind { OWN, COPY, REMIX }`, summary built inside `Video` | `Kind(raw)` with `Kind.from`, and `PostInstrumentSummary.fromColumns(...)`, which `Video.postInstrument` calls | The decoding rules of iOS `init(from:)` (unknown kind is a copy, missing name is "Instrument") are testable without a feed row and stay in sharing's file |
+| F | `MyInstrumentsApi.update(...)`: `Result<MyInstrument>`; `contains` abstract | `update` returns nothing; `contains` has a default body | iOS `update(_:document:)` returns nothing and cannot fail; fewer members for fakes |
+| F | `Unavailable` fails with the sync error text | Its own text, `Unavailable.MESSAGE` | The sync text says the instruments are safe on the device, which is untrue when nothing was kept |
+| F | Music home always shows "Instruments", icon `Icons.Outlined.Adjust` | Shown when `SharingSlots.showsMyInstrumentsShortcut`; icon `StudioIcons.CircleCircle` | The seams commit must not change the app; iOS uses `circle.circle`, which the app already draws |
+| F | Post detail wraps `onStart` in a new lambda that closes the sheet | `onStart = start`; the existing `start` wrapper also sets `showInstrument = false` | One place closes everything that is open above the post before a start is handed up |
+| F | Feed host without a key | `key(video.id) { … }` around the sheet | The same pattern as the sound page next to it: state does not leak from one post's sheet to the next |
+| F | `FeedCell` calls the slot | The parameter is passed through the private `PostControls`, where the label block is | That is where the chip belongs in the layout |
+| G | The break text inline | `FEED_PAUSED` constant | Remote's tests and the device checklist quote it |
+| 3.10 | Two filters | The same two, with a comment on what neither matches | A content URI without the file name in its path cannot be matched by a manifest filter |
+| 3.12 | One commit, one smoke test | Small commits, 69 tests in eight files | Work survives a reclaimed machine; every rule the seams introduced is pinned before five branches build on it |
+
+### 3.14 Final ownership table
+
+One owner per file. 3.1 lists the same ownership by file; this table lists it by workstream and
+is the one to check before editing. "From seams" means the file exists and its owner continues
+it. A workstream that needs a change in a file it does not own leaves `// TODO(<owner>): …` in
+its own file and reports it.
+
+| Owner (branch) | New files and packages it creates | Files from seams it fills or continues | Existing 1.0.2 files it may edit | Tests |
+| --- | --- | --- | --- | --- |
+| format (`android/1.0.3-format`) | anything else under `AND/instruments/` outside `surface/` | `AND/instruments/InstrumentSpec.kt`, `InstrumentLayout.kt`, `InstrumentJsonReader.kt`, `InstrumentDocument.kt`, `InstrumentSurfaceGeometry.kt`, `InstrumentLibrary.kt`, `InstalledInstruments.kt`, `PlayInstrumentRequest.kt`; `AND/engine/instruments/EngineInstruments.kt`; `AND/ui/nav/InstrumentFlow.kt`; `AND/app/launch/InstrumentsLaunch.kt`; the `// --- instruments (assets) ---` block of `android/app/build.gradle.kts` | `AND/engine/HandStrudelEngine.kt`; `AND/engine/modes/ChordMelodyModeController.kt`, `SoundFontModeController.kt`; `AND/engine/WheelTouch.kt`; `AND/models/**`; `core/**`, `android/core/**`; `AND/ui/studio/overlays/ScaleWheelOverlay.kt`, `RadialWheelOverlay.kt`; `AND/ui/studio/common/WheelGeometry.kt`; `AND/ui/studio/onboarding/OnboardingOverlay.kt` | `AT/instruments/**` outside `surface/` (from seams: `SeamsSmokeTest.kt`, `InstalledInstrumentsTest.kt`); `AT/engine/EngineInstrumentsTest.kt` (from seams); `AT/engine/WheelRulesTouchTest.kt`; cargo tests in `core/` |
+| surfaces (`android/1.0.3-surfaces`) | `AND/ui/studio/instruments/**`; anything else under `AND/instruments/surface/` | `AND/instruments/surface/InstrumentMusic.kt`, `InstrumentSurfacePlayer.kt`; `AND/engine/instruments/EngineInstrumentSink.kt`; `AND/engine/modes/InstrumentSurfaceModeController.kt`; `AND/ui/slots/InstrumentSlots.kt` | none | `AT/instruments/surface/**`, `AT/ui/studio/instruments/**` |
+| remote (`android/1.0.3-remote`) | `AND/remote/**`, `AND/ui/remote/**` | `AND/remote/RemoteKeys.kt`; `AND/ui/slots/RemoteSlots.kt`; `AND/app/launch/RemoteLaunch.kt` | `AND/ui/store/StoreScreen.kt`, `StoreScreenLogic.kt` (Pro card only); `supabase/**`, `shared/**`, `scripts/**` only if unavoidable (2.3) | `AT/remote/**` (from seams: `RemoteKeysTest.kt`) |
+| sharing (`android/1.0.3-sharing`) | `AND/social/instruments/**`, `AND/ui/social/instruments/**` | `AND/social/instruments/MyInstrumentsApi.kt`; `AND/social/model/PostInstrument.kt`; `AND/capture/upload/InstrumentSharingOptions.kt`; `AND/ui/slots/SharingSlots.kt`; `AND/app/launch/SharingLaunch.kt` | only the lines marked `sharing (instrument)` in `AND/capture/CaptureControllerImpl.kt`, `capture/drafts/RecordingDraft.kt`, `RecordingDrafts.kt`, `capture/upload/UploadModels.kt`, `VideoUploader.kt` | `AT/social/instruments/**` (from seams: `PostInstrumentSummaryTest.kt`, `MyInstrumentsApiTest.kt`); `AT/capture/InstrumentPostPlumbingTest.kt` and `AT/ui/nav/InstrumentFlowTest.kt` (both from seams) |
+| ai (`android/1.0.3-ai`) | `AND/ai/**`, `AND/ui/studio/ai/**` | `AND/ui/slots/AiSlots.kt`; `AND/app/launch/AiLaunch.kt` | none | `AT/ai/**` |
+| integrator | none | `docs/android-1.0.3-parity.md` | merges only | the full suite after the merge (5.2) |
+
+Frozen after the seams commits (nobody edits them; the slot, hook or delegate each one calls is
+where the work goes):
+
+| Frozen file | What it calls | Whose code that is |
+| --- | --- | --- |
+| `AND/app/AppServices.kt` | `InstrumentsLaunch`, `RemoteLaunch`, `SharingLaunch`, `AiLaunch` | format, remote, sharing, ai |
+| `AND/ui/HandStrudelApp.kt` | `RemoteKeys.values`, `RemoteSlots.UpdateGate`, `SharingSlots.RootHost` | remote, sharing |
+| `AND/ui/common/SocialUnavailable.kt` | (the `detail` text) | none |
+| `AND/ui/nav/AppNavigator.kt`, `DefaultAppNavigator.kt`, `AND/ui/social/feed/PerformanceStart.kt` | `InstrumentFlow`, `LinkHooks.instrumentFile` | format, sharing |
+| `AND/app/LinkHooks.kt` | the `instrumentFile` hook, installed from `SharingLaunch` | sharing |
+| `AND/engine/StudioEngine.kt` | interface defaults; the real members are in `HandStrudelEngine.kt` | format |
+| `AND/ui/studio/stage/Stage.kt` | `InstrumentSlots.Surface`, `SharingSlots.StageInstrumentChip`, `AiSlots.canMakeInstrument`, `MakeInstrumentButton`, `MakeInstrumentPanel` | surfaces, sharing, ai |
+| `AND/ui/studio/sheet/PlayTab.kt` | `InstrumentSlots.SurfaceSection`, `WheelFilePicker`, `AiSlots.ForceToggle` | surfaces, ai |
+| `AND/ui/studio/sheet/ControlSheet.kt`, `ControlSheetLogic.kt` | nothing new | none |
+| `AND/ui/studio/home/MusicHome.kt` | `SharingSlots.showsMyInstrumentsShortcut`, `openMyInstruments` | sharing |
+| `AND/ui/capture/PostComposerSheet.kt` | `SharingSlots.ComposerInstrumentToggles`, `InstrumentSharingOptions` | sharing |
+| `AND/ui/capture/StageOverlays.kt`, `StageBottomControls.kt`, `DraftEditor.kt` | nothing new | none |
+| `AND/capture/CaptureControllerImpl.kt`, `capture/drafts/RecordingDraft.kt`, `RecordingDrafts.kt`, `capture/upload/UploadModels.kt`, `VideoUploader.kt` | `engine.instrumentForPosting`, `PostedInstrument`, `VideoPostFields.attach` | frozen except sharing's marked lines |
+| `AND/social/model/Video.kt` | `PostInstrumentSummary.fromColumns` | sharing |
+| `AND/social/data/FeedService.kt` | `RemoteKeys.launchFeedPageSize` | remote |
+| `AND/ui/social/feed/FeedCell.kt`, `FeedTab.kt`, `CreatorVideoSheet.kt` | `SharingSlots.PostInstrumentChip`, `PostInstrumentSheet` | sharing |
+| `android/app/src/main/AndroidManifest.xml`, `res/xml/file_paths.xml` | the instrument file filters and export path | none (in place) |
+| `android/app/build.gradle.kts` outside format's block | version 1.0.3 (4) | none |
+| `AND/app/HandStrudelApplication.kt`, `AND/ui/MainActivity.kt`, `AND/store/**`, `AND/social/SupabaseProvider.kt`, `AND/social/data/SupabaseRest.kt`, `AND/social/AuthSession.kt`, `AND/app/AppAnalytics.kt`, `AND/app/Funnel.kt` | not touched by 1.0.3 | none |
+| `AT/support/SharedFiles.kt`, `AT/ui/nav/NavigatorTestSupport.kt` | test support | none |
+
+Shared state, one writer each:
+
+| State | Writer | Readers |
+| --- | --- | --- |
+| `InstrumentLibrary` (`install`, `installFrom`) | format | everyone, through `InstalledInstruments.bundled` / `all` |
+| `InstalledInstruments.setCatalog` | remote | the picker (surfaces); `EngineInstruments.forPosting` (format), which never posts an instrument that ships with the app or the catalogue |
+| `InstalledInstruments.setMine` | sharing | the picker (surfaces) |
+| `RemoteKeys.publish`, `setLaunchFeedPageSize` | remote | the root, the feed, the store card, surfaces, sharing, ai |
+| `MyInstrumentsApi.current` | sharing | ai (the panel) |
+| `LinkHooks.instrumentFile` | sharing | the navigator |
+| The engine's custom instrument (`EngineInstruments`) | format; changed only through `engine.playInstrument` and mode switches | Stage, Play tab, capture (`instrumentForPosting`), every slot |
+| Playing an instrument from outside a session | `navigator.playInstrument(request)` or `PerformanceStart.Instrument` (sharing's screens) | `InstrumentFlow` (format) |
+| Playing one inside a running session | `engine.playInstrument(document, sourceVideoId)` (ai's panel, surfaces' picker) | the engine |
+
+Strings are Kotlin literals in each owner's files; there is no shared strings file. Two
+workstreams never add to the same file: where 1.0.3 needed that (the stage, the Play tab, the
+root, launch, the engine, the navigator, the picker's sources), the seams commits split it into
+one slot object, hook, delegate or flow per owner, as the tables show.
 
 ---
 
@@ -2374,8 +2754,9 @@ Catalogue instruments: `node scripts/remote-config.mjs publish-instrument <file.
 
 **Repository.** Agents do not open pull requests or merge to `main`. The owner reviews
 `android/1.0.3`, opens the PR and merges. The owner also decides on the reported differences:
-play buttons hidden where a post sheet has no start handoff (0.2), lenient draft decoding
-(0.2), and the iOS oddities in 0.3.
+play buttons hidden where a post sheet has no start handoff, lenient draft decoding, typed
+instrument columns on feed rows, the import error text (all in 0.2), and the iOS oddities in
+0.3.
 
 **Device testing.** Section 5.3; nothing in this round has run on a phone.
 
@@ -2429,7 +2810,8 @@ Do not change the flags, do not start a Gradle daemon, do not run two builds at 
 | Catalogue | `InstrumentCatalogTest` | `shared/instruments/fixtures/*.json` |
 | Posts, My instruments, composer, uploader, navigator | `PostInstrumentSummaryTest`, `PostInstrumentServiceTest`, `MyInstrumentsStoreTest`, `MyInstrumentsRemoteTest`, `InstrumentEditorLogicTest`, `PostInstrumentModelTest`, `InstrumentPostPlumbingTest`, `InstrumentFlowTest`, `InstrumentFileOpenerTest` | a fixture input for sample instruments |
 | AI | `AIInstrumentClientTest`, `MusicSuggestionTest`, `MakeInstrumentModelTest`, `AIInstrumentSettingsTest` | `shared/instruments/fixtures/valid-scale-wheel.json` |
-| Regression | every 1.0.2 unit test (1089 at the start of this round) still passes | as before |
+| Seams | `SeamsSmokeTest`, `InstalledInstrumentsTest`, `EngineInstrumentsTest`, `RemoteKeysTest`, `InstrumentFlowTest`, `InstrumentPostPlumbingTest`, `PostInstrumentSummaryTest`, `MyInstrumentsApiTest` (69 tests at the seams commits, 3.12) | three instrument fixtures, the library, `shared/remote-config/keys.json` |
+| Regression | every 1.0.2 unit test (1089 at the start of this round; 1158 with the seam tests) still passes | as before |
 
 The same fixture files are run by the iOS tests (`iOST/InstrumentSpecTests.swift`,
 `RemoteConfigTests.swift`, `InstrumentCatalogTests.swift`) and by the server validators
@@ -2502,11 +2884,12 @@ Use a debug build first (it shows the debug picker and the AI toggle), then repe
   feel. The unchanged cargo tests and step 2 above are the guard.
 - Opening an instrument file from other apps depends on what MIME type and file name those apps
   pass; some will not offer HandStrudel. "Import" always works.
-- The seams commit is large (it ports the model, loader and document). Every workstream
-  depends on it compiling and on the smoke test passing.
-- `FeedService.PAGE_SIZE` stops being a compile-time constant; any `const` use of it must be
-  changed in the seams commit.
+- The seams commits are large (they port the model, loader and document). Every workstream
+  depends on them compiling and on the 69 seam tests passing.
+- `FeedService.PAGE_SIZE` is no longer a compile-time constant. Nothing used it as one.
 - Surface notes reach the take's note capture; jam voices and the loop recorder only where the
   Android engine already has hooks.
-- A stored draft whose instrument no longer loads opens without it on Android and fails to
-  decode on iOS (0.2).
+- A stored draft whose instrument no longer loads keeps its other details on Android and
+  loses them on iOS (0.2).
+- A "play this instrument" request whose session does not start plays in the next session
+  the player opens, as on iOS (0.3). Worth a look on a device.
