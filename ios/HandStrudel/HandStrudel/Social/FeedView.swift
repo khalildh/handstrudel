@@ -77,6 +77,7 @@ struct FeedView<Navigation: View>: View {
     @State private var deleting: Video?
     @State private var confirmingAudioPermission: Video?
     @State private var overlayHeights = FeedOverlayHeights(header: 100, navigation: 66)
+    @ObservedObject private var listenPresence = ListenPresence.shared
 
     private var hasVideos: Bool { !model.videos.isEmpty }
 
@@ -85,6 +86,7 @@ struct FeedView<Navigation: View>: View {
             && sourceVideo == nil && soundVideo == nil && instrumentVideo == nil && remixVideo == nil && sharing == nil
             && !showSaved && !showSearch && openChallenge == nil && !showSignIn
             && reporting == nil && deleting == nil && confirmingAudioPermission == nil
+            && !listenPresence.isPresented
     }
 
     private var engagementTarget: UUID? { allowsFeedPlayback && !isFullscreen ? model.currentVideoID : nil }
@@ -95,6 +97,8 @@ struct FeedView<Navigation: View>: View {
         }
         .onChange(of: hasVideos, perform: onVideoAvailabilityChanged)
         .onAppear { onVideoAvailabilityChanged(hasVideos) }
+        .listenHost(id: "feed", auth: auth, onStart: { pendingStart = $0; resumePerformance() },
+                    onListenClose: { ListenHooks.applyLikes($0, to: &model.videos) })
     }
 
     private func feedCanvas(safeInsets: EdgeInsets, viewportHeight: CGFloat) -> some View {
@@ -466,6 +470,7 @@ struct FeedView<Navigation: View>: View {
                 Task { await model.refresh(user: auth.userId) }
             }
             .disabled(model.loading)
+            ListenHooks.optionsMenuItem(host: "feed", auth: auth) { feedPlaybackGate.select(nil) }
         } label: {
             HStack(spacing: 7) {
                 Text(model.mode == .discover ? "Feed" : model.mode.title)
@@ -484,6 +489,7 @@ struct FeedView<Navigation: View>: View {
 
     private var feedActions: some View {
         HStack(spacing: 0) {
+            ListenHooks.headerButton(host: "feed", auth: auth) { feedPlaybackGate.select(nil) }
             Button { showSearch = true } label: {
                 Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -1198,6 +1204,7 @@ private struct PublicCreatorView: View {
                                 .accessibilityIdentifier("profile-follow")
                             }
                         }
+                        ListenHooks.playTracksButton(creator: creatorId, username: creator.username, host: "creator-\(creatorId)", auth: auth)
                         PublicIntroBadge(userID: creatorId)
                         CreatorPortfolio(videos: videos, loading: loading || busy, failed: postsFailed, more: more,
                                          isOwner: false, open: { opened = $0 }, trySound: { onStart(.preset($0)) },
@@ -1240,6 +1247,7 @@ private struct PublicCreatorView: View {
             .sheet(isPresented: $signIn) { SignInView(auth: auth, reason: "Sign in to follow this creator.") }
         }
         .tint(palette.accent)
+        .listenHost(id: "creator-\(creatorId)", auth: auth, onStart: onStart)
     }
 
     private func load() async {
@@ -2345,6 +2353,7 @@ private struct FeedActionRail: View {
                 }
                 if isMine {
                     if video.backingEnabled == true { Button("Stop allowing play-along", action: revokeBacking) }
+                    ListenHooks.postMenuItem(video: video, host: "feed")
                     Button("Delete post", role: .destructive, action: delete)
                 } else {
                     Button(action: report) { Label("Report", systemImage: "flag") }

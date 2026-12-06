@@ -195,6 +195,7 @@ struct ProfileView: View {
         .sheet(isPresented: $showModeration) { ModerationView() }
         .task(id: auth.userId) { await moderation.refresh(signedIn: auth.isSignedIn) }
         .environment(\.profileImageStore, portfolio.images)
+        .listenHost(id: "profile", auth: auth, onStart: { ListenHooks.forward($0, trySound: onTrySound, playAlong: onPlayAlong) })
     }
 
     private var header: some View {
@@ -207,6 +208,7 @@ struct ProfileView: View {
                 Button("Appearance", systemImage: "paintpalette") { showAppearance = true }
                 Button("Usage Analytics", systemImage: "chart.bar") { showUsageAnalytics = true }
                 Button("Notifications", systemImage: "bell") { showNotifications = true }
+                ListenHooks.settingsRow(host: "profile")
                 if auth.isSignedIn {
                     Button("Blocked users") { showBlocked = true }
                     Button("Sign out") { Task { await auth.signOut() } }
@@ -273,6 +275,7 @@ struct ProfileView: View {
                     Button("Edit profile", systemImage: "pencil") { showEdit = true }
                         .buttonStyle(ProfileActionStyle())
                 }
+                ListenHooks.playTracksButton(creator: profile.id, username: username, host: "profile", auth: auth)
                 InviteFriendsCard(auth: auth, onTrySound: onTrySound, onPlayAlong: onPlayAlong)
                 CreatorPortfolio(videos: portfolio.videos, loading: !portfolio.hasLoadedPage || portfolio.isLoadingMore,
                                  failed: portfolio.failed, more: portfolio.more, isOwner: true, open: { playing = $0 },
@@ -628,6 +631,7 @@ struct CreatorPortfolio: View {
                 ForEach(videos) { video in
                     if let delete {
                         tile(video).contextMenu {
+                            ListenHooks.postMenuItem(video: video, host: "profile")
                             Button("Delete post", systemImage: "trash", role: .destructive) { delete(video) }
                         }
                     } else {
