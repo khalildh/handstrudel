@@ -39,6 +39,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.handstrudel.instruments.PlayInstrumentRequest
 import com.handstrudel.social.instruments.SharingServices
 import com.handstrudel.social.model.PostInstrumentSummary
 import com.handstrudel.social.model.Video
@@ -69,7 +70,9 @@ fun PostInstrumentSheet(
     val store = sharing.store
     val scope = rememberCoroutineScope()
     val model = remember(video.id) {
-        PostInstrumentModel(video, summary, store, load = posts::instrument, loadChain = posts::chain, scope = scope)
+        PostInstrumentModel(
+            video, summary, store, load = posts::instrument, loadChain = posts::chain, scope = scope, keepScope = sharing.scope,
+        )
     }
     val state by model.state.collectAsState()
     val items by store.items.collectAsState()
@@ -180,8 +183,22 @@ fun PostInstrumentSheet(
     state.remixing?.let { item ->
         InstrumentEditor(
             store = store, itemId = item.id, title = "Remix", onDismiss = model::closeEditor,
-            onPlay = onStart?.let { start -> { request -> model.closeEditor(); start(PerformanceStart.Instrument(request)) } },
+            onPlay = remixEditorPlay(onStart, model::closeEditor),
         )
+    }
+}
+
+/**
+ * The remix editor's Play: hidden (null) when the sheet has no start handoff; otherwise it closes
+ * the editor, then hands the request to the host.
+ */
+internal fun remixEditorPlay(
+    onStart: ((PerformanceStart) -> Unit)?,
+    closeEditor: () -> Unit,
+): ((PlayInstrumentRequest) -> Unit)? = onStart?.let { start ->
+    { request ->
+        closeEditor()
+        start(PerformanceStart.Instrument(request))
     }
 }
 

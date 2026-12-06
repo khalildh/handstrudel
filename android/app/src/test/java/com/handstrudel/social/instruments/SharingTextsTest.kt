@@ -34,6 +34,7 @@ class SharingTextsTest {
         assertEquals("Delete Orbit", MyInstrumentsText.deleteButton("Orbit"))
         assertEquals("Play Orbit", MyInstrumentsText.play("Orbit"))
         assertEquals("More for Orbit", MyInstrumentsText.more("Orbit"))
+        assertEquals("Android-only: iOS shows the system's error.", "Couldn't export this instrument.", MyInstrumentsText.EXPORT_FAILED)
         assertEquals(listOf("application/json", "application/octet-stream", "*/*"), MyInstrumentsText.IMPORT_TYPES.drop(1))
     }
 

@@ -76,6 +76,9 @@ object MyInstrumentsText {
     fun play(name: String) = "Play $name"
     fun more(name: String) = "More for $name"
 
+    /** Android's own text for a failed export (iOS shows the system's error for the export). */
+    const val EXPORT_FAILED = "Couldn't export this instrument."
+
     /** The document picker's types: the instrument type, JSON, and anything (types vary by sender). */
     val IMPORT_TYPES = arrayOf(InstrumentDocument.MIME_TYPE, "application/json", "application/octet-stream", "*/*")
 }
@@ -99,7 +102,9 @@ fun MyInstrumentsScreen(
     val scope = rememberCoroutineScope()
     val items by store.items.collectAsState()
     val syncError by store.syncError.collectAsState()
-    val syncing by store.isSyncing.collectAsState()
+    // iOS `.refreshable`: the spinner shows only while the player's own pull runs, not for the
+    // screen's opening sync or the syncs that follow a change.
+    var refreshing by remember { mutableStateOf(false) }
     val deviceOnly by store.deviceOnly.collectAsState()
     var failure by remember { mutableStateOf<String?>(null) }
     var editing by remember { mutableStateOf<MyInstrument?>(null) }
@@ -135,8 +140,17 @@ fun MyInstrumentsScreen(
     ) {
         SocialMaterialTheme {
             PullToRefreshBox(
-                isRefreshing = syncing,
-                onRefresh = { scope.launch { store.sync() } },
+                isRefreshing = refreshing,
+                onRefresh = {
+                    refreshing = true
+                    scope.launch {
+                        try {
+                            store.sync()
+                        } finally {
+                            refreshing = false
+                        }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             ) {
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
@@ -175,7 +189,7 @@ fun MyInstrumentsScreen(
                                 try {
                                     InstrumentExport.share(context, item.document)
                                 } catch (e: Exception) {
-                                    failure = e.message ?: InstrumentFileOpener.READ_FAILED
+                                    failure = MyInstrumentsText.EXPORT_FAILED
                                 }
                             },
                             onDelete = { confirmDelete = item },

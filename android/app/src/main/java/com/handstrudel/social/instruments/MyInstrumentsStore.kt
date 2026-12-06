@@ -120,7 +120,16 @@ class MyInstrumentsStore(
 
     // ---- Keeping instruments ----
 
-    fun item(id: UUID): MyInstrument? = items.value.firstOrNull { it.id == id }
+    fun item(id: UUID): MyInstrument? {
+        ensureLoaded()
+        return items.value.firstOrNull { it.id == id }
+    }
+
+    /** Reads the cache first, so a call made before [loadInBackground] finishes sees the kept list. */
+    override fun contains(document: InstrumentDocument): Boolean {
+        ensureLoaded()
+        return items.value.any { it.document == document }
+    }
 
     /** Whether this post's instrument is already kept unchanged. */
     fun hasSaved(post: UUID): Boolean {
@@ -250,6 +259,9 @@ class MyInstrumentsStore(
                 merge(rows)
                 _syncError.value = null
             } catch (e: CancellationException) {
+                // iOS reaches the save below even when its Task is cancelled; on Android the sync
+                // is cancelled with its composition, so keep what moved in or synced so far.
+                if (accountId == account) save()
                 throw e
             } catch (e: Exception) {
                 if (accountId == account) _syncError.value = SYNC_FAILED
@@ -297,7 +309,10 @@ class MyInstrumentsStore(
     }
 
     /** Whether the server refused this one (it stays on this device only), or nobody is signed in. */
-    fun isDeviceOnly(id: UUID): Boolean = accountId == null || id in cache.refused
+    fun isDeviceOnly(id: UUID): Boolean {
+        ensureLoaded()
+        return accountId == null || id in cache.refused
+    }
 
     // ---- Storage ----
 

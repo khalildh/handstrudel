@@ -7,13 +7,17 @@ import com.handstrudel.app.HandStrudelApplication
 import com.handstrudel.app.LinkHooks
 import com.handstrudel.instruments.InstalledInstruments
 import com.handstrudel.social.SocialServices
+import com.handstrudel.instruments.PlayInstrumentRequest
+import com.handstrudel.ui.nav.AppNavigator
 import com.handstrudel.ui.nav.DefaultAppNavigator
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.social.instruments.MyInstrumentsUi
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.UUID
 
 // Owner: sharing (docs/android-1.0.3-parity.md 2.4, 3.9).
 
@@ -28,6 +32,11 @@ import java.io.FileNotFoundException
 class SharingServices private constructor(
     val store: MyInstrumentsStore,
     val posts: PostInstrumentService?,
+    /**
+     * Process-wide main-thread scope (the social scope when configured): work that must finish
+     * after a sheet closes, like iOS's unstructured `Task {}` (keeping or remixing a post's instrument).
+     */
+    val scope: CoroutineScope,
 ) {
     companion object {
         @Volatile private var instance: SharingServices? = null
@@ -48,7 +57,7 @@ class SharingServices private constructor(
                 scope = scope,
                 publish = InstalledInstruments::setMine,
             )
-            val sharing = SharingServices(store, social?.let { PostInstrumentService(it.rest) })
+            val sharing = SharingServices(store, social?.let { PostInstrumentService(it.rest) }, scope)
             instance = sharing
             MyInstrumentsApi.current = store
             store.loadInBackground()
@@ -78,12 +87,41 @@ class SharingServices private constructor(
          */
         private fun presentFileNotice(app: Context, services: AppServices, notice: String) {
             val navigator = (app.applicationContext as? HandStrudelApplication)?.navigator ?: return
-            if (services.engine.isRunning.value) {
+            presentFileNotice(navigator, services.engine.isRunning.value, notice)
+        }
+
+        /** [presentFileNotice]'s decision, apart from the application lookup (tested). */
+        internal fun presentFileNotice(
+            navigator: AppNavigator,
+            running: Boolean,
+            notice: String,
+            open: (String?) -> Unit = MyInstrumentsUi::open,
+        ) {
+            if (running) {
                 navigator.showError(DefaultAppNavigator.ALERT_TITLE, notice)
                 return
             }
             navigator.select(Destination.Music)
-            MyInstrumentsUi.open(notice)
+            open(notice)
+        }
+
+        /**
+         * iOS `.task(id: auth.userId)`: switch the store to the account, then sync. The sync runs
+         * on the store's process-wide scope, so leaving the activity does not cancel it.
+         */
+        fun followAccount(store: MyInstrumentsStore, userId: UUID?): Job {
+            store.setAccount(userId)
+            return store.syncInBackground()
+        }
+
+        /** iOS `openInstrument` from My instruments: `showInstruments = false`, then play. */
+        fun playFromMyInstruments(
+            navigator: AppNavigator,
+            request: PlayInstrumentRequest,
+            close: () -> Unit = MyInstrumentsUi::close,
+        ) {
+            close()
+            navigator.playInstrument(request)
         }
     }
 }

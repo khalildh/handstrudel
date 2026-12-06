@@ -81,20 +81,14 @@ object SharingSlots {
         val services = LocalAppServices.current
         val navigator = LocalAppNavigator.current
         val userId by services.auth.userId.collectAsState()
-        LaunchedEffect(userId) {
-            store.setAccount(userId)
-            store.sync()
-        }
+        LaunchedEffect(userId) { SharingServices.followAccount(store, userId) }
         if (MyInstrumentsUi.isOpen) {
             MyInstrumentsScreen(
                 store = store,
                 notice = MyInstrumentsUi.notice,
                 onDismiss = MyInstrumentsUi::close,
                 // iOS `openInstrument`: `showInstruments = false`, then play.
-                onPlay = { request ->
-                    MyInstrumentsUi.close()
-                    navigator.playInstrument(request)
-                },
+                onPlay = { request -> SharingServices.playFromMyInstruments(navigator, request) },
             )
         }
     }

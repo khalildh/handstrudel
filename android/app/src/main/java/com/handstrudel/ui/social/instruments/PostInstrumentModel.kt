@@ -29,7 +29,13 @@ class PostInstrumentModel(
     private val store: MyInstrumentsStore,
     private val load: suspend (UUID) -> InstrumentDocument,
     private val loadChain: suspend (UUID) -> List<InstrumentChainLink>,
+    /** The sheet's scope: the chain and the play handoff, which needs its host still there. */
     private val scope: CoroutineScope,
+    /**
+     * Where Save and Remix run (`SharingServices.scope`): like iOS's unstructured `Task {}`,
+     * they finish even when the sheet closes while the file loads.
+     */
+    private val keepScope: CoroutineScope = scope,
 ) {
     data class State(
         val chain: List<InstrumentChainLink> = emptyList(),
@@ -88,17 +94,17 @@ class PostInstrumentModel(
     // ---- Actions ----
 
     /** "Play this instrument" / "Play this exactly": the request goes to [send] (the host's start handoff). */
-    fun play(exactly: Boolean, send: (PlayInstrumentRequest) -> Unit) = withDocument { document ->
+    fun play(exactly: Boolean, send: (PlayInstrumentRequest) -> Unit) = withDocument(scope) { document ->
         send(PlayInstrumentRequest(document, video.id, if (exactly) video.soundSetup else null))
     }
 
-    fun save() = withDocument { document ->
+    fun save() = withDocument(keepScope) { document ->
         store.save(document, video.id, maker)
         _state.update { it.copy(message = SAVED) }
         store.syncInBackground()
     }
 
-    fun remix() = withDocument { document ->
+    fun remix() = withDocument(keepScope) { document ->
         val item = store.remix(document, video.id, maker)
         _state.update { it.copy(remixing = item) }
         store.syncInBackground()
@@ -107,9 +113,9 @@ class PostInstrumentModel(
     fun closeEditor() = _state.update { it.copy(remixing = null) }
 
     /** iOS `load(_:)`: working while it runs, the failure's text when it throws. */
-    private fun withDocument(use: (InstrumentDocument) -> Unit) {
+    private fun withDocument(on: CoroutineScope, use: (InstrumentDocument) -> Unit) {
         _state.update { it.copy(working = true, failure = null) }
-        scope.launch {
+        on.launch {
             try {
                 use(load(video.id))
             } catch (e: CancellationException) {

@@ -11,6 +11,10 @@ import com.handstrudel.social.model.Video
 import com.handstrudel.social.video
 import com.handstrudel.ui.social.instruments.PostInstrumentModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
@@ -119,6 +123,29 @@ class PostInstrumentModelTest {
         assertEquals(item, model.state.value.remixing)
         model.closeEditor()
         assertNull(model.state.value.remixing)
+    }
+
+    @Test fun closingTheSheetWhileTheFileLoadsStillSavesAndRemixes() = runTest {
+        val store = MyInstrumentsStore(tmp.newFolder(), null, this)
+        val gate = CompletableDeferred<InstrumentDocument>()
+        val sheet = CoroutineScope(coroutineContext + Job())
+        val model = PostInstrumentModel(
+            post(), PostInstrumentSummary("Orbit", PostInstrumentSummary.Kind.OWN, remixesAllowed = true),
+            store, { gate.await() }, { emptyList() }, scope = sheet, keepScope = this,
+        )
+        model.save()
+        model.remix()
+        val sent = mutableListOf<PlayInstrumentRequest>()
+        model.play(exactly = false) { sent += it }
+        runCurrent()
+        sheet.cancel() // the sheet closes before `instrument_spec` arrives
+        gate.complete(document)
+        advanceUntilIdle()
+        assertEquals(
+            listOf(MyInstrument.Kind.REMIXED, MyInstrument.Kind.SAVED).sorted(),
+            store.items.value.map { it.kind }.sorted(),
+        )
+        assertTrue("The play handoff needs its host: it goes with the sheet.", sent.isEmpty())
     }
 
     @Test fun playHandsTheRequestToTheHostWithOrWithoutThePostsSound() = runTest {

@@ -4,7 +4,9 @@ import com.handstrudel.instruments.InstrumentDocument
 import com.handstrudel.instruments.InstrumentLoadException
 import com.handstrudel.instruments.KeptInstrument
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -403,5 +405,51 @@ class MyInstrumentsStoreTest {
         store.syncInBackground()
         advanceUntilIdle()
         assertEquals(1, remote.rows.size)
+    }
+
+    @Test fun aCancelledSyncStillWritesTheInstrumentsMovedInAtSignIn() = runTest {
+        store(null, this).addCreated(document).getOrThrow()
+        val stalled = object : MyInstrumentsRemote {
+            override suspend fun fetch(): List<MyInstrumentsRemote.Row> = kotlinx.coroutines.awaitCancellation()
+            override suspend fun insert(row: MyInstrumentsRemote.Row): MyInstrumentsRemote.InsertResult =
+                kotlinx.coroutines.awaitCancellation()
+            override suspend fun update(id: UUID, spec: JsonElement) = Unit
+            override suspend fun delete(id: UUID) = Unit
+        }
+        val store = store(stalled, this)
+        val account = UUID.randomUUID()
+        store.setAccount(account)
+        assertFalse("The device file is cleared at sign-in.", File(tmp.root, "instruments-device.json").readText().contains(document.name))
+        val job = launch { store.sync() }
+        runCurrent()
+        assertTrue(store.isSyncing.value)
+        job.cancel()
+        advanceUntilIdle()
+        assertFalse(store.isSyncing.value)
+        assertNull("A cancellation is not a sync failure.", store.syncError.value)
+
+        val reopened = store(null, this)
+        reopened.setAccount(account)
+        assertEquals(listOf(document), reopened.items.value.map { it.document })
+    }
+
+    @Test fun readsBeforeTheBackgroundLoadSeeTheKeptList() = runTest {
+        val kept = store(null, this).addCreated(document).getOrThrow()
+        val launched = MyInstrumentsStore(
+            tmp.root, null, this, clock = ::tick, publish = { published += it },
+            io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        launched.loadInBackground()
+        assertTrue("The background read has not run yet.", launched.items.value.isEmpty())
+        assertTrue(launched.contains(document))
+        assertEquals(kept.id, launched.item(kept.id)?.id)
+        assertTrue(launched.isDeviceOnly(kept.id))
+        advanceUntilIdle()
+        assertEquals(listOf(kept.id), launched.items.value.map { it.id })
+
+        val other = MyInstrumentsStore(
+            tmp.root, null, this, clock = ::tick, io = kotlinx.coroutines.test.StandardTestDispatcher(testScheduler),
+        )
+        assertTrue("Through the interface ai's panel uses.", (other as MyInstrumentsApi).contains(document))
     }
 }
