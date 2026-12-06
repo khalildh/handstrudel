@@ -516,10 +516,10 @@ struct ContentView: View {
                         onDrafts: { showDrafts = true },
                         onLoops: { showLoops = true },
                         onSetups: { showSetups = true },
-                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil,
                         dailyCard: SocialConfig.isConfigured ? AnyView(DailySoundCard(
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
-                            onSignIn: { destination = .account })) : nil
+                            onSignIn: { destination = .account })) : nil,
+                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil
                     )
                 case .account:
                     if SocialConfig.isConfigured {

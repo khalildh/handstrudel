@@ -1494,11 +1494,17 @@ struct AISongJobView: View {
 // MARK: - Report (2.14)
 
 struct AISongReportView: View {
-    static let reasons: [(value: String, text: String)] = [
-        ("offensive", "It's offensive or inappropriate"),
-        ("copies_existing", "It sounds like an existing song"),
-        ("voice", "It uses someone's voice"),
-        ("other", "Something else"),
+    struct Reason: Identifiable {
+        let value: String
+        let text: String
+        var id: String { value }
+    }
+
+    static let reasons: [Reason] = [
+        Reason(value: "offensive", text: "It's offensive or inappropriate"),
+        Reason(value: "copies_existing", text: "It sounds like an existing song"),
+        Reason(value: "voice", text: "It uses someone's voice"),
+        Reason(value: "other", text: "Something else"),
     ]
 
     let job: AISongJob
@@ -1531,7 +1537,7 @@ struct AISongReportView: View {
                     }
                 }
                 Section("What's wrong?") {
-                    ForEach(Self.reasons, id: \.value) { item in
+                    ForEach(Self.reasons) { item in
                         Button {
                             reason = item.value
                         } label: {
