@@ -3,11 +3,16 @@ package com.handstrudel.social.invite
 import com.handstrudel.app.InMemoryPrefsStore
 import com.handstrudel.app.PrefsStore
 import com.handstrudel.social.SeenRequest
+import com.handstrudel.social.data.HttpTransport
 import com.handstrudel.social.data.RestJson
+import com.handstrudel.social.data.RestResponse
+import com.handstrudel.social.data.SupabaseRest
 import com.handstrudel.social.fakeRest
 import com.handstrudel.social.video
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -62,6 +67,48 @@ class InviteManagerTest {
         )
     }
 
+    /**
+     * A manager whose requests stay unanswered until [gate] opens, like a request that is still
+     * on its way. [fakeRest] answers at once, which hides anything that happens in between.
+     */
+    private fun slowManager(
+        scope: CoroutineScope,
+        server: Server,
+        gate: CompletableDeferred<Unit>,
+        respond: (SeenRequest) -> Pair<Int, String>,
+    ): InviteManager {
+        val seen = mutableListOf<SeenRequest>()
+        server.seen = seen
+        val transport = HttpTransport { request ->
+            val arrived = SeenRequest(request)
+            seen += arrived
+            server.events += arrived.path
+            gate.await()
+            val (status, body) = respond(arrived)
+            RestResponse(status, body)
+        }
+        return InviteManager(
+            rest = SupabaseRest("https://example.test", "anon-key", transport) { "jwt" },
+            prefs = InMemoryPrefsStore(), scope = scope,
+            refreshStore = { server.events += "store.refresh" },
+            onRedeemed = { server.redeemed++ },
+        )
+    }
+
+    /** The server's rule for one account: the first code is accepted, any later try is `already_redeemed`. */
+    private fun redeemOnce(): (SeenRequest) -> Pair<Int, String> {
+        var redeems = 0
+        return { request ->
+            when {
+                request.path != "/rpc/redeem_invite_code" -> 200 to "[]"
+                redeems++ == 0 -> 200 to """{"ok":true,"inviter":"maya","inviter_rewarded":true}"""
+                else -> 200 to """{"ok":false,"reason":"already_redeemed"}"""
+            }
+        }
+    }
+
+    private fun Server.redeemRequests(): Int = paths().count { it == "/rpc/redeem_invite_code" }
+
     private fun json(text: String): JsonElement = RestJson.parseToJsonElement(text)
 
     // ---- Links -----------------------------------------------------------------------------
@@ -88,8 +135,145 @@ class InviteManagerTest {
         val invites = manager(this)
         val link = "https://handstrudel.com/watch?v=0f8fad5b-d9cb-469f-a165-70867728950e&invite=ABCD2345"
         assertFalse(invites.capture(link, signedInAndReady = false))
+        advanceUntilIdle()
         assertEquals("ABCD2345", invites.pendingCode.value)
         assertNull("the post opens, so there is no alert on top of it", invites.notice.value)
+    }
+
+    // A link that starts the app is handled before the saved session is restored: the account
+    // is not known yet, and a signed-in one still reads as signed out.
+
+    @Test fun aLinkBeforeTheAccountIsKnownKeepsTheCodeAndSaysNothingYet() = runTest {
+        val prefs = InMemoryPrefsStore()
+        val server = Server(mutableMapOf("/rpc/redeem_invite_code" to (200 to """{"ok":true,"inviter":"maya","inviter_rewarded":true}""")))
+        val invites = manager(this, server, prefs)
+        val ready = CompletableDeferred<Boolean>()
+
+        assertTrue("an invite-only link has nothing else to open", invites.capture(inviteLink) { ready.await() })
+        advanceUntilIdle()
+        assertEquals("the code is kept at once", "ABCD2345", prefs.getString("invite.pendingCode"))
+        assertNull("no \"create an account\" for an account that may be signed in", invites.notice.value)
+        assertTrue(server.seen.isEmpty())
+
+        // The session is back, with a finished profile: the code is redeemed, and that is all that is said.
+        ready.complete(true)
+        advanceUntilIdle()
+        assertEquals(listOf("/rpc/redeem_invite_code"), server.paths())
+        assertEquals(InviteText.acceptedMessage("maya", inviterRewarded = true), invites.notice.value)
+        assertNull(invites.pendingCode.value)
+    }
+
+    @Test fun aLinkBeforeTheAccountIsKnownSaysTheCodeIsSavedOnceThereIsNoAccount() = runTest {
+        val server = Server()
+        val invites = manager(this, server)
+        val ready = CompletableDeferred<Boolean>()
+
+        assertTrue(invites.capture(inviteLink) { ready.await() })
+        advanceUntilIdle()
+        assertNull(invites.notice.value)
+
+        // Nobody is signed in (or sign-up isn't finished): the code waits for sign-up.
+        ready.complete(false)
+        advanceUntilIdle()
+        assertEquals(InviteText.savedNotice("ABCD2345"), invites.notice.value)
+        assertEquals("ABCD2345", invites.pendingCode.value)
+        assertTrue(server.seen.isEmpty())
+    }
+
+    @Test fun aLinkBeforeTheAccountIsKnownSaysNothingAboutACodeThatIsGoneByThen() = runTest {
+        val invites = manager(this)
+        val ready = CompletableDeferred<Boolean>()
+
+        // Sign-up used (or cleared) the code while the account was still loading.
+        invites.capture(inviteLink) { ready.await() }
+        advanceUntilIdle()
+        invites.setPending(null)
+        ready.complete(false)
+        advanceUntilIdle()
+        assertNull(invites.notice.value)
+
+        // A watch link's post opens, so its code is saved without an alert, as before.
+        val watch = CompletableDeferred<Boolean>()
+        assertFalse(invites.capture("https://handstrudel.com/watch?v=0f8fad5b-d9cb-469f-a165-70867728950e&invite=ABCD2345") { watch.await() })
+        watch.complete(false)
+        advanceUntilIdle()
+        assertEquals("ABCD2345", invites.pendingCode.value)
+        assertNull(invites.notice.value)
+    }
+
+    @Test fun aLinkAndAnAccountChangeSendTheSavedCodeOnce() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server()
+        val invites = slowManager(this, server, gate, redeemOnce())
+
+        // An invite link opens a new screen in a signed-in app. The link redeems the code, and
+        // so does the new screen's account check, while the first request is still on its way.
+        assertTrue(invites.capture(inviteLink, signedInAndReady = true))
+        val account = launch { invites.accountChanged(me, ready = true) }
+        runCurrent()
+        assertEquals("one request, still unanswered", listOf("/rpc/redeem_invite_code"), server.paths())
+        assertEquals("ABCD2345", invites.pendingCode.value)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        account.join()
+
+        assertEquals("the code is sent once", 1, server.redeemRequests())
+        assertEquals(
+            "not replaced by \"You've already used an invite code.\"",
+            InviteText.acceptedMessage("maya", inviterRewarded = true), invites.notice.value,
+        )
+        assertNull(invites.pendingCode.value)
+        assertEquals(1, server.redeemed)
+        assertEquals(
+            "the account change goes on once the code is settled",
+            "/rpc/my_invite", server.events[server.events.indexOf("/rpc/redeem_invite_code") + 1],
+        )
+    }
+
+    @Test fun anAccountChangeAndALinkSendTheSavedCodeOnceToo() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server()
+        val invites = slowManager(this, server, gate, redeemOnce())
+        invites.setPending("ABCD2345")
+
+        // The other order: the account check is already redeeming when the same link comes in.
+        val account = launch { invites.accountChanged(me, ready = true) }
+        runCurrent()
+        assertTrue(invites.capture(inviteLink, signedInAndReady = true))
+        runCurrent()
+        assertEquals(1, server.redeemRequests())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        account.join()
+        assertEquals(1, server.redeemRequests())
+        assertEquals(InviteText.acceptedMessage("maya", inviterRewarded = true), invites.notice.value)
+    }
+
+    @Test fun theWaitingCallerTriesOnceMoreAfterAFailedRequest() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        val server = Server()
+        var tries = 0
+        val invites = slowManager(this, server, gate) { request ->
+            when {
+                request.path != "/rpc/redeem_invite_code" -> 200 to "[]"
+                tries++ == 0 -> 500 to """{"message":"boom"}"""
+                else -> 200 to """{"ok":true,"inviter":"maya","inviter_rewarded":true}"""
+            }
+        }
+
+        invites.capture(inviteLink, signedInAndReady = true)
+        val account = launch { invites.accountChanged(me, ready = true) }
+        runCurrent()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        account.join()
+
+        // The first request failed, so the code was still saved when the second caller's turn came.
+        assertEquals(2, server.redeemRequests())
+        assertEquals(InviteText.acceptedMessage("maya", inviterRewarded = true), invites.notice.value)
+        assertNull(invites.pendingCode.value)
     }
 
     @Test fun otherLinksAreNotCaptured() = runTest {
@@ -221,6 +405,71 @@ class InviteManagerTest {
             "Couldn't check that intro. Check your connection and try again. Clear it to continue without it.",
             invites.redeemAtSignUp(code = "ABCD2345", introducer = null),
         )
+    }
+
+    @Test fun signUpDoesNotSendAnAcceptedAnswerASecondTime() = runTest {
+        val server = Server()
+        val invites = manager(this, server, respond = redeemOnce())
+        invites.accountChanged(me, ready = false)
+
+        // Continue: the code is accepted, then saving the profile fails (the username is taken).
+        assertNull(invites.redeemAtSignUp(code = "abcd2345", introducer = null))
+        assertEquals(1, server.redeemRequests())
+
+        // Continue again with another username. The code is still in the form; asking the
+        // server again would answer `already_redeemed` and block sign-up on an accepted code.
+        assertNull(invites.redeemAtSignUp(code = "ABCD2345", introducer = null))
+        assertEquals("the accepted answer is not sent again", 1, server.redeemRequests())
+        assertEquals(1, server.redeemed)
+
+        // A different answer is a new question, and the server's reply is shown.
+        assertEquals(
+            "You've already used an invite code. Clear it to continue without it.",
+            invites.redeemAtSignUp(code = "WXYZ2345", introducer = null),
+        )
+        assertEquals(2, server.redeemRequests())
+        // Clearing the entry still lets sign-up go on.
+        assertNull(invites.redeemAtSignUp(code = "", introducer = null))
+        assertEquals(2, server.redeemRequests())
+    }
+
+    @Test fun signUpRemembersAnAcceptedIntroducerOnlyForItsAccount() = runTest {
+        val picked = IntroducerCandidate(other, "maya")
+        val server = Server(mutableMapOf("/rpc/redeem_invite_code" to (200 to """{"ok":true,"inviter":"maya"}""")))
+        val invites = manager(this, server)
+        invites.accountChanged(me, ready = false)
+
+        assertNull(invites.redeemAtSignUp(code = "", introducer = picked))
+        assertNull(invites.redeemAtSignUp(code = "", introducer = picked))
+        assertEquals(1, server.redeemRequests())
+        // The same code typed instead is another answer.
+        assertNull(invites.redeemAtSignUp(code = "ABCD2345", introducer = null))
+        assertEquals(2, server.redeemRequests())
+
+        // Someone else signs up on this device with the same answer: it is theirs to send.
+        invites.accountChanged(null, ready = false)
+        invites.accountChanged(other, ready = false)
+        assertNull(invites.redeemAtSignUp(code = "ABCD2345", introducer = null))
+        assertEquals(3, server.redeemRequests())
+    }
+
+    @Test fun signUpAsksAgainAfterARejectionOrAFailedRequest() = runTest {
+        val server = Server(mutableMapOf("/rpc/redeem_invite_code" to (503 to "{}")))
+        val invites = manager(this, server)
+        invites.accountChanged(me, ready = false)
+
+        assertEquals(
+            "Couldn't check that intro. Check your connection and try again. Clear it to continue without it.",
+            invites.redeemAtSignUp(code = "ABCD2345", introducer = null),
+        )
+        server.answers["/rpc/redeem_invite_code"] = 200 to """{"ok":false,"reason":"not_found"}"""
+        assertEquals(
+            "We couldn't find that invite code or account. Check it and try again. Clear it to continue without it.",
+            invites.redeemAtSignUp(code = "ABCD2345", introducer = null),
+        )
+        server.answers["/rpc/redeem_invite_code"] = 200 to """{"ok":true,"inviter":"maya"}"""
+        assertNull(invites.redeemAtSignUp(code = "ABCD2345", introducer = null))
+        assertEquals("only an accepted answer is remembered", 3, server.redeemRequests())
     }
 
     // ---- Account ----------------------------------------------------------------------------

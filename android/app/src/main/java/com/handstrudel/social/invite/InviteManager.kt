@@ -13,6 +13,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -65,14 +67,38 @@ class InviteManager(
 
     private var accountId: UUID? = null
 
+    /**
+     * A link and an account change can both ask for the saved code to be redeemed (iOS has the
+     * same two callers). They take turns, so the code is sent once: see [redeemPending].
+     */
+    private val redeemingPending = Mutex()
+
+    /**
+     * The answer the sign-up form already had accepted, with the account it was for: see
+     * [redeemAtSignUp]. Kept in memory only.
+     */
+    private var acceptedAtSignUp: Pair<UUID?, String>? = null
+
     /** Captures an invite code from a link. Returns true if the link was only an invite. */
-    fun capture(url: String, signedInAndReady: Boolean): Boolean {
+    fun capture(url: String, signedInAndReady: Boolean): Boolean = capture(url) { signedInAndReady }
+
+    /**
+     * [capture] for a link that can arrive before the account is known. A link that starts the
+     * app is handled before the saved session is restored, when a signed-in account still reads
+     * as signed out; saying "create an account" to it then would be wrong. So the code is kept
+     * at once, and what happens to it (and what is said) waits for [signedInAndReady], which
+     * answers once the account is known.
+     */
+    fun capture(url: String, signedInAndReady: suspend () -> Boolean): Boolean {
         val parsed = InviteCode.parse(url) ?: return false
         setPending(parsed.code)
-        if (signedInAndReady) {
-            scope.launch { redeemPending() }
-        } else if (parsed.isInviteOnly) {
-            _notice.value = InviteText.savedNotice(parsed.code)
+        scope.launch {
+            if (signedInAndReady()) {
+                redeemPending()
+            } else if (parsed.isInviteOnly && _pendingCode.value == parsed.code) {
+                // Still the code this link brought: nothing newer replaced it while waiting.
+                _notice.value = InviteText.savedNotice(parsed.code)
+            }
         }
         return parsed.isInviteOnly
     }
@@ -95,6 +121,7 @@ class InviteManager(
             _stats.value = null
             _introducer.value = null
             _celebration.value = null
+            acceptedAtSignUp = null
         }
         if (id == null || !ready) return
         redeemPending()
@@ -102,9 +129,17 @@ class InviteManager(
         refreshRewards()
     }
 
-    /** An existing, set-up account opened an invite link: try it, and say what happened. */
-    private suspend fun redeemPending() {
-        val code = _pendingCode.value ?: return
+    /**
+     * An existing, set-up account opened an invite link: try it, and say what happened.
+     *
+     * One at a time. A link that opens a new screen in a signed-in app gets here twice, from
+     * [capture] and from [accountChanged], and the code stays saved until the server answers.
+     * Sent twice, the second answer is `already_redeemed`, which would replace "You're in" with
+     * "You've already used an invite code." The second caller waits instead, and then finds
+     * the code used (or, after a failed request, tries it once more).
+     */
+    private suspend fun redeemPending() = redeemingPending.withLock {
+        val code = _pendingCode.value ?: return@withLock
         _notice.value = when (val outcome = redeem(code)) {
             is InviteRedeemOutcome.Accepted -> InviteText.acceptedMessage(outcome.inviter, outcome.inviterRewarded)
             is InviteRedeemOutcome.Rejected -> outcome.message
@@ -149,17 +184,27 @@ class InviteManager(
      *
      * Returns null when sign-up can go on (accepted, or nothing was entered), or the text to
      * show under the entry when the answer was rejected.
+     *
+     * Saving the profile can fail after the answer was accepted (the username is taken, the
+     * network dropped), and the form then sends the same answer again. The server would call
+     * that `already_redeemed` and the form would ask to clear an answer that is on record, so
+     * an answer this account already had accepted is not sent twice. (iOS sends it again.)
      */
     suspend fun redeemAtSignUp(code: String, introducer: IntroducerCandidate?): String? {
-        val outcome = when {
-            introducer != null -> redeem(introducer.id)
-            code.isNotEmpty() -> redeem(code)
-            else -> {
-                setPending(null)
+        val answer = signUpAnswer(code, introducer)
+        if (answer == null) {
+            setPending(null)
+            return null
+        }
+        val asked = accountId to answer
+        if (asked == acceptedAtSignUp) return null
+        return when (val outcome = if (introducer != null) redeem(introducer.id) else redeem(code)) {
+            is InviteRedeemOutcome.Accepted -> {
+                acceptedAtSignUp = asked
                 null
             }
+            is InviteRedeemOutcome.Rejected -> outcome.message + InviteText.REJECTION_SUFFIX
         }
-        return (outcome as? InviteRedeemOutcome.Rejected)?.let { it.message + InviteText.REJECTION_SUFFIX }
     }
 
     /** Creators whose @username starts with [prefix], for picking who introduced you. */
@@ -259,6 +304,16 @@ class InviteManager(
         const val PENDING_KEY = "invite.pendingCode"
 
         private val NO_PARAMS = JsonObject(emptyMap())
+
+        /**
+         * What the sign-up form answers "Who introduced you?" with, in one comparable value: the
+         * picked @username wins over a typed code; null when nothing was entered.
+         */
+        private fun signUpAnswer(code: String, introducer: IntroducerCandidate?): String? = when {
+            introducer != null -> "introducer:${introducer.id.lower()}"
+            code.isNotEmpty() -> "code:${InviteCode.normalize(code) ?: code}"
+            else -> null
+        }
 
         /** The `ilike` prefix for an @username search, or null when fewer than 2 usable characters. */
         fun introducerQuery(prefix: String): String? {

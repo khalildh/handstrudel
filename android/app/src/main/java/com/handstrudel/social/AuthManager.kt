@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -89,6 +90,15 @@ class AuthManager(
             }
             return session?.takeUnless { isExpired(it.expiresAt.toEpochMilliseconds(), nowMillis) }
         }
+
+        /**
+         * The rule behind [awaitRestored]: the saved session has been looked at, and no profile
+         * request is out. Returns at once when both already hold.
+         */
+        internal suspend fun awaitRestored(initialized: StateFlow<Boolean>, loadingProfile: StateFlow<Boolean>) {
+            initialized.first { it }
+            loadingProfile.first { !it }
+        }
     }
 
     enum class AccountDeletionResult { DELETED, UNCONFIRMED }
@@ -106,7 +116,10 @@ class AuthManager(
     override val profile: StateFlow<Profile?> = _profile
     private val _isLoadingProfile = MutableStateFlow(false)
     val isLoadingProfile: StateFlow<Boolean> = _isLoadingProfile
-    /** True once supabase-kt restored (or failed to restore) the saved session. */
+    /**
+     * True once supabase-kt restored (or failed to restore) the saved session and [userId]
+     * shows the result.
+     */
     private val _initialized = MutableStateFlow(false)
     val initialized: StateFlow<Boolean> = _initialized
     val errorMessage = MutableStateFlow<String?>(null)
@@ -118,6 +131,14 @@ class AuthManager(
         combine(_userId, _profile) { id, p -> needsSetup(id, p) }.stateIn(scope, SharingStarted.Eagerly, false)
 
     private fun needsSetup(id: UUID?, p: Profile?) = id != null && (p?.username == null || p.acceptedTermsAt == null)
+
+    /**
+     * Suspends until the saved session has been restored (or found missing) and, when there is
+     * one, its profile request has answered. Before that, [isSignedIn] and [needsProfileSetup]
+     * describe a state that is still loading: right after launch a signed-in account reads as
+     * signed out, then as needing setup. Returns at once when nothing is loading.
+     */
+    suspend fun awaitRestored() = awaitRestored(_initialized, _isLoadingProfile)
 
     /** Profile photos and portfolio thumbnails (iOS `accountPortfolio.images`). */
     val images: ProfileImageStore<Bitmap> = ProfileImageStore(scope, fetch = { url -> fetchImage(http, url) })
@@ -133,13 +154,15 @@ class AuthManager(
         scope.launch {
             auth.sessionStatus.collect { status ->
                 if (status is SessionStatus.Initializing) return@collect
-                _initialized.value = true
                 lastSession = when (status) {
                     is SessionStatus.Authenticated -> status.session
                     is SessionStatus.NotAuthenticated -> null
                     else -> lastSession
                 }
                 applyStatus(status)
+                // Last, so that whoever waits for it ([awaitRestored]) reads the restored
+                // account and its profile request, not the empty state from before.
+                _initialized.value = true
             }
         }
     }
@@ -193,8 +216,10 @@ class AuthManager(
         _isLoadingProfile.value = true
         val refreshed = runCatching { rest.from("profiles").select().eq("id", userId).single().decodeSingle<Profile>() }.getOrNull()
         if (_userId.value != userId || profileRequest != request) return
-        _isLoadingProfile.value = false
+        // The profile first, the flag last: whoever waits for the flag ([awaitRestored]) is
+        // resumed inside its setter and must find the profile that was just loaded.
         if (refreshed != null && refreshed.id == userId) _profile.value = refreshed
+        _isLoadingProfile.value = false
     }
 
     // ---- AuthSession seam -------------------------------------------------------
