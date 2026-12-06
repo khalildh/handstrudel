@@ -64,8 +64,11 @@ extension ContentView {
     #if DEBUG
     func openSampleDraft(at url: URL) {
         do {
-            let draft = try drafts.begin(instrument: engine.selectedSoundFontInstrument.name, mode: currentModeName,
+            var draft = try drafts.begin(instrument: engine.selectedSoundFontInstrument.name, mode: currentModeName,
                                          replyTo: replyTarget)
+            // A sample take has no microphone and no jam.
+            draft.includesMicrophone = false
+            draft.recordedInJam = false
             do {
                 try FileManager.default.copyItem(at: url, to: drafts.videoURL(for: draft.id))
                 try drafts.complete(draft)

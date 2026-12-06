@@ -20,6 +20,7 @@ extension ContentView {
             openSocialLink(url)
         }
         .inviteRewards(auth: auth)
+        .aiSongs(auth: auth, storeManager: storeManager, drafts: drafts)
         .onContinueUserActivity(NSUserActivityTypeBrowsingWeb) { activity in
             if let url = activity.webpageURL { openSocialLink(url) }
         }
@@ -47,6 +48,10 @@ extension ContentView {
 
     func openSocialLink(_ url: URL) {
         if InstrumentDocument.isInstrumentFile(url) { return openInstrumentFile(url) }
+        if AISongLink.matches(url) {
+            AISongCenter.shared.openFromLink()
+            return
+        }
         if InviteManager.shared.capture(url, signedInAndReady: auth.isSignedIn && !auth.needsProfileSetup) { return }
         guard let link = PerformanceLink(url: url) else { return }
         openPerformance(link)

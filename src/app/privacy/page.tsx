@@ -7,7 +7,7 @@ export const viewport = infoViewport;
 export default function Privacy() {
   return (
     <SiteInfoPage title="Privacy Policy" path="/privacy">
-      <p><strong>Last updated:</strong> November 2026</p>
+      <p><strong>Last updated:</strong> December 2026</p>
 
       <h2>Overview</h2>
       <p>HandStrudel is a hand-tracking musical instrument app. Your privacy matters to us. This policy explains what data we collect and how we use it. You can play, watch videos, and read comments without an account. You need an account to post videos or comments and use other social features.</p>
@@ -38,6 +38,11 @@ export default function Privacy() {
       <p>Your account has an invite code. If someone signs up with it, we record that they used your code so we can grant the reward and keep your intro tally. You can see the username and profile photo of each person who joined with your code, and whether they&apos;ve posted. The person who joined can see who invited them. Nobody else can see who introduced whom. Your intro count and milestone badge are public on your profile.</p>
       <p>We don&apos;t use device identifiers, IP addresses or other device signals for invites. Rewards are granted through RevenueCat using your account ID.</p>
 
+      <h2>AI songs</h2>
+      <p>Where it is available, you can ask HandStrudel to turn one of your takes into an AI-generated song. It is optional and nothing is sent until you agree in the app. When you make an AI song, we upload the audio of the take you choose and the style you pick, and send them to Suno, the company that generates the song. We do not send Suno your name, email address or account details.</p>
+      <p>Suno handles what it receives under its own terms and privacy notice, which may allow it to keep the audio and use it to improve its services; we cannot recall audio after it has been sent. We delete our copy of the uploaded audio when the AI song is finished or has failed. The AI songs we store for you stay until you delete them or your account. We keep a record that you agreed, to which text, and when. You can withdraw your agreement in the app at any time.</p>
+      <p>If you delete your account we delete your AI songs and keep only counts that no longer point to you (dates and outcomes), so that usage limits keep working. To find out whether AI songs are available to you, the app sends its platform, version number and your device&apos;s region setting. AI songs are for people 18 and older.</p>
+
       <h2>Public video views</h2>
       <p>Public videos also show aggregate view counts. We count playback, not just loading the page, and use a random code for each watched clip to avoid counting the same session's replays. The code is not reused across clips and is separate from optional usage analytics.</p>
       <p>Public performance metrics also include a total of saves and completed in-app shares. Your Saved list stays private. We do not store who received a shared link.</p>
@@ -63,6 +68,7 @@ export default function Privacy() {
         <li><strong>Apple</strong> — Sign in with Apple, in-app purchases (we never see payment details), and delivering push notifications.</li>
         <li><strong>RevenueCat</strong> — managing in-app purchase status, linked to your account ID when you&apos;re signed in.</li>
       </ul>
+      <p><strong>Suno</strong> is not one of those providers: Suno receives audio only when you ask for an AI song, and uses it under its own terms.</p>
 
       <h2>Your choices</h2>
       <ul>
@@ -71,6 +77,7 @@ export default function Privacy() {
         <li>Delete your comments using the menu beside them.</li>
         <li>Delete your account from your profile (<strong>⋯ → Delete account</strong>). This permanently removes your profile, posts, comments, and files from our systems.</li>
         <li>Choose which notifications you get in Account settings (<strong>Notifications</strong>), or turn them off in iPhone Settings. Signing out removes this device&apos;s push token from your account.</li>
+        <li>Delete an AI song from the AI songs list, and withdraw your agreement to send takes to Suno under <strong>Privacy</strong> there.</li>
         <li>Email us to ask for a copy of your data or to correct it.</li>
       </ul>
 

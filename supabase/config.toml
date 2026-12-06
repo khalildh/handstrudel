@@ -452,3 +452,9 @@ verify_jwt = false
 
 [functions.generate-instrument]
 verify_jwt = false
+
+[functions.ai-songs]
+verify_jwt = false
+
+[functions.ai-songs-worker]
+verify_jwt = false

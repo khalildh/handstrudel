@@ -13,6 +13,20 @@ final class PushNotificationTests: XCTestCase {
         XCTAssertNil(PushSupport.link(from: [:]))
     }
 
+    func testAISongPushesOpenTheLibraryLink() {
+        // ai_song_ready and ai_song_failed both carry handstrudel://ai-songs (docs/ai-songs.md 5.9).
+        XCTAssertEqual(PushSupport.link(from: ["type": "ai_song_ready", "link": "handstrudel://ai-songs"]),
+                       AISongLink.url)
+        XCTAssertEqual(PushSupport.link(from: ["type": "ai_song_failed", "link": "handstrudel://ai-songs"]),
+                       AISongLink.url)
+        XCTAssertNil(PushSupport.link(from: ["link": "handstrudel://ai-songs/extra"]))
+        XCTAssertNil(PushSupport.link(from: ["link": "handstrudel://ai-songs?x=1"]))
+        XCTAssertNil(PushSupport.link(from: ["link": "https://ai-songs"]))
+        // No new analytics kinds (D11): opened AI song pushes count as "other".
+        XCTAssertEqual(AppAnalytics.NotificationKind(pushType: "ai_song_ready"), .other)
+        XCTAssertEqual(AppAnalytics.NotificationKind(pushType: "ai_song_failed"), .other)
+    }
+
     func testTokenHexMatchesAPNsFormat() {
         XCTAssertEqual(PushSupport.hex(Data([0x00, 0xab, 0x10, 0xff])), "00ab10ff")
     }

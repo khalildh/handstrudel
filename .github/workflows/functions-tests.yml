@@ -1,0 +1,30 @@
+name: Function Tests
+
+# Edge function logic that has no npm/jsr imports runs under Node's test runner
+# through a small Deno.test shim, so no Deno install is needed.
+on:
+  pull_request:
+    paths:
+      - "supabase/functions/**"
+      - ".github/workflows/functions-tests.yml"
+  push:
+    branches: [main, "release/**", "android/**"]
+    paths:
+      - "supabase/functions/**"
+      - ".github/workflows/functions-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  node:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          # 22.18 or newer runs .ts files directly.
+          node-version: "22"
+      - name: Run the AI songs and push function tests
+        run: node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts

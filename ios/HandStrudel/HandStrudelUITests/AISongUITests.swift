@@ -1,0 +1,131 @@
+import XCTest
+
+/// docs/ai-songs.md 11.2. `--uitest-ai-songs=<scenario>` (DEBUG only) swaps the AI song service
+/// for an in-process fake; `off` keeps the real one, pointed here at a closed local port so it
+/// can never reach a backend. In `off` and `create` the app writes its own short AAC take and
+/// opens it in the draft editor (the simulator can't record one with ReplayKit).
+final class AISongUITests: XCTestCase {
+    var app: XCUIApplication!
+
+    override func setUp() {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["HANDSTRUDEL_DISABLE_REVENUECAT"] = "1"
+        // No backend in any of these: the real service fails closed, the fake answers in-process.
+        app.launchEnvironment["SUPABASE_URL"] = "http://127.0.0.1:1"
+        app.launchEnvironment["SUPABASE_ANON_KEY"] = "offline-ai-songs"
+        app.launchEnvironment["MEDIA_BASE_URL"] = "http://127.0.0.1:1"
+    }
+
+    private func element(_ identifier: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func launch(_ scenario: String) {
+        app.launchArguments = ["--uitesting", "-hasSeenOnboarding", "YES", "--uitest-ai-songs=\(scenario)"]
+        app.launch()
+    }
+
+    private func waitUntilEnabled(_ element: XCUIElement, timeout: TimeInterval = 15) -> Bool {
+        let predicate = NSPredicate(format: "exists == true AND enabled == true")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func waitUntilSelected(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "exists == true AND selected == true")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func scrollTo(_ element: XCUIElement) {
+        var tries = 0
+        while !element.isHittable && tries < 6 {
+            app.swipeUp()
+            tries += 1
+        }
+    }
+
+    /// The fake's call log, shown by a DEBUG-only text under the draft button.
+    private func fakeCalls() -> [String] {
+        let log = element("ai-song-fake-calls")
+        guard log.waitForExistence(timeout: 5) else { return [] }
+        let text = log.label.isEmpty ? (log.value as? String ?? "") : log.label
+        return text == "-" ? [] : text.split(separator: ",").map(String.init)
+    }
+
+    func testAISongsHiddenByDefault() throws {
+        launch("off")
+        // The draft editor opens on the app's own sample take.
+        XCTAssertTrue(element("draft-trim-range").waitForExistence(timeout: 20), "the sample take should open")
+        // Give the (failing) status call time to come back.
+        _ = element("draft-ai-song").waitForExistence(timeout: 4)
+        XCTAssertFalse(element("draft-ai-song").exists)
+        XCTAssertFalse(element("ai-song-fake-calls").exists)
+        // Back on the Music tab: no AI songs shortcut.
+        let review = app.navigationBars["Review take"]
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
+        review.buttons["Done"].tap()
+        let drafts = element("private-drafts-button")
+        XCTAssertTrue(drafts.waitForExistence(timeout: 10))
+        XCTAssertFalse(element("music-ai-songs").exists)
+    }
+
+    func testAISongsLibraryShowsReadySong() throws {
+        launch("library")
+        let shortcut = element("music-ai-songs")
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 15))
+        scrollTo(shortcut)
+        shortcut.tap()
+        let row = element("ai-song-library-row-0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let label = element("ai-song-label")
+        XCTAssertTrue(label.waitForExistence(timeout: 10))
+        XCTAssertEqual(label.label, "AI-generated · Made with Suno")
+        XCTAssertTrue(element("ai-song-version-1-play").waitForExistence(timeout: 5))
+        XCTAssertTrue(element("ai-song-version-1-label").exists)
+    }
+
+    func testAISongCreateAsksBeforeSending() throws {
+        launch("create")
+        let button = element("draft-ai-song")
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "the editor shows the AI song button")
+        scrollTo(button)
+        XCTAssertTrue(waitUntilEnabled(button), "enabled once the take has loaded")
+        XCTAssertEqual(Set(fakeCalls()).subtracting(["status"]), [], "nothing but status before tapping")
+
+        button.tap()
+        let agree = element("ai-song-consent-agree")
+        XCTAssertTrue(agree.waitForExistence(timeout: 10))
+        let decline = element("ai-song-consent-decline")
+        XCTAssertTrue(decline.exists)
+        decline.tap()
+        XCTAssertTrue(agree.waitForNonExistence(timeout: 10), "Not now closes the sheet")
+        scrollTo(button)
+        XCTAssertEqual(Set(fakeCalls()).subtracting(["status"]), [], "nothing but status after declining")
+
+        button.tap()
+        XCTAssertTrue(agree.waitForExistence(timeout: 10))
+        agree.tap()
+        let lofi = element("ai-song-style-lofi")
+        XCTAssertTrue(lofi.waitForExistence(timeout: 10))
+        lofi.tap()
+        // The first tap can land while the create page is still settling after consent.
+        if !waitUntilSelected(lofi, timeout: 5) { lofi.tap() }
+        XCTAssertTrue(waitUntilSelected(lofi, timeout: 5), "the tapped style is selected")
+        let create = element("ai-song-create")
+        scrollTo(create)
+        XCTAssertTrue(waitUntilEnabled(create, timeout: 10))
+        create.tap()
+        XCTAssertTrue(element("ai-song-waiting").waitForExistence(timeout: 30), "the job screen shows the waiting state")
+    }
+}
+
+private extension XCUIElement {
+    func waitForNonExistence(timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "exists == false")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: self)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+}

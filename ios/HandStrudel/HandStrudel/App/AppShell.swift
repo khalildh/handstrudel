@@ -35,7 +35,8 @@ extension ContentView {
                         dailyCard: SocialConfig.isConfigured ? AnyView(DailySoundCard(
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
                             onSignIn: { destination = .account })) : nil,
-                        onInstruments: { showInstruments = true }
+                        onInstruments: { showInstruments = true },
+                        onAISongs: aiSongs.showsLibrary ? { AISongCenter.shared.openLibrary() } : nil
                     )
                 case .account:
                     if SocialConfig.isConfigured {

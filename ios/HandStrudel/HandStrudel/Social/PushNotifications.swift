@@ -33,7 +33,7 @@ enum PushSupport {
     /// The in-app link carried in a push payload, if it's one the app already routes.
     static func link(from userInfo: [AnyHashable: Any]) -> URL? {
         guard let value = userInfo["link"] as? String, let url = URL(string: value),
-              PerformanceLink(url: url) != nil else { return nil }
+              PerformanceLink(url: url) != nil || AISongLink.matches(url) else { return nil }
         return url
     }
 

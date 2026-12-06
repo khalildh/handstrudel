@@ -190,6 +190,12 @@ extension ContentView {
             }
         }
         recorder.isMicrophoneEnabled = recordingUsesMicrophone
+        if var take = activeDraft {
+            take.includesMicrophone = recordingUsesMicrophone
+            take.recordedInJam = engine.jamSession.isActive
+            activeDraft = take
+            try? drafts.recordCaptureContext(take)
+        }
 
         // Add watermark overlay for branding in recording
         if let window = UIApplication.shared.connectedScenes

@@ -61,6 +61,8 @@ struct ContentView: View {
     @StateObject var auth = AuthManager()
     @StateObject var drafts = RecordingDrafts()
     @ObservedObject var remoteConfig = RemoteConfig.shared
+    /// Read early, so the holder exists (and a UI-test fake is seeded) before any editor opens.
+    @ObservedObject var aiSongs = AISongCenter.shared
     @State var recorderEvents = RecorderEvents()
     @Environment(\.scenePhase) var scenePhase
     @Environment(\.requestReview) var requestReview
@@ -284,9 +286,30 @@ struct ContentView: View {
                !ProcessInfo.processInfo.arguments.contains("--uitest-no-auto-review"),
                let path = ProcessInfo.processInfo.environment["HANDSTRUDEL_TEST_CLIP"] {
                 DispatchQueue.main.async { openSampleDraft(at: URL(fileURLWithPath: path)) }
+            } else if AISongUITestScenario.current?.opensSampleTake == true {
+                // AI song UI tests: a short AAC take the app writes itself (docs/ai-songs.md 11.2).
+                DispatchQueue.main.async {
+                    do {
+                        openSampleDraft(at: try AISongUITestScenario.makeSampleTake())
+                    } catch {
+                        recordingError = error.localizedDescription
+                    }
+                }
             }
             runUITestHooks()
             #endif
+            // Only resume what the AI song screens paused themselves.
+            var pausedForAISong = false
+            AISongCenter.shared.pauseInstrument = { [engine] in
+                guard engine.isRunning, !engine.isPaused else { return }
+                engine.pause()
+                pausedForAISong = true
+            }
+            AISongCenter.shared.resumeInstrument = { [engine] in
+                guard pausedForAISong else { return }
+                pausedForAISong = false
+                if engine.isRunning && engine.isPaused { engine.resume() }
+            }
         }
     }
 
@@ -313,6 +336,13 @@ struct ContentView: View {
         }
         .onReceive(engine.jamSession.$isActive.removeDuplicates()) { active in
             guard active else { return }
+            // A jam during a take makes it ineligible for AI songs (docs/ai-songs.md 2.4). Not only
+            // once capture runs: the take exists from startRecording on, while ReplayKit may
+            // still be waiting for the screen-recording permission.
+            if let take = AISongEligibility.markedForJam(activeDraft) {
+                activeDraft = take
+                try? drafts.recordCaptureContext(take)
+            }
             if activeDraft?.recordedAtHalfSpeed == true { stopRecording() }
             jamInvitation = nil
             if !isRecording { restoreInstrumentAudio() }
