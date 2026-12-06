@@ -2,6 +2,12 @@ package com.handstrudel.engine
 
 import android.webkit.WebView
 import com.handstrudel.engine.notes.PerformanceNoteCapture
+import com.handstrudel.instruments.InstrumentDocument
+import com.handstrudel.instruments.InstrumentLibrary
+import com.handstrudel.instruments.InstrumentSpec
+import com.handstrudel.instruments.PostedInstrument
+import com.handstrudel.instruments.WheelRules
+import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
 import com.handstrudel.models.ChordProgression
 import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.CustomScale
@@ -297,6 +303,35 @@ interface StudioEngine {
     /** Live camera frame aspect (width / height) for overlay aspect-fill; 0.75 until frames arrive. */
     val cameraAspect: Double get() = 0.75
 
+    // ---- Instruments (1.0.3; docs/android-1.0.3-parity.md 3.4) --------------------------
+    // Added by the 1.0.3 seams commit, all with defaults so fakes keep compiling. The engine's
+    // implementation delegates to `engine/instruments/EngineInstruments.kt` (owner: format).
+    /** iOS `customInstrument`: the non-built-in instrument on stage, or null. Cleared by every mode switch. */
+    val customInstrument: StateFlow<InstrumentSpec?> get() = NO_INSTRUMENT_FLOW
+    /** iOS `wheelInstrument`: the custom instrument, else the Scale built-in in Scale mode, else the Split built-in. */
+    val wheelInstrument: InstrumentSpec
+        get() = customInstrument.value
+            ?: if (mode.value == StudioMode.SCALE) InstrumentLibrary.scaleWheel else InstrumentLibrary.splitWheel
+    /** iOS `wheelRules`: the instrument's rules with the player's voicing for the current mode. The file never decides the voicing. */
+    val wheelRules: WheelRules get() = wheelInstrument.rules.copy(voicing = chordVoicing.value)
+    /** iOS `wheelSwapHands`: the chord hand on the right. Equals `chordMelodySwapHands` for the built-in wheels. */
+    val wheelSwapHands: Boolean get() = wheelRules.swapHands(chordMelodySwapHands.value)
+    /** iOS `surfaceInstrument`: the format 2 instrument on stage, if one is playing instead of a mode's own UI. */
+    val surfaceInstrument: InstrumentSpec? get() = customInstrument.value?.takeIf { it.isSurfaceInstrument }
+    /**
+     * iOS `playInstrument(_:)`. Main thread. Works whether or not a session is running; key,
+     * scale, progression, tempo and sound stay the player's.
+     */
+    fun playInstrument(instrument: InstrumentSpec) {}
+    /** iOS `playInstrument(_:sourceVideoID:)`: also remembers the document and the post it came from, for credit. */
+    fun playInstrument(document: InstrumentDocument, sourceVideoId: UUID?) = playInstrument(document.spec)
+    /** iOS `routeWheelSound(useSoundFont:)`: sampler or synth for the wheel the instrument runs on (Scale and Split modes only). */
+    fun routeWheelSound(useSoundFont: Boolean) {}
+    /** iOS `instrumentForPosting`: what a take started now would post. Capture reads it when a take starts. */
+    val instrumentForPosting: PostedInstrument? get() = null
+    /** The surface player (surfaces' class). Null on fakes. */
+    val instrumentSurface: InstrumentSurfacePlayer? get() = null
+
     companion object {
         const val MAX_LOOPS = 20
         const val MAX_LOOP_SECONDS = 90.0
@@ -305,6 +340,7 @@ interface StudioEngine {
         private val EMPTY_PARAMS_FLOW: StateFlow<Map<String, Double>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
         private val TRIAD_FLOW: StateFlow<ChordVoicing> = kotlinx.coroutines.flow.MutableStateFlow(ChordVoicing.TRIAD)
         private val IDLE_NOTE_CAPTURE = PerformanceNoteCapture()
+        private val NO_INSTRUMENT_FLOW: StateFlow<InstrumentSpec?> = kotlinx.coroutines.flow.MutableStateFlow(null)
     }
 }
 

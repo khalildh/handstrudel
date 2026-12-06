@@ -17,10 +17,13 @@ import androidx.core.content.ContextCompat
 import com.handstrudel.BuildConfig
 import com.handstrudel.app.SharedPrefsStore
 import com.handstrudel.engine.audio.SoundFontEngine
+import com.handstrudel.engine.instruments.EngineInstrumentSink
+import com.handstrudel.engine.instruments.EngineInstruments
 import com.handstrudel.engine.loops.AudioLoopStore
 import com.handstrudel.engine.modes.ChordMelodyModeController
 import com.handstrudel.engine.modes.DrumModeController
 import com.handstrudel.engine.modes.GridModeController
+import com.handstrudel.engine.modes.InstrumentSurfaceModeController
 import com.handstrudel.engine.modes.LearnModeController
 import com.handstrudel.engine.modes.MelodicModeController
 import com.handstrudel.engine.modes.ModeController
@@ -29,6 +32,11 @@ import com.handstrudel.engine.notes.PerformanceNoteCapture
 import com.handstrudel.engine.persistence.EnginePersistence
 import com.handstrudel.engine.persistence.SoundPresetPack
 import com.handstrudel.engine.strudel.StrudelBridge
+import com.handstrudel.instruments.InstrumentDocument
+import com.handstrudel.instruments.InstrumentSpec
+import com.handstrudel.instruments.PostedInstrument
+import com.handstrudel.instruments.surface.InstrumentSoundSink
+import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
 import com.handstrudel.models.CIRCLE_OF_FIFTHS
 import com.handstrudel.models.ChordProgression
 import com.handstrudel.models.ChordVoicing
@@ -312,6 +320,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         leadVoiceMidi = null
         strudel.stop()
         soundFont.allNotesOff()
+        instrumentSurface.releaseAll() // 1.0.3: a surface instrument's held and latched zones
         lastStructKey = ""
     }
 
@@ -428,8 +437,38 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     private val learnMode = LearnModeController()
     private val soundFontMode = SoundFontModeController()
 
-    /** iOS `activeMode`. */
+    // ---- Instruments (1.0.3; docs/android-1.0.3-parity.md 3.4) ----
+    // Placed by the 1.0.3 seams commit. The state rules live in `instruments/EngineInstruments.kt`
+    // (format); the player, its sink and its mode controller are surfaces' classes.
+    /** iOS `instrumentSurface`: plays the format 2 instrument on stage. */
+    override val instrumentSurface = InstrumentSurfacePlayer()
+    private val instrumentSink: InstrumentSoundSink = EngineInstrumentSink(this)
+    private val instrumentSurfaceMode = InstrumentSurfaceModeController()
+    internal val instruments = EngineInstruments(object : EngineInstruments.Host {
+        override val currentMode: StudioMode get() = _mode.value
+        override fun switchMode(mode: StudioMode) = this@HandStrudelEngine.switchMode(mode)
+        override fun setUseSoundFont(mode: StudioMode, enabled: Boolean) = this@HandStrudelEngine.setUseSoundFont(mode, enabled)
+        override val key: MusicKey get() = _key.value
+        override val scale: ScaleSelection get() = _scale.value
+        override val progressionDegrees: List<Int> get() = _progression.value.degrees
+        override val surface: InstrumentSurfacePlayer get() = instrumentSurface
+        override val sink: InstrumentSoundSink get() = instrumentSink
+    })
+    override val customInstrument: StateFlow<InstrumentSpec?> get() = instruments.custom
+    override fun playInstrument(instrument: InstrumentSpec) = instruments.play(instrument)
+    override fun playInstrument(document: InstrumentDocument, sourceVideoId: UUID?) = instruments.play(document, sourceVideoId)
+    override fun routeWheelSound(useSoundFont: Boolean) = instruments.routeWheelSound(useSoundFont)
+    override val instrumentForPosting: PostedInstrument? get() = instruments.forPosting
+
+    /** iOS `activeMode`. A surface instrument plays over Melodic mode with its own controller. */
     internal val activeMode: ModeController
+        get() = when {
+            _mode.value == StudioMode.LEARN -> learnMode
+            surfaceInstrument != null -> instrumentSurfaceMode
+            else -> modeController
+        }
+
+    private val modeController: ModeController
         get() = when (_mode.value) {
             StudioMode.LEARN -> learnMode
             StudioMode.SOUNDFONT -> soundFontMode
@@ -446,6 +485,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
     override fun switchMode(mode: StudioMode) {
         silenceAll()
         clearTouches()
+        instruments.clearForModeSwitch() // 1.0.3 (iOS order): every mode switch leaves the custom instrument
         _mode.value = mode
         refreshChordVoicing()
         if (mode == StudioMode.SOUNDFONT) soundFont.startIfNeeded(_instrument.value.program)

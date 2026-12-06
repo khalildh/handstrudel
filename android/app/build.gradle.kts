@@ -67,8 +67,8 @@ android {
         // scoped MediaStore writes without storage permission.
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.0.2"
+        versionCode = 4
+        versionName = "1.0.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         buildConfigField("String", "SUPABASE_URL",
@@ -269,6 +269,22 @@ val generateStrudelAssets by tasks.registering(Copy::class) {
 android.sourceSets.getByName("main").assets.srcDir(strudelAssetsOut)
 tasks.named("preBuild") { dependsOn(generateStrudelAssets) }
 // --- end engine (assets) ---
+
+// --- instruments (assets) ---
+// Owner: format (docs/android-1.0.3-parity.md 3.11). The starter instruments are the files of
+// shared/instruments/library, the same ones iOS bundles, copied at build time into generated
+// assets under `instruments/library/` (read by InstrumentLibrary.install). Nothing is
+// duplicated in git.
+val instrumentLibrary = rootProject.file("../shared/instruments/library")
+val instrumentAssetsOut = layout.buildDirectory.dir("generated/assets/instruments")
+val generateInstrumentAssets by tasks.registering(Copy::class) {
+    description = "Copies the shared instrument library into Android assets."
+    from(instrumentLibrary) { include("*.json") }
+    into(instrumentAssetsOut.map { it.dir("instruments/library") })
+}
+android.sourceSets.getByName("main").assets.srcDir(instrumentAssetsOut)
+tasks.named("preBuild") { dependsOn(generateInstrumentAssets) }
+// --- end instruments (assets) ---
 
 dependencies {
     // --- integrator ---
