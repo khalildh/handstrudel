@@ -74,6 +74,8 @@ class FeedRailActions(
     val delete: () -> Unit,
     val report: () -> Unit,
     val block: () -> Unit,
+    /** Owner "Listen" item (docs/listen.md 3.2); null hides it (`ListenSlots.postAction`). */
+    val listen: (() -> Unit)? = null,
 )
 
 @Composable
@@ -162,6 +164,7 @@ private fun MoreMenu(
                     }
                     if (isMine) {
                         if (video.backingEnabled == true) add(Triple("Stop allowing play-along", null to null, actions.revokeBacking))
+                        actions.listen?.let { add(Triple(com.handstrudel.social.listen.ListenStrings.POST_MENU_ITEM, null to null, it)) }
                         add(Triple("Delete post", red to null, actions.delete))
                     } else {
                         add(Triple("Report", null to StudioIcons.Flag, actions.report))
@@ -172,7 +175,9 @@ private fun MoreMenu(
                 rows.forEachIndexed { index, (text, style, action) ->
                     if (index > 0) Box(Modifier.fillMaxWidth().height(0.5.dp).background(Color.White.copy(alpha = 0.16f)))
                     Row(
-                        Modifier.fillMaxWidth().height(44.dp).clickable { open = false; action() }.padding(horizontal = 16.dp),
+                        Modifier.fillMaxWidth().height(44.dp).clickable { open = false; action() }
+                            .then(if (action === actions.listen) Modifier.testTag(com.handstrudel.social.listen.ListenTags.POST_ITEM) else Modifier)
+                            .padding(horizontal = 16.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(text, color = style.first ?: Color.White, fontSize = 17.sp, fontWeight = FontWeight.Normal, maxLines = 1,

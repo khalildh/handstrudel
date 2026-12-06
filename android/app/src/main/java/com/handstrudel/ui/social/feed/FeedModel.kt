@@ -66,6 +66,14 @@ class FeedModel(
         videos.value = videos.value.map { if (it.id == id) transform(it) else it }
     }
 
+    /** Likes made in Listen (docs/listen.md 3.6), applied to the loaded items when it closes. */
+    fun applyListenLikes(changes: Map<UUID, com.handstrudel.social.listen.ListenLikeChange>) {
+        if (changes.isEmpty()) return
+        videos.value = videos.value.map { video ->
+            changes[video.id]?.let { video.copy(likedByMe = it.liked, likeCount = it.count) } ?: video
+        }
+    }
+
     fun recordViewCount(count: Int, videoId: UUID) {
         val video = videos.value.firstOrNull { it.id == videoId } ?: return
         if (count < 0 || count <= (video.viewCount ?: -1)) return

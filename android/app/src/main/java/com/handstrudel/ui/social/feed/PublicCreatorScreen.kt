@@ -31,6 +31,7 @@ import com.handstrudel.social.data.FeedService
 import com.handstrudel.social.model.PublicCreator
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.slots.GrowthSlots
+import com.handstrudel.ui.slots.ListenSlots
 import com.handstrudel.ui.social.ProfileActionButton
 import com.handstrudel.ui.social.SocialRefreshBox
 import com.handstrudel.ui.social.SocialScreen
@@ -146,6 +147,8 @@ fun PublicCreatorScreen(creatorId: UUID, onDismiss: () -> Unit, onFollowChange: 
                         )
                     }
                 }
+                // docs/listen.md: "Play tracks" (creator mode), when Listen is on.
+                ListenSlots.PlayTracksButton(creatorId, c.username, ListenSlots.creatorHost(creatorId))
                 // 1.0.2 #113 (growth's): the creator's intro badge, between the header and the portfolio.
                 GrowthSlots.PublicIntroBadge(creatorId)
                 CreatorPortfolio(
@@ -171,4 +174,5 @@ fun PublicCreatorScreen(creatorId: UUID, onDismiss: () -> Unit, onFollowChange: 
         CreatorVideoSheet(video, onDismiss = { opened = null }, playlist = videos, onStart = { opened = null; onStart(it) })
     }
     if (signIn) SignInSheet(onDismiss = { signIn = false }, reason = "Sign in to follow this creator.")
+    ListenSlots.Host(ListenSlots.creatorHost(creatorId), onStart = onStart)
 }

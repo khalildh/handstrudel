@@ -43,6 +43,10 @@ object RemoteConfigKeys {
     const val AI_DAILY_LIMIT_FREE = "ai_instruments.daily_limit_free"
     const val AI_DAILY_LIMIT_PRO = "ai_instruments.daily_limit_pro"
     const val AI_DAILY_LIMIT_PLUS = "ai_instruments.daily_limit_plus"
+    /** Listen (docs/listen.md): the listening surface; the server also refuses `listen_tracks` while off. */
+    const val LISTEN = "listen.enabled"
+    /** Listen creator settings and the per-post item only. Implied by [LISTEN]. */
+    const val LISTEN_CREATOR_CONTROLS = "listen.creator_controls"
 
     /**
      * iOS `defaultAppStoreURL`. Android never opens it (the update buttons open the Play listing
@@ -84,6 +88,8 @@ object RemoteConfigKeys {
         AI_DAILY_LIMIT_FREE to Definition(Kind.Number(0.0, 1000.0), JsonPrimitive(5.0)),
         AI_DAILY_LIMIT_PRO to Definition(Kind.Number(0.0, 1000.0), JsonPrimitive(25.0)),
         AI_DAILY_LIMIT_PLUS to Definition(Kind.Number(0.0, 1000.0), JsonPrimitive(50.0)),
+        LISTEN to Definition(Kind.Bool, JsonPrimitive(false)),
+        LISTEN_CREATOR_CONTROLS to Definition(Kind.Bool, JsonPrimitive(false)),
     )
 
     val defaults: Map<String, JsonElement> = definitions.mapValues { it.value.defaultValue }
@@ -155,6 +161,8 @@ object RemoteConfigKeys {
             remoteInstrumentsEnabled = bool(REMOTE_INSTRUMENTS),
             instrumentSurfacesEnabled = bool(INSTRUMENT_SURFACES),
             aiInstrumentsEnabled = bool(AI_INSTRUMENTS),
+            listenEnabled = bool(LISTEN),
+            listenCreatorControls = bool(LISTEN_CREATOR_CONTROLS) || bool(LISTEN),
         )
     }
 

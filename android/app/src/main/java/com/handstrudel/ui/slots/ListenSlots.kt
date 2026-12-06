@@ -1,0 +1,155 @@
+package com.handstrudel.ui.slots
+
+import android.content.Context
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.handstrudel.BuildConfig
+import com.handstrudel.remote.RemoteKeys
+import com.handstrudel.remote.RemoteValues
+import com.handstrudel.social.SocialServices
+import com.handstrudel.social.listen.ListenController
+import com.handstrudel.social.listen.ListenPlayer
+import com.handstrudel.social.listen.ListenRoute
+import com.handstrudel.social.listen.ListenStrings
+import com.handstrudel.social.listen.ListenTags
+import com.handstrudel.social.listen.LiveListenService
+import com.handstrudel.ui.listen.ListenPostSheet
+import com.handstrudel.ui.listen.ListenScreen
+import com.handstrudel.ui.listen.ListenSettingsScreen
+import com.handstrudel.ui.social.ProfileActionButton
+import com.handstrudel.ui.social.feed.PerformanceStart
+import java.util.UUID
+
+/**
+ * Listen's hooks (docs/listen.md 3.6, 8). Every call site is one line; nothing here shows
+ * unless remote config turns it on:
+ * - `listen.enabled`: [HeaderIcon], [OptionsItem], [PlayTracksButton] and [Host].
+ * - `listen.creator_controls || listen.enabled`: [SettingsRow], [SettingsSheet], the post item
+ *   ([postAction]) and [PostSheet].
+ *
+ * Debug builds can force both on with the boolean `forceListen` in the `listen_debug`
+ * preferences (iOS `--force-listen`); release builds never read it.
+ */
+object ListenSlots {
+    const val FEED_HOST = "feed"
+    const val ACCOUNT_HOST = "account"
+    fun creatorHost(id: UUID) = "creator-${id.toString().lowercase()}"
+
+    @Composable
+    private fun values(): RemoteValues = RemoteKeys.values.collectAsState().value
+
+    /** Whether the listening surface is on (remote `listen.enabled`, or the debug force). */
+    @Composable
+    fun enabled(): Boolean = values().listenEnabled || forced(LocalContext.current)
+
+    /** Whether the creator controls show (`listen.creator_controls || listen.enabled`, or the debug force). */
+    @Composable
+    fun creatorControls(): Boolean = values().listenCreatorControls || forced(LocalContext.current)
+
+    private fun forced(context: Context): Boolean = BuildConfig.DEBUG && runCatching {
+        context.getSharedPreferences("listen_debug", Context.MODE_PRIVATE).getBoolean("forceListen", false)
+    }.getOrDefault(false)
+
+    /** Opens Listen in host [hostKey] (or pushes [route] onto the open one). */
+    fun open(context: Context, hostKey: String, route: ListenRoute = ListenRoute.Home) {
+        val social = SocialServices.getOrNull(context) ?: return
+        val app = context.applicationContext
+        ListenController.service = LiveListenService(social.rest, BuildConfig.VERSION_NAME)
+        ListenController.pageSize = RemoteKeys.launchFeedPageSize
+        ListenController.engineFactory = {
+            ListenPlayer(app, social.http, dispatch = ListenController::dispatch, onGone = ListenController::trackGone)
+        }
+        ListenController.open(hostKey, route)
+    }
+
+    /** Feed header: the headphones button (`listen-open`). */
+    @Composable
+    fun HeaderIcon(tint: Color, onOpen: () -> Unit = {}) {
+        if (!enabled()) return
+        val context = LocalContext.current
+        Box(
+            Modifier.size(44.dp).clickable { onOpen(); open(context, FEED_HOST) }
+                .semantics { contentDescription = ListenStrings.OPEN_BUTTON_LABEL }.testTag(ListenTags.OPEN),
+            contentAlignment = Alignment.Center,
+        ) { Icon(Icons.Outlined.Headphones, null, tint = tint, modifier = Modifier.size(22.dp)) }
+    }
+
+    /** Feed options menu: "Listen" (`listen-options-item`). [dismiss] closes the menu first. */
+    @Composable
+    fun OptionsItem(dismiss: () -> Unit) {
+        if (!enabled()) return
+        val context = LocalContext.current
+        DropdownMenuItem(
+            text = { Text(ListenStrings.OPEN_BUTTON_LABEL) },
+            leadingIcon = { Icon(Icons.Outlined.Headphones, null) },
+            onClick = { dismiss(); open(context, FEED_HOST) },
+            modifier = Modifier.testTag(ListenTags.OPTIONS_ITEM),
+        )
+    }
+
+    /** A profile's "Play tracks" (`profile-play-tracks`): creator mode in host [hostKey]. */
+    @Composable
+    fun PlayTracksButton(creator: UUID, username: String?, hostKey: String, modifier: Modifier = Modifier) {
+        if (!enabled()) return
+        val context = LocalContext.current
+        ProfileActionButton(
+            ListenStrings.PLAY_TRACKS, icon = Icons.Outlined.Headphones,
+            onClick = { open(context, hostKey, ListenRoute.Creator(creator, username)) },
+            modifier = modifier.fillMaxWidth().testTag(ListenTags.PLAY_TRACKS),
+        )
+    }
+
+    /**
+     * Renders Listen when it is open for [hostKey]. [onStart] is the host's existing start path
+     * ("View post" → Play along, Try sound…); Listen closes before calling it. Null hides those.
+     */
+    @Composable
+    fun Host(hostKey: String, onStart: ((PerformanceStart) -> Unit)? = null) {
+        val token by ListenController.hostToken.collectAsState()
+        if (token != hostKey) return
+        ListenScreen(onStart = onStart)
+    }
+
+    /** Account gear menu row (`listen-settings-row`), signed in only. */
+    @Composable
+    fun SettingsRow(signedIn: Boolean, onOpen: () -> Unit) {
+        if (!signedIn || !creatorControls()) return
+        DropdownMenuItem(
+            text = { Text(ListenStrings.SETTINGS_ROW) },
+            trailingIcon = { Icon(Icons.Outlined.Headphones, null) },
+            onClick = onOpen,
+            modifier = Modifier.testTag(ListenTags.SETTINGS_ROW),
+        )
+    }
+
+    /** Account → Listen: "Include my posts in Listen". */
+    @Composable
+    fun SettingsSheet(onDismiss: () -> Unit) = ListenSettingsScreen(onDismiss)
+
+    /** The owner post menu's "Listen" action, or null when the item should not show. */
+    @Composable
+    fun postAction(isMine: Boolean, action: () -> Unit): (() -> Unit)? =
+        if (isMine && creatorControls()) action else null
+
+    /** The per-post sheet ("Include this post in Listen"). */
+    @Composable
+    fun PostSheet(video: UUID, onDismiss: () -> Unit) = ListenPostSheet(video, onDismiss)
+}

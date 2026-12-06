@@ -43,6 +43,9 @@ class RemoteKeysTest {
         assertEquals(default("instruments.remote_enabled").jsonPrimitive.boolean, values.remoteInstrumentsEnabled)
         assertEquals(default("instruments.surfaces_enabled").jsonPrimitive.boolean, values.instrumentSurfacesEnabled)
         assertEquals(default("ai_instruments.enabled").jsonPrimitive.boolean, values.aiInstrumentsEnabled)
+        // docs/listen.md: both Listen switches ship off.
+        assertEquals(default("listen.enabled").jsonPrimitive.boolean, values.listenEnabled)
+        assertEquals(default("listen.creator_controls").jsonPrimitive.boolean, values.listenCreatorControls)
 
         // An empty string means "no line"; no version means "no update prompt".
         assertEquals("", default("store.pro_note").jsonPrimitive.content)
