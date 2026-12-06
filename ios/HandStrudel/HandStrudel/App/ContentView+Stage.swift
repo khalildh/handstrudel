@@ -99,7 +99,18 @@ extension ContentView {
         }
     }
 
+    /// The stage. Every layer that draws or measures in the camera picture is framed to `stage.canvas`
+    /// (section 2.1); the HUD is the iPhone's bars, or the two rails beside the canvas in rails chrome (2.5).
     var performanceView: some View {
+        stageCommands(stageBody)
+            .environment(\.stageScale, stage.scale)
+            .onChange(of: stage.panelPresentation) { presentation in
+                // A window that became too narrow for the inline panel closes it; it is not re-presented as a sheet.
+                if presentation == .sheet { stageUI.panelOpen = false }
+            }
+    }
+
+    var stageBody: some View {
         ZStack {
             // Shake-to-randomize detector
             ShakeDetectorView { randomizeSettings() }
@@ -120,7 +131,7 @@ extension ContentView {
                     speed: max(0, min(1, (engine.bpm - 50) / 155)),
                     complexity: max(normalizedParam("crush"), normalizedParam("shape"))
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
             }
 
             // Current note at the heart of the weave. Stays visible when the
@@ -133,6 +144,7 @@ extension ContentView {
                     .scaleEffect(engine.currentBeat == 0 ? 1.06 : 1.0)
                     .animation(.spring(response: 0.2, dampingFraction: 0.6), value: engine.currentBeat)
                     .allowsHitTesting(false)
+                    .centredOnStageCanvas(stage)
             }
 
             // Hand skeleton overlay with glow (aspect-corrected)
@@ -141,7 +153,7 @@ extension ContentView {
                 videoAspect: engine.handTracker.videoWidth / engine.handTracker.videoHeight,
                 theme: engine.selectedHandTheme
             )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
                 .allowsHitTesting(false)
                 .opacity(isRecording && hideSkeletonWhenRecording ? 0 : 1)
 
@@ -163,13 +175,13 @@ extension ContentView {
             // Grid mode note lanes overlay (tappable for one-hand play)
             if engine.gridModeEnabled {
                 noteGridOverlay
-                    .ignoresSafeArea()
+                    .stageFrame(stage.canvas)
             }
 
             // Drum zone overlay (tappable pads)
             if engine.drumModeEnabled {
                 drumZoneOverlay
-                    .ignoresSafeArea()
+                    .stageFrame(stage.canvas)
             }
 
             // Chord+Melody / SoundFont mode overlay (chord zones + melody lanes).
@@ -188,7 +200,7 @@ extension ContentView {
                     melodyLaneCount: engine.wheelMelodyLanes(degree: engine.chordMelodyCurrentDegree ?? 0).count,
                     swapHands: engine.chordMelodySwapHands
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
             }
 
             // Radial chord+melody overlay (one centered wheel: chords on the
@@ -211,7 +223,7 @@ extension ContentView {
                     melodyHandPinching: engine.chordMelodyModeManager.isMelodyHandPinching,
                     melodyResting: engine.chordMelodyModeManager.melodyResting
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
             }
 
             // Split / Scale chord+melody overlay (single circle cut in half).
@@ -249,7 +261,7 @@ extension ContentView {
                     scaleLayout: rules.notesOctaveBand,
                     geometry: rules.geometry
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
                 .accessibilityHidden(true)
 
                 // Multitouch / drag layer on top of the visualization. Each
@@ -269,14 +281,15 @@ extension ContentView {
                     touchedChordSubzones: $splitTouchChordZones,
                     touchedMelodyNotes: $splitTouchMelodyNotes
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
             }
 
             // Format 2 instruments (grid, keys, pads, orbs, …) on the generic renderer.
             if engine.surfaceInstrument != nil {
                 InstrumentSurfaceView(player: engine.instrumentSurface,
-                                      enabled: !engine.isPaused && scenePhase == .active)
-                    .ignoresSafeArea()
+                                      enabled: !engine.isPaused && scenePhase == .active,
+                                      barsOverCanvas: stage.barsOverCanvas, regular: layout.isRegular)
+                    .stageFrame(stage.canvas)
             }
             #if DEBUG
             EngineNoteLogProbe()
@@ -310,7 +323,7 @@ extension ContentView {
                     onTapLane: engine.tapLearnLane,
                     onViewportChange: engine.updateLearnViewport
                 )
-                .ignoresSafeArea()
+                .stageFrame(stage.canvas)
             }
 
             // Tap an empty area (melodic mode only) to hide/show the HUD for a
@@ -327,9 +340,56 @@ extension ContentView {
             }
 
             // Floating UI overlays
+            if stage.chrome == .rails {
+                railsHUD
+            } else {
+                barsHUD
+            }
+
+            if isRecording || recordCountdown > 0, takeRegion != stage.canvas {
+                TakeRegionMask(canvas: stage.canvas, region: takeRegion)
+                    .stageFrame(CGRect(origin: .zero, size: stage.container))
+            }
+
+            inlineSettingsPanel
+
+            #if DEBUG
+            if LayoutTestHooks.isUITesting {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityElement()
+                    .accessibilityLabel("Stage layout")
+                    .accessibilityValue(stageProbeValue)
+                    .accessibilityIdentifier("stage-layout-probe")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            }
+            #endif
+        }
+        .sheet(isPresented: $showLearnPicker) {
+            LearnSongPicker { song in
+                engine.loadLearnSong(song)
+                showLearnPicker = false
+            }
+        }
+        .sheet(isPresented: $showSheet) {
+            ControlSheet(engine: engine, storeManager: storeManager,
+                         playInput: Binding(get: { engine.playInput }, set: changePlayInput),
+                         hideSkeletonWhenRecording: $hideSkeletonWhenRecording,
+                         recordPerformanceMicrophone: $recordPerformanceMicrophone)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .onAppear { engine.pause() }
+                .onDisappear { engine.resume() }
+        }
+    }
+
+    /// Bars chrome: today's top bar and bottom controls, over the canvas on every iPhone. In regular width they
+    /// are centred and at most `barMaxWidth` wide; with the inline panel open they stay beside it.
+    var barsHUD: some View {
             VStack {
                 // Top bar: close button + beat dots
-                topBar
+                stageTopBar
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
 
@@ -338,13 +398,15 @@ extension ContentView {
                 if let backing, !isRecording, !recorderBusy, recordCountdown == 0 {
                     backingControls(backing)
                         .padding(.horizontal, 16)
+                        .stageMaxWidth(layout.isRegular ? 420 : nil)
                 }
                 if let replyTarget, !isRecording, !recorderBusy, recordCountdown == 0 {
                     ReplyingToPill(target: replyTarget) { self.replyTarget = nil }
                 }
                 if !isRecording, !recorderBusy, recordCountdown == 0,
-                   hasSeenOnboarding || !engine.scaleChordMelodyModeEnabled {
+                    hasSeenOnboarding || !engine.scaleChordMelodyModeEnabled {
                     cameraInputStatus
+                        .stageMaxWidth(layout.isRegular ? 420 : nil)
                 }
                 if let issue = engine.auxiliaryAudioIssue, !isRecording, recordCountdown == 0 {
                     Text(issue)
@@ -375,6 +437,7 @@ extension ContentView {
                 // Grid quick controls (range + octave)
                 if engine.gridModeEnabled {
                     gridQuickBar
+                        .stageMaxWidth(layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 4)
                 }
@@ -382,6 +445,7 @@ extension ContentView {
                 // Drum XY pad (bottom area, below drum lanes)
                 if engine.drumModeEnabled {
                     drumXYPad
+                        .stageMaxWidth(layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 4)
                 }
@@ -389,11 +453,13 @@ extension ContentView {
                 // Bottom controls, or the "Make an instrument" panel in their place
                 if showMakeInstrument && canMakeInstrument {
                     MakeInstrumentPanel(engine: engine, store: storeManager) { showMakeInstrument = false }
+                        .stageMaxWidth(layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 12)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     bottomControls
+                        .stageMaxWidth(layout.isRegular ? stage.barMaxWidth : nil)
                         .padding(.horizontal, 16)
                         .padding(.bottom, 16)
                 }
@@ -448,24 +514,24 @@ extension ContentView {
                         }
                     }
             )
-        }
-        .sheet(isPresented: $showLearnPicker) {
-            LearnSongPicker { song in
-                engine.loadLearnSong(song)
-                showLearnPicker = false
-            }
-        }
-        .sheet(isPresented: $showSheet) {
-            ControlSheet(engine: engine, storeManager: storeManager,
-                         playInput: Binding(get: { engine.playInput }, set: changePlayInput),
-                         hideSkeletonWhenRecording: $hideSkeletonWhenRecording,
-                         recordPerformanceMicrophone: $recordPerformanceMicrophone)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .onAppear { engine.pause() }
-                .onDisappear { engine.resume() }
-        }
+            .padding(.trailing, stage.panel.width)
     }
+
+    /// The part of the canvas a take records (section 2.7): the canvas, or the centred square around a wheel
+    /// in a landscape canvas.
+    var takeRegion: CGRect {
+        let wheel = engine.radialChordMelodyModeEnabled || engine.splitChordMelodyModeEnabled
+            || engine.scaleChordMelodyModeEnabled
+        return TakeFramer.takeRegion(canvas: stage.canvas, surface: wheel ? .wheel : .full)
+    }
+
+    #if DEBUG
+    var stageProbeValue: String {
+        let tracker = engine.handTracker
+        return StageProbe.value(layout: stage, videoAspect: tracker.videoWidth / max(1, tracker.videoHeight),
+                                take: takeRegion, watermark: watermarkView?.frame ?? .zero)
+    }
+    #endif
 
     @ViewBuilder var performanceBackdrop: some View {
         if engine.playInput == .air {
@@ -479,10 +545,11 @@ extension ContentView {
             .contrast(engine.selectedFilter.contrast)
             .brightness(engine.selectedFilter.brightness)
             .hueRotation(.degrees(engine.selectedFilter.hueRotation))
-            .ignoresSafeArea()
+            .stageFrame(stage.canvas)
         } else {
-            RadialGradient(colors: [palette.mediaAccent.opacity(0.11), .black], center: .center, startRadius: 10, endRadius: 350)
-                .ignoresSafeArea()
+            RadialGradient(colors: [palette.mediaAccent.opacity(0.11), .black], center: .center, startRadius: 10,
+                           endRadius: 350 * stage.scale)
+                .stageFrame(stage.canvas)
                 .allowsHitTesting(false)
         }
     }

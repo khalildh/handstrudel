@@ -19,4 +19,6 @@ final class StageUIModel: ObservableObject {
     @Published var sizeAtTakeStart: CGSize?
     /// The window the stage is in.
     weak var window: UIWindow?
+    /// Presets paused the engine when it opened (as a sheet, compact width); a popover keeps the stage live.
+    var presetsPausedEngine = false
 }

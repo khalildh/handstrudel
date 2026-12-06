@@ -74,6 +74,7 @@ extension ContentView {
             .accessibilityLabel("Presets")
             .accessibilityIdentifier("studio-presets-button")
             .disabled(isRecording || recorderBusy || recordCountdown > 0 || activeAudioLoop != nil)
+            .popoverAnchorSource(StageAnchor.presets)
 
             JamButton(jam: engine.jamSession, action: toggleJam)
                 .disabled(activeDraft?.recordedAtHalfSpeed == true || recordCountdown > 0)
@@ -249,7 +250,7 @@ extension ContentView {
                     }
             )
         }
-        .frame(height: 80)
+        .frame(height: layout.isRegular ? 96 : 80)
     }
 
     // MARK: - Grid Quick Bar
@@ -348,6 +349,7 @@ extension ContentView {
                     .background(.black.opacity(0.64), in: Capsule())
                     .accessibilityIdentifier("stage-loop-shelf")
                     .disabled(activeAudioLoop != nil || isRecording || recorderBusy || recordCountdown > 0)
+                    .popoverAnchorSource(StageAnchor.loops)
             }
 
             Spacer()
@@ -376,7 +378,7 @@ extension ContentView {
             Spacer()
 
             // Settings button
-            Button(action: { showSheet = true }) {
+            Button(action: openStageSettings) {
                 Image(systemName: "slider.horizontal.3")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(.white)
@@ -425,7 +427,8 @@ extension ContentView {
         .disabled(engine.loopCaptureBusy || isRecording || recorderBusy || recordCountdown > 0)
         .accessibilityLabel(engine.isLoopRecording ? "Stop loop recording" : "Record audio loop")
         .overlay(alignment: .top) {
-            if showLoopSaved {
+            // In rails chrome the notice is shown at the bottom of the canvas instead (section 2.5).
+            if showLoopSaved && stage.chrome == .bars {
                 HStack(spacing: 6) {
                     Image(systemName: loopMessage.contains("saved") ? "checkmark.circle.fill" : loopMessage.contains("Recording") ? "record.circle" : "info.circle.fill")
                         .font(.system(size: 12))
@@ -537,5 +540,435 @@ extension ContentView {
         .accessibilityLabel(isRecording ? "Stop recording" : recordCountdown > 0 ? "Cancel countdown" : "Record video")
         .accessibilityValue(recordCountdown == 0 ? "" : countingBeats ? "\(recordCountdown) beats remaining" : "\(recordCountdown) seconds remaining")
         .accessibilityIdentifier("record-button")
+    }
+}
+
+/// Ids of the stage controls that a popover points at (`popoverAnchorSource`).
+enum StageAnchor {
+    static let presets = "stage-presets"
+    static let loops = "stage-loops"
+}
+
+// MARK: - iPad: chrome, rails, panel and commands (docs/ipad-native.md, sections 2.1, 2.5, 2.6)
+
+extension ContentView {
+    /// The geometry of the stage for the current window. On an iPhone the canvas is the whole window.
+    var stage: StageLayout { stageUI.layout }
+
+    var stageControlsLocked: Bool { activeAudioLoop != nil || isRecording || recorderBusy || recordCountdown > 0 }
+
+    /// The top bar, or under 375 pt the condensed one (section 2.5; 1.12 item 8).
+    @ViewBuilder var stageTopBar: some View {
+        if stage.condensedTopBar {
+            condensedTopBar
+        } else {
+            topBar.stageMaxWidth(layout.isRegular ? stage.barMaxWidth : nil)
+        }
+    }
+
+    /// At most 4 x 44 + 3 x 8 = 200 pt: the instrument as an icon, Make an instrument, a More menu with
+    /// Presets and SharePlay, and the close button.
+    var condensedTopBar: some View {
+        HStack(spacing: 8) {
+            StageInstrumentChip(engine: engine, iconOnly: true)
+            if canMakeInstrument {
+                Button { showMakeInstrument.toggle() } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(showMakeInstrument ? palette.mediaAccent.opacity(0.6) : .black.opacity(0.4), in: Circle())
+                }
+                .accessibilityLabel("Make an instrument")
+                .accessibilityIdentifier("make-instrument-button")
+            }
+            Menu {
+                Button { stageUI.showPresets = true } label: { Label("Presets", systemImage: "square.stack") }
+                    .accessibilityIdentifier("studio-presets-button")
+                    .disabled(isRecording || recorderBusy || recordCountdown > 0 || activeAudioLoop != nil)
+                Button(action: toggleJam) {
+                    Label(engine.jamSession.isActive ? "Leave SharePlay" : "SharePlay", systemImage: "shareplay")
+                }
+                .disabled(activeDraft?.recordedAtHalfSpeed == true || recordCountdown > 0 || engine.jamSession.isConnecting)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .background(.black.opacity(0.4), in: Circle())
+            }
+            .accessibilityLabel("More")
+            .accessibilityIdentifier("stage-top-more")
+            .popoverAnchorSource(StageAnchor.presets)
+            Spacer(minLength: 0)
+            Button(action: endStageSession) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 16, weight: .bold))
+                    .foregroundColor(.white.opacity(0.85))
+                    .frame(width: 44, height: 44)
+                    .background(Color.black.opacity(0.4))
+                    .clipShape(Circle())
+            }
+            .accessibilityLabel("End session")
+            .disabled(isRecording || recorderBusy || activeAudioLoop != nil)
+            .accessibilityIdentifier("close-button")
+        }
+    }
+
+    func endStageSession() {
+        cancelCountdown()
+        stopBacking()
+        engine.stop()
+    }
+
+    /// Settings: the inline panel beside the live stage where there is room, the sheet otherwise (section 2.6).
+    func openStageSettings() {
+        guard !stageControlsLocked else { return }
+        if stage.panelPresentation == .inline {
+            withAnimation(.easeInOut(duration: 0.25)) { stageUI.panelOpen.toggle() }
+        } else {
+            showSheet = true
+        }
+    }
+
+    func closeStagePanel() {
+        guard stageUI.panelOpen else { return }
+        withAnimation(.easeInOut(duration: 0.25)) { stageUI.panelOpen = false }
+    }
+
+    /// Escape and Cmd-.: close the panel, else cancel a countdown. Never ends a session or stops a take.
+    func stageEscape() {
+        if stageUI.panelOpen { closeStagePanel() }
+        else if recordCountdown > 0 { cancelCountdown() }
+    }
+
+    /// The next (`step` 1) or previous (`step` -1) camera filter the player owns, as the swipe does.
+    func cycleFilter(_ step: Int) {
+        let filters = CAMERA_FILTERS.filter { !$0.isPremium || storeManager.isUnlocked($0.packId ?? "") }
+        guard !filters.isEmpty else { return }
+        let current = filters.firstIndex(where: { $0.id == engine.selectedFilter.id }) ?? 0
+        engine.selectedFilter = filters[((current + step) % filters.count + filters.count) % filters.count]
+        withAnimation(.easeOut(duration: 0.2)) { showFilterName = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            withAnimation(.easeOut(duration: 0.3)) { showFilterName = false }
+        }
+    }
+
+    func toggleRecordTake() {
+        if isRecording { stopRecording() }
+        else if recordCountdown > 0 { cancelCountdown() }
+        else { startRecordingCountdown() }
+    }
+
+    // MARK: Rails
+
+    var beatDots: some View {
+        HStack(spacing: 5) {
+            ForEach(0..<4, id: \.self) { i in
+                Circle()
+                    .fill(i == engine.currentBeat ? palette.mediaAccent : Color.white.opacity(0.15))
+                    .frame(width: 7, height: 7)
+                    .scaleEffect(i == engine.currentBeat ? 1.5 : 1.0)
+                    .animation(.easeOut(duration: 0.1), value: engine.currentBeat)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    /// Top to bottom after the window-controls clearance: close, beat dots, instrument, Make an instrument,
+    /// Presets, filter, randomize, SharePlay. Under 600 pt of height the last three fold into a More menu.
+    var leadingStageRail: some View {
+        StageRail(edge: .leading) {
+            VStack(spacing: StageRailMetrics.leadingSpacing) {
+                Button(action: endStageSession) {
+                    StageRailIcon(systemName: "xmark", tint: .white.opacity(0.9))
+                }
+                .buttonStyle(.plain)
+                .hoverHighlight(Circle())
+                .accessibilityLabel("End session")
+                .disabled(isRecording || recorderBusy || activeAudioLoop != nil)
+                .accessibilityIdentifier("close-button")
+
+                beatDots.frame(height: 20)
+
+                StageInstrumentChip(engine: engine, iconOnly: true)
+
+                if canMakeInstrument {
+                    Button { showMakeInstrument.toggle() } label: {
+                        StageRailIcon(systemName: "sparkles",
+                                      fill: showMakeInstrument ? palette.mediaAccent.opacity(0.6) : Color.white.opacity(0.1))
+                    }
+                    .buttonStyle(.plain)
+                    .hoverHighlight(Circle())
+                    .accessibilityLabel("Make an instrument")
+                    .accessibilityIdentifier("make-instrument-button")
+                }
+
+                Button { stageUI.showPresets = true } label: { StageRailIcon(systemName: "square.stack") }
+                    .buttonStyle(.plain)
+                    .hoverHighlight(Circle())
+                    .accessibilityLabel("Presets")
+                    .accessibilityIdentifier("studio-presets-button")
+                    .disabled(isRecording || recorderBusy || recordCountdown > 0 || activeAudioLoop != nil)
+                    .popoverAnchorSource(StageAnchor.presets)
+
+                if stage.railOverflow {
+                    Menu {
+                        Button { cycleFilter(1) } label: { Label("Next filter", systemImage: "camera.filters") }
+                        Button(action: randomizeSettings) { Label("Randomize sound", systemImage: "dice") }
+                            .disabled(isRecording || recordCountdown > 0)
+                        Button(action: toggleJam) {
+                            Label(engine.jamSession.isActive ? "Leave SharePlay" : "SharePlay", systemImage: "shareplay")
+                        }
+                        .disabled(activeDraft?.recordedAtHalfSpeed == true || recordCountdown > 0)
+                    } label: {
+                        StageRailIcon(systemName: "ellipsis")
+                    }
+                    .hoverHighlight(Circle())
+                    .accessibilityLabel("More")
+                    .accessibilityIdentifier("stage-rail-more")
+                } else {
+                    Button { cycleFilter(1) } label: { StageRailIcon(systemName: "camera.filters") }
+                        .buttonStyle(.plain)
+                        .hoverHighlight(Circle())
+                        .accessibilityLabel("Next camera filter")
+                        .accessibilityValue(engine.selectedFilter.name)
+                        .accessibilityIdentifier("stage-filter-button")
+                    Button(action: randomizeSettings) { StageRailIcon(systemName: "dice") }
+                        .buttonStyle(.plain)
+                        .hoverHighlight(Circle())
+                        .accessibilityLabel("Randomize sound")
+                        .accessibilityIdentifier("stage-randomize-button")
+                        .disabled(isRecording || recordCountdown > 0)
+                    JamButton(jam: engine.jamSession, action: toggleJam, diameter: StageRailMetrics.button)
+                        .hoverHighlight(Circle())
+                        .disabled(activeDraft?.recordedAtHalfSpeed == true || recordCountdown > 0)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, layout.safeArea.top + LayoutMetrics.windowControlsClearance)
+            .padding(.bottom, max(12, layout.safeArea.bottom))
+        }
+    }
+
+    /// Vertically centred: settings, the loop shelf, loop recording, half speed and the record button.
+    var trailingStageRail: some View {
+        StageRail(edge: .trailing) {
+            VStack(spacing: StageRailMetrics.trailingSpacing) {
+                Spacer(minLength: 0)
+                Button(action: openStageSettings) {
+                    StageRailIcon(systemName: "slider.horizontal.3",
+                                  fill: stageUI.panelOpen ? palette.mediaAccent.opacity(0.45) : Color.white.opacity(0.1))
+                }
+                .buttonStyle(.plain)
+                .hoverHighlight(Circle())
+                .accessibilityLabel("Music settings")
+                .accessibilityValue(stageUI.panelOpen ? "Open" : "")
+                .accessibilityIdentifier("settings-button")
+                .disabled(stageControlsLocked)
+
+                Button { stageUI.showLoops = true } label: { StageRailIcon(systemName: "tray.full") }
+                    .buttonStyle(.plain)
+                    .hoverHighlight(Circle())
+                    .accessibilityLabel("Loops")
+                    .accessibilityIdentifier("stage-loop-shelf")
+                    .disabled(stageControlsLocked)
+                    .popoverAnchorSource(StageAnchor.loops)
+
+                loopRecordButton
+                    .frame(width: StageRailMetrics.button, height: StageRailMetrics.button)
+                    .hoverHighlight(Circle())
+
+                Button { recordAtHalfSpeed.toggle() } label: {
+                    StageRailIcon(systemName: "tortoise",
+                                  tint: recordAtHalfSpeed ? palette.mediaOnAccent : Color.white,
+                                  fill: recordAtHalfSpeed ? palette.mediaAccent : Color.white.opacity(0.1))
+                }
+                .buttonStyle(.plain)
+                .hoverHighlight(Circle())
+                .accessibilityLabel("Half-speed recording")
+                .accessibilityValue(recordAtHalfSpeed ? "On" : "Off")
+                .accessibilityIdentifier("half-speed-recording")
+                .opacity(isRecording || recorderBusy || recordCountdown > 0 ? 0.35 : 1)
+                .disabled(isRecording || recorderBusy || recordCountdown > 0)
+
+                recordButton
+                    .hoverLift()
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 12)
+        }
+    }
+
+    /// The loop notice of the bottom bar, on its own for the canvas in rails chrome.
+    @ViewBuilder var loopToast: some View {
+        if showLoopSaved {
+            HStack(spacing: 6) {
+                Image(systemName: loopMessage.contains("saved") ? "checkmark.circle.fill"
+                      : loopMessage.contains("Recording") ? "record.circle" : "info.circle.fill")
+                    .font(.system(size: 12))
+                Text(loopMessage)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+            .foregroundColor(loopMessage.contains("saved") ? .green : loopMessage.contains("Recording") ? .red : .orange)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Color.black.opacity(0.7)))
+            .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder var stageToasts: some View {
+        loopToast
+        if showFilterName {
+            Text(engine.selectedFilter.emoji + " " + engine.selectedFilter.name)
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.black.opacity(0.5)))
+                .transition(.opacity)
+        }
+        if showRandomizedToast {
+            Text("\u{1F3B2} Randomized!")
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundColor(.white)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+                .background(Capsule().fill(Color.purple.opacity(0.6)))
+                .transition(.opacity)
+        }
+    }
+
+    /// The status of the stage: SharePlay, the backing track, the reply target, the camera and the code.
+    /// Rails chrome stacks it in the top-leading corner of the canvas.
+    var railsStatusStack: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            JamStatus(jam: engine.jamSession)
+            if let backing, !isRecording, !recorderBusy, recordCountdown == 0 {
+                backingControls(backing).frame(maxWidth: 300, alignment: .leading)
+            }
+            if let replyTarget, !isRecording, !recorderBusy, recordCountdown == 0 {
+                ReplyingToPill(target: replyTarget) { self.replyTarget = nil }
+            }
+            if !isRecording, !recorderBusy, recordCountdown == 0,
+               hasSeenOnboarding || !engine.scaleChordMelodyModeEnabled {
+                cameraInputStatus.frame(maxWidth: 240, alignment: .leading)
+            }
+            if let issue = engine.auxiliaryAudioIssue, !isRecording, recordCountdown == 0 {
+                Text(issue)
+                    .font(.caption).multilineTextAlignment(.leading)
+                    .padding(.horizontal, 12).padding(.vertical, 7)
+                    .background(.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 12))
+                    .frame(maxWidth: 240, alignment: .leading)
+                    .allowsHitTesting(false)
+            }
+            if melodicActive {
+                codePill.frame(maxWidth: 240, alignment: .leading)
+            }
+        }
+    }
+
+    /// Rails chrome: two rails beside the canvas, and the rest of the HUD against the canvas edges.
+    var railsHUD: some View {
+        let canvas = stage.canvas
+        let bottomWidth = max(0, min(520, canvas.width - 32))
+        return ZStack {
+            leadingStageRail
+                .stageHUDFrame(stage.leadingRail)
+            trailingStageRail
+                .stageHUDFrame(stage.trailingRail)
+
+            ZStack {
+                railsStatusStack
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                if melodicActive {
+                    HStack(alignment: .bottom, spacing: 10) {
+                        noteBadge
+                        beatRing
+                    }
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                    .allowsHitTesting(false)
+                }
+
+                VStack(spacing: 10) {
+                    stageToasts
+                    if engine.gridModeEnabled {
+                        gridQuickBar.frame(maxWidth: bottomWidth)
+                    }
+                    if engine.drumModeEnabled {
+                        drumXYPad.frame(maxWidth: bottomWidth)
+                    }
+                    if showMakeInstrument && canMakeInstrument {
+                        MakeInstrumentPanel(engine: engine, store: storeManager) { showMakeInstrument = false }
+                            .frame(maxWidth: bottomWidth)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
+                .padding(.bottom, 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
+            .stageHUDFrame(canvas)
+            .opacity(melodicActive && !chromeVisible ? 0 : 1)
+            .allowsHitTesting(chromeVisible || !melodicActive)
+        }
+    }
+
+    // MARK: Inline settings panel
+
+    @ViewBuilder var inlineSettingsPanel: some View {
+        if stage.panelOpen {
+            ControlSheet(engine: engine, storeManager: storeManager,
+                         playInput: Binding(get: { engine.playInput }, set: changePlayInput),
+                         hideSkeletonWhenRecording: $hideSkeletonWhenRecording,
+                         recordPerformanceMicrophone: $recordPerformanceMicrophone,
+                         onClose: closeStagePanel)
+                .frame(width: stage.panel.width, height: stage.panel.height)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(palette.border).frame(width: 1).ignoresSafeArea()
+                }
+                .position(x: stage.panel.midX, y: stage.panel.midY)
+                .ignoresSafeArea()
+                .transition(.move(edge: .trailing))
+        }
+    }
+
+    // MARK: Commands
+
+    /// What the menu bar and the Command-key shortcuts may do on the stage right now (sections 1.8, 1.9).
+    var stageCommandSet: Set<AppCommand> {
+        guard engine.isRunning else { return [] }
+        var commands: Set<AppCommand> = [.nextFilter, .previousFilter, .escape]
+        let takeBusy = isRecording || recorderBusy || recordCountdown > 0
+        if !recorderBusy && activeAudioLoop == nil { commands.insert(.recordTake) }
+        if !takeBusy {
+            commands.formUnion([.recordLoop, .showLoops, .showPresets, .randomizeSound, .toggleHalfSpeed])
+            if activeAudioLoop == nil { commands.formUnion([.openSettings, .endSession]) }
+        }
+        if activeAudioLoop != nil { commands.insert(.recordLoop) }
+        if canMakeInstrument { commands.insert(.makeInstrument) }
+        return commands
+    }
+
+    func stageCommands<V: View>(_ content: V) -> some View {
+        content
+            .onAppCommand(.recordTake) { toggleRecordTake() }
+            .onAppCommand(.recordLoop) { toggleAudioLoop() }
+            .onAppCommand(.toggleHalfSpeed) { recordAtHalfSpeed.toggle() }
+            .onAppCommand(.showLoops) { stageUI.showLoops = true }
+            .onAppCommand(.showPresets) { stageUI.showPresets = true }
+            .onAppCommand(.makeInstrument) { if canMakeInstrument { showMakeInstrument.toggle() } }
+            .onAppCommand(.nextFilter) { cycleFilter(1) }
+            .onAppCommand(.previousFilter) { cycleFilter(-1) }
+            .onAppCommand(.randomizeSound) { randomizeSettings() }
+            .onAppCommand(.endSession) { if !stageControlsLocked { endStageSession() } }
+            .onAppCommand(.openSettings) { if engine.isRunning { openStageSettings() } }
+            .onAppCommand(.escape) { stageEscape() }
+            .onAppear { AppCommandRouter.shared.setEnabled(stageCommandSet, for: .stage) }
+            .onChange(of: stageCommandSet) { AppCommandRouter.shared.setEnabled($0, for: .stage) }
+            .onDisappear { AppCommandRouter.shared.setEnabled([], for: .stage) }
     }
 }

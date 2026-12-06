@@ -50,23 +50,35 @@ extension ContentView {
             Text(jamError ?? "")
         }
         // Loops and Presets opened from the stage have their own flags, so no presentation has two owners.
-        // Music home's are in `homePresentations`.
-        .sheet(isPresented: $stageUI.showLoops) {
-            LoopShelfView(engine: engine)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $stageUI.showPresets, onDismiss: {
-            if engine.isRunning { engine.resume() }
-        }) {
-            SoundSetupsView(engine: engine, store: storeManager) { setup in
-                stageUI.showPresets = false
-                engine.applySoundSetup(setup, store: storeManager)
+        // Music home's are in `homePresentations`. Compact: sheets, as before. Regular: popovers anchored to
+        // the button that opened them (bar or rail), with the stage left playing (section 2.6).
+        .anchoredPresentation(to: StageAnchor.loops) { anchor in
+            anchor.adaptivePopover(isPresented: $stageUI.showLoops, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: stage.chrome == .rails ? .leading : .top) {
+                LoopShelfView(engine: engine)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
             }
-            .onAppear {
-                engine.pause()
-                backing?.player.pause()
-                backingPlaying = false
+        }
+        .anchoredPresentation(to: StageAnchor.presets) { anchor in
+            anchor.adaptivePopover(isPresented: $stageUI.showPresets, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: stage.chrome == .rails ? .trailing : .bottom) {
+                SoundSetupsView(engine: engine, store: storeManager) { setup in
+                    stageUI.showPresets = false
+                    engine.applySoundSetup(setup, store: storeManager)
+                }
+                .onAppear {
+                    guard !layout.isRegular else { return }
+                    stageUI.presetsPausedEngine = true
+                    engine.pause()
+                    backing?.player.pause()
+                    backingPlaying = false
+                }
+                .onDisappear {
+                    guard stageUI.presetsPausedEngine else { return }
+                    stageUI.presetsPausedEngine = false
+                    if engine.isRunning { engine.resume() }
+                }
             }
         }
         .onChange(of: engine.isRunning) { running in
@@ -108,6 +120,10 @@ extension ContentView {
     func stageUITestRoute(_ route: String) -> Bool {
         switch route {
         case "drafts": showDrafts = true
+        case "stage-presets": stageUI.showPresets = true
+        case "stage-loops": stageUI.showLoops = true
+        case "learn-picker": showLearnPicker = true
+        case "stage-settings": openStageSettings()
         case "review":
             guard let path = ProcessInfo.processInfo.environment["HANDSTRUDEL_TEST_CLIP"] else { return false }
             openSampleDraft(at: URL(fileURLWithPath: path))

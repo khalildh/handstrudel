@@ -11,6 +11,9 @@ struct ControlSheet: View {
     @Binding var playInput: StudioPlayInput
     @Binding var hideSkeletonWhenRecording: Bool
     @Binding var recordPerformanceMicrophone: Bool
+    /// Set when the panel is shown inline beside the stage (iPad, regular width): Done and "start lesson"
+    /// close the panel through it instead of dismissing a sheet (docs/ipad-native.md, section 2.6).
+    var onClose: (() -> Void)? = nil
     @State private var showStore = false
     @State private var showLearnPicker = false
     @State private var startLessonOnDismiss = false
@@ -59,36 +62,19 @@ struct ControlSheet: View {
         .tint(palette.accent)
         .sheet(isPresented: $showStore) {
             StoreView(storeManager: storeManager)
-        }
-        .sheet(isPresented: $showSetups) {
-            SoundSetupsView(engine: engine, store: storeManager) { setup in
-                engine.applySoundSetup(setup, store: storeManager)
-                showSetups = false
-            }
-        }
-        .sheet(isPresented: $showScalePicker) {
-            ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showInstrumentPicker) {
-            InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-        }
-        .sheet(isPresented: $showProgressionPicker) {
-            ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
+                .onAppear(perform: pauseForInlineSheet)
+                .onDisappear(perform: resumeAfterInlineSheet)
         }
         .sheet(isPresented: $showLearnPicker, onDismiss: {
-            if startLessonOnDismiss { startLessonOnDismiss = false; dismiss() }
+            if startLessonOnDismiss { startLessonOnDismiss = false; close() }
         }) {
             LearnSongPicker { song in
                 engine.loadLearnSong(song)
                 startLessonOnDismiss = true
                 showLearnPicker = false
             }
+            .onAppear(perform: pauseForInlineSheet)
+            .onDisappear(perform: resumeAfterInlineSheet)
         }
         .sheet(isPresented: $showAudioExport) {
             if let url = exportedAudioURL {
@@ -114,6 +100,21 @@ struct ControlSheet: View {
 
     // MARK: - Helpers
 
+    /// Done, and starting a lesson: close the inline panel, or dismiss the sheet.
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    /// The sheet presentation of this view pauses the engine for its whole life (the stage owns that). The
+    /// inline panel keeps the stage live, so a full-screen sheet opened from it pauses and resumes on its own.
+    private func pauseForInlineSheet() {
+        if onClose != nil { engine.pause() }
+    }
+
+    private func resumeAfterInlineSheet() {
+        if onClose != nil { engine.resume() }
+    }
+
     private var settingsPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             switch section {
@@ -130,6 +131,13 @@ struct ControlSheet: View {
                 StudioSettingsPanel {
                     Button { showSetups = true } label: { StudioSettingRow("Presets", icon: "square.stack") }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings-presets")
+                        .adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover) {
+                            SoundSetupsView(engine: engine, store: storeManager) { setup in
+                                engine.applySoundSetup(setup, store: storeManager)
+                                showSetups = false
+                            }
+                        }
                 }
             case .play:
                 settingsPanel {
@@ -236,7 +244,8 @@ struct ControlSheet: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Store")
-            Button("Done") { dismiss() }
+            Button("Done", action: close)
+                .keyboardShortcut(.cancelAction)
                 .fontWeight(.semibold)
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("music-settings-done")
@@ -811,6 +820,12 @@ struct ControlSheet: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-instrument-picker")
+                        .adaptivePopover(isPresented: $showInstrumentPicker, size: LayoutMetrics.pickerPopover,
+                                         arrowEdge: .leading) {
+                            InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
+                                .presentationDetents([.large])
+                                .presentationDragIndicator(.visible)
+                        }
                         StudioSettingsDivider()
                     }
                     StudioKeyMenu(selection: Binding(get: { engine.selectedKey }, set: {
@@ -823,12 +838,23 @@ struct ControlSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("scale-picker")
+                    .adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: .leading) {
+                        ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
+                            .presentationDetents([.medium, .large])
+                            .presentationDragIndicator(.visible)
+                    }
                     if isChordMelodyFamily {
                         StudioSettingsDivider()
                         Button { showProgressionPicker = true } label: {
                             StudioSettingRow("Chords", value: engine.chordMelodyProgression.name, icon: "music.note.list")
                         }
                         .buttonStyle(.plain)
+                        .adaptivePopover(isPresented: $showProgressionPicker, size: LayoutMetrics.pickerPopover,
+                                         arrowEdge: .leading) {
+                            ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
+                                .presentationDetents([.large])
+                                .presentationDragIndicator(.visible)
+                        }
                         StudioSettingsDivider()
                         chordVoicingMenu
                     }
