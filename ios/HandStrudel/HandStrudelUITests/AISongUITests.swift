@@ -87,6 +87,42 @@ final class AISongUITests: XCTestCase {
         XCTAssertTrue(element("ai-song-version-1-label").exists)
     }
 
+    /// 15.11: a Suno version plays in Suno's embed player inside the app. The fake's player loads
+    /// a local stand-in page at the embed's address (never suno.com), so this needs no network.
+    func testAISongEmbedPlaysInsideTheApp() throws {
+        launch("embed")
+        let shortcut = element("music-ai-songs")
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 15))
+        scrollTo(shortcut)
+        shortcut.tap()
+        let row = element("ai-song-library-row-0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11")
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+
+        XCTAssertTrue(element("ai-song-label").waitForExistence(timeout: 10))
+        XCTAssertTrue(element("ai-song-version-1-embed").waitForExistence(timeout: 10), "the player's container")
+        XCTAssertEqual(element("ai-song-version-1-title").label, "HandStrudel AI song")
+        XCTAssertEqual(element("ai-song-version-1-style").label, "lo-fi, warm keys")
+        XCTAssertTrue(element("ai-song-version-1-plays-from-suno").exists)
+        XCTAssertTrue(element("ai-song-version-1-share").exists, "Share sends the song's page")
+        XCTAssertFalse(element("ai-song-version-1-save").exists, "no file to save")
+        XCTAssertFalse(element("ai-song-version-1-play").exists, "Suno's player has its own play button")
+
+        // The stand-in page loads at https://suno.com/embed/<id>: the navigation policy let it in.
+        let page = app.webViews.staticTexts["Suno player (UI test stand-in)"]
+        XCTAssertTrue(page.waitForExistence(timeout: 20), "the embed page loads in the app")
+        XCTAssertFalse(element("ai-song-version-1-embed-failed").exists)
+
+        // Its SUNO link leads away from the embed: the tap does nothing and the page stays.
+        let logo = app.webViews.links["SUNO"]
+        if logo.waitForExistence(timeout: 5) {
+            logo.tap()
+            sleep(2)
+            XCTAssertTrue(page.exists, "the player stays on the embed")
+            XCTAssertFalse(element("ai-song-version-1-embed-failed").exists)
+        }
+    }
+
     func testAISongCreateAsksBeforeSending() throws {
         launch("create")
         let button = element("draft-ai-song")

@@ -184,7 +184,9 @@ final class AISongLiveService: AISongService {
 /// `--uitest-ai-songs=<scenario>`: the screens run against this fake instead of a backend.
 /// No argument, or `off`, keeps the real service (which cannot reach a backend in CI).
 enum AISongUITestScenario: String {
-    case off, library, create
+    /// `embed`: the library holds one ready Suno song played in Suno's embed player (15.11); the
+    /// player loads a local stand-in page, never suno.com.
+    case off, library, create, embed
 
     static var current: AISongUITestScenario? {
         let prefix = "--uitest-ai-songs="
@@ -232,6 +234,8 @@ final class AISongFakeService: AISongService {
         switch scenario {
         case .library:
             return AISongFakeService(consentAccepted: true, library: true, jobs: [readyJob()])
+        case .embed:
+            return AISongFakeService(consentAccepted: true, library: true, jobs: [readyEmbedJob()])
         case .create, .off:
             return AISongFakeService(consentAccepted: false, library: false, jobs: [])
         }
@@ -380,7 +384,7 @@ final class AISongFakeService: AISongService {
             let tone = try toneFile()
             job.versions = job.versions.map { version in
                 var copy = version
-                if !copy.reported {
+                if !copy.reported && copy.hasFile {
                     copy.url = tone
                     copy.urlExpiresAt = Date().addingTimeInterval(900)
                 }
@@ -443,6 +447,29 @@ final class AISongFakeService: AISongService {
                     AISongVersion(n: 2, contentType: "audio/wav", ext: "wav", bytes: 352_844, seconds: 4,
                                   reported: false, url: nil, urlExpiresAt: nil),
                   ])
+    }
+
+    /// A ready Suno song with two embed versions, shaped like `get_response_ready_embed`
+    /// (Appendix A) but with the backend fake's clip ids (`fake-embed`, 6.6).
+    static func readyEmbedJob() -> AISongJob {
+        func version(_ n: Int, clip: String, seconds: Double) -> AISongVersion {
+            AISongVersion(n: n, contentType: "application/octet-stream", ext: "bin", bytes: nil, seconds: seconds,
+                          reported: false, url: nil, urlExpiresAt: nil,
+                          playback: .embed(SunoLinks.embedURL("https://suno.com/embed/\(clip)")),
+                          clipID: clip, title: "HandStrudel AI song", style: "lo-fi, warm keys",
+                          songURL: SunoLinks.songURL("https://suno.com/song/\(clip)"),
+                          // No cover: UI tests never reach Suno's servers (the card shows its note).
+                          coverImageURL: nil)
+        }
+        return AISongJob(id: UUID(uuidString: "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11")!, rawStatus: "ready",
+                         failure: nil, provider: "suno", createdAt: Date().addingTimeInterval(-3600),
+                         finishedAt: Date().addingTimeInterval(-3400),
+                         style: AISongJobStyle(preset: "lofi", label: "Lo-fi", text: nil), instrumental: true,
+                         source: AISongJobSource(kind: "draft", id: nil, seconds: 42.5),
+                         versions: [
+                            version(1, clip: "00000000-0000-4000-8000-00000000000a", seconds: 55.16),
+                            version(2, clip: "00000000-0000-4000-8000-00000000000b", seconds: 137.12),
+                         ])
     }
 
     /// A short sine tone, as WAV or as AAC in MPEG-4.

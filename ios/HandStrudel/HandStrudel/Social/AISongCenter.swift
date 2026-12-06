@@ -248,6 +248,10 @@ final class AISongCenter: ObservableObject {
     func releaseInstrument() {
         guard instrumentHolds > 0 else { return }
         instrumentHolds -= 1
-        if instrumentHolds == 0 { resumeInstrument() }
+        if instrumentHolds == 0 {
+            // The instrument gets the audio back: no Suno player keeps playing over it (15.11).
+            SunoEmbedModel.stopAll()
+            resumeInstrument()
+        }
     }
 }

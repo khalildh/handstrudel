@@ -375,6 +375,100 @@ enum AISongJobStatus: String, Equatable {
     var isActive: Bool { self == .queued || self == .generating }
 }
 
+/// How a version plays (4.5, additive in 1.0.3, 15.10). A version without `playback` is a 1.0.2
+/// answer and plays from its file; anything this build can't use reads as `unavailable`.
+enum AISongPlayback: Equatable {
+    /// The file at `url` (the 1.0.2 path): play, save and share work on a downloaded copy.
+    case audio
+    /// Suno's own player in a web view. `nil` when the server gave no link (a reported version)
+    /// or the link is not exactly `https://suno.com/embed/<uuid>`.
+    case embed(URL?)
+    /// A kind this build doesn't know, or a `playback` that isn't an object with a string `kind`.
+    case unavailable
+
+    var isAudio: Bool { self == .audio }
+
+    var isEmbed: Bool {
+        if case .embed = self { return true }
+        return false
+    }
+
+    var embedURL: URL? {
+        if case .embed(let url) = self { return url }
+        return nil
+    }
+
+    private struct Raw: Decodable {
+        var kind: String
+        var embedURL: String?
+
+        enum CodingKeys: String, CodingKey { case kind, embedURL = "embed_url" }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            kind = try c.decode(String.self, forKey: .kind)
+            embedURL = try? c.decodeIfPresent(String.self, forKey: .embedURL)
+        }
+    }
+
+    /// The value at `playback`: missing or null is a 1.0.2 answer (`audio`).
+    static func decode<K: CodingKey>(_ c: KeyedDecodingContainer<K>, forKey key: K) -> AISongPlayback {
+        guard c.contains(key), (try? c.decodeNil(forKey: key)) != true else { return .audio }
+        guard let raw = try? c.decode(Raw.self, forKey: key) else { return .unavailable }
+        switch raw.kind {
+        case "audio": return .audio
+        case "embed": return .embed(SunoLinks.embedURL(raw.embedURL))
+        default: return .unavailable
+        }
+    }
+}
+
+/// The only Suno addresses the apps take from the server (4.5, 15.10). Each one is rebuilt from
+/// its parts, so what the app opens is exactly the shape checked here.
+enum SunoLinks {
+    static let host = "suno.com"
+
+    /// A Suno clip id (a UUID), lowercased.
+    static func clipID(_ text: String?) -> String? {
+        guard let text, text.count == 36, let uuid = UUID(uuidString: text) else { return nil }
+        return uuid.uuidString.lowercased()
+    }
+
+    /// `https://suno.com/<kind>/<uuid>` and nothing else: no port, credentials, query or fragment.
+    private static func suno(_ text: String?, kind: String) -> URL? {
+        guard let text, let parts = URLComponents(string: text),
+              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == host,
+              parts.port == nil, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil,
+              let id = clipID(inPath: parts.path, kind: kind) else { return nil }
+        return URL(string: "https://\(host)/\(kind)/\(id)")
+    }
+
+    /// The id in `/<kind>/<uuid>` (a trailing slash allowed), else nil.
+    static func clipID(inPath path: String, kind: String) -> String? {
+        var segments = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        if segments.count == 4, segments[3].isEmpty { segments.removeLast() }
+        guard segments.count == 3, segments[0].isEmpty, segments[1] == kind else { return nil }
+        return clipID(segments[2])
+    }
+
+    /// Suno's embed player for one clip: `https://suno.com/embed/<uuid>`.
+    static func embedURL(_ text: String?) -> URL? { suno(text, kind: "embed") }
+
+    /// The song's public page, for Share only: `https://suno.com/song/<uuid>`.
+    static func songURL(_ text: String?) -> URL? { suno(text, kind: "song") }
+
+    /// A cover image over https on Suno's own hosts (`suno.ai`, `suno.com` and their subdomains,
+    /// as the server checks).
+    static func coverImageURL(_ text: String?) -> URL? {
+        guard let text, let parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
+              let host = parts.host?.lowercased(), parts.port == nil, parts.user == nil, parts.password == nil
+        else { return nil }
+        let allowed = ["suno.ai", "suno.com"].contains { host == $0 || host.hasSuffix(".\($0)") }
+        return allowed ? parts.url : nil
+    }
+}
+
 struct AISongVersion: Decodable, Equatable, Identifiable {
     var n: Int
     var contentType: String
@@ -384,8 +478,18 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
     var reported: Bool
     var url: URL?
     var urlExpiresAt: Date?
+    /// 15.10: how this version plays; the fields below come with Suno versions.
+    var playback: AISongPlayback = .audio
+    var clipID: String?
+    var title: String?
+    var style: String?
+    var songURL: URL?
+    var coverImageURL: URL?
 
     var id: Int { n }
+
+    /// Play, Save and Share as a file need the version's file; embed versions have none.
+    var hasFile: Bool { playback.isAudio }
 
     /// The extension of saved, shared and cached files (2.1): `ext` with only ASCII letters and
     /// digits; when that is empty it follows `content_type`, else `bin`.
@@ -403,10 +507,12 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case n, contentType = "content_type", ext, bytes, seconds, reported, url, urlExpiresAt = "url_expires_at"
+        case playback, clipID = "clip_id", title, style, songURL = "song_url", coverImageURL = "cover_image_url"
     }
 
     init(n: Int, contentType: String, ext: String, bytes: Int?, seconds: Double?, reported: Bool,
-         url: URL?, urlExpiresAt: Date?) {
+         url: URL?, urlExpiresAt: Date?, playback: AISongPlayback = .audio, clipID: String? = nil,
+         title: String? = nil, style: String? = nil, songURL: URL? = nil, coverImageURL: URL? = nil) {
         self.n = n
         self.contentType = contentType
         self.ext = ext
@@ -415,6 +521,21 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
         self.reported = reported
         self.url = url
         self.urlExpiresAt = urlExpiresAt
+        self.playback = playback
+        self.clipID = clipID
+        self.title = title
+        self.style = style
+        self.songURL = songURL
+        self.coverImageURL = coverImageURL
+    }
+
+    /// A display string: a non-blank string with its ends trimmed (at most `limit` characters),
+    /// else nil.
+    static func displayText(_ value: String?, limit: Int = 200) -> String? {
+        guard let value else { return nil }
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return String(trimmed.prefix(limit))
     }
 
     init(from decoder: Decoder) throws {
@@ -425,8 +546,26 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
         bytes = try? c.decodeIfPresent(Int.self, forKey: .bytes)
         seconds = try? c.decodeIfPresent(Double.self, forKey: .seconds)
         reported = (try? c.decode(Bool.self, forKey: .reported)) ?? false
-        url = (try? c.decodeIfPresent(String.self, forKey: .url)).flatMap { URL(string: $0) }
-        urlExpiresAt = try? c.decodeIfPresent(Date.self, forKey: .urlExpiresAt)
+        playback = AISongPlayback.decode(c, forKey: .playback)
+        // Only audio versions carry a file link (4.5); one on any other kind is ignored.
+        if playback.isAudio {
+            url = (try? c.decodeIfPresent(String.self, forKey: .url)).flatMap { URL(string: $0) }
+            urlExpiresAt = try? c.decodeIfPresent(Date.self, forKey: .urlExpiresAt)
+        } else {
+            url = nil
+            urlExpiresAt = nil
+        }
+        clipID = SunoLinks.clipID(try? c.decodeIfPresent(String.self, forKey: .clipID))
+        title = Self.displayText(try? c.decodeIfPresent(String.self, forKey: .title))
+        style = Self.displayText(try? c.decodeIfPresent(String.self, forKey: .style), limit: 300)
+        songURL = SunoLinks.songURL(try? c.decodeIfPresent(String.self, forKey: .songURL))
+        coverImageURL = SunoLinks.coverImageURL(try? c.decodeIfPresent(String.self, forKey: .coverImageURL))
+        if reported {
+            // A reported version is hidden (2.11): nothing of it is played or shared.
+            if playback.isEmbed { playback = .embed(nil) }
+            songURL = nil
+            clipID = nil
+        }
     }
 }
 
@@ -831,6 +970,16 @@ enum AISongText {
     static let plusNotLinked = "Your HandStrudel+ membership isn't linked to this account yet. Open HandStrudel+ and tap Restore purchases, then try again."
     static let consentSaveFailed = "Couldn't save your choice. Try again."
     static let downloadFailed = "Couldn't load this version. Try again."
+    /// An embed version (15.10): Suno's player plays it, so there is no file to save or reuse.
+    static let playsFromSuno = "Plays from Suno"
+    /// A version whose playback this build can't use (an unknown kind, or an embed without a link).
+    static let cannotPlay = "This version can't be played here. Updating HandStrudel may help."
+    static let embedLoading = "Loading the Suno player…"
+    static let embedOffline = "You're offline. Connect to the internet to play this version."
+    static let embedFailed = "Couldn't load the Suno player."
+    static let embedRetry = "Try again"
+
+    static func embedLabel(title: String) -> String { "Suno player for \(title)" }
     static let styleHint = "Describe the sound and mood. No artist or song names."
     static let styleInvalidHint = "Use 3 to 120 letters, numbers and simple punctuation."
     static let stylePlaceholder = "Describe the sound, like dreamy synth pop with soft drums"

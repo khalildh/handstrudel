@@ -3796,7 +3796,54 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
 - **Not done here**: the apps' embed player (iOS WKWebView / Android WebView, navigation locked
-  to the embed, FINDINGS "Client playback") and the consent and copy wording for public songs.
+  to the embed, FINDINGS "Client playback"; iOS in 15.11) and the consent and copy wording for
+  public songs.
+
+### 15.11 iOS: Suno's embed player (1.0.3, `release/1.0.3-suno-embed`)
+
+Embed versions (4.5) play inside the app in Suno's own player. Nothing else changes for audio
+versions.
+
+- **Decoding** (`AISongModels.swift`, the rules Android follows too): `versions[].playback`
+  missing or null → `audio` (a 1.0.2 answer); `{kind: "audio"}` → `audio`; `{kind: "embed"}` →
+  embed with `embed_url` only when it is exactly `https://suno.com/embed/<uuid>` (no port,
+  credentials, query or fragment; a trailing slash is allowed; the link is rebuilt with the id
+  lowercased), else embed without a player; any other `kind`, a `kind` that is not a string, or
+  a `playback` that is not an object → `unavailable`. A bad version never drops its neighbours
+  (`AISongLossyArray`). `url` / `url_expires_at` are ignored unless the version is `audio`.
+  `song_url` is kept only as `https://suno.com/song/<uuid>`, `cover_image_url` only over https on
+  `suno.ai` / `suno.com` or their subdomains, `clip_id` only as a UUID; `title` and `style` are
+  trimmed, blank → null. A `reported` version keeps no player, `song_url` or `clip_id`.
+- **The player** (`SunoEmbedPlayer.swift`): a `WKWebView` in a 120 pt card (up to 160 pt with
+  large text) on the palette's background, inline playback, no autoplay
+  (`mediaTypesRequiringUserActionForPlayback = .all`), no picture in picture, link previews or
+  back/forward gestures, a non-persistent website data store shared by all embeds. States:
+  loading ("Loading the Suno player…"), failed ("You're offline. Connect to the internet to play
+  this version." or "Couldn't load the Suno player.", with **Try again**), a top-level HTTP
+  status of 400 or more counts as failed, and a crashed web content process too. The card's
+  accessibility label is "Suno player for {title}".
+- **Navigation policy** (`SunoEmbedPolicy`, pure and unit-tested): the top level may only load
+  `https://suno.com/embed/<the same clip id>` (a query allowed, for a reload or bot check);
+  everything else is blocked, so the SUNO logo and other links do nothing. Frames inside the
+  page may load https, `about:blank` and `about:srcdoc`, but a link tapped inside a frame is
+  blocked. `target="_blank"` and `window.open` never open a window.
+- **Audio**: WebKit plays through the app's audio session. The AI song screens already pause
+  the instrument while they are up and call `restoreInstrumentAudio()` when they close (2.11).
+  Every embed pauses (page script pausing `audio`/`video` plus `pauseAllMediaPlayback`) when its
+  card goes away, when another embed starts (a page script reports `play`), when a native
+  version starts, and when the last AI song screen hands the instrument back.
+- **Result screen**: an embed version's card shows the cover image, title, style and
+  "Version {n} · m:ss" natively, the label, the player, and "Plays from Suno"
+  (`ai-song-version-<n>-plays-from-suno`). Save and the native play button are not shown (there
+  is no file); Share (when `status.share`) shares `song_url` with the share text. An
+  `unavailable` version or an embed without a player shows "This version can't be played here.
+  Updating HandStrudel may help." (`ai-song-version-<n>-unavailable`). Library rows of Suno
+  songs show the cover. The screen keeps its 520 pt column on iPad.
+- **Tests**: `SunoEmbedTests` (the fixture `get_response_ready_embed`, lenient decoding, link
+  checks, the navigation policy, error mapping, the fake); UI test
+  `AISongUITests/testAISongEmbedPlaysInsideTheApp` (`--uitest-ai-songs=embed`: the player loads a
+  local stand-in page at the embed's address, so no network; tapping its SUNO link leaves it in
+  place). Added to the iOS CI list.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 

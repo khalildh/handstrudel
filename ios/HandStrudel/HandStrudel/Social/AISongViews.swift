@@ -45,6 +45,33 @@ struct AISongPlusBadge: View {
     }
 }
 
+/// Suno's cover image for a version (only `SunoLinks.coverImageURL` addresses reach here), or a
+/// plain note while it loads or when there is none. Decorative: the title next to it says it all.
+struct AISongCoverArt: View {
+    @Environment(\.studioPalette) private var palette
+    let url: URL?
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10).fill(palette.background)
+            Image(systemName: "music.note")
+                .font(.system(size: size * 0.35, weight: .semibold))
+                .foregroundStyle(palette.muted)
+            if let url {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    }
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .accessibilityHidden(true)
+    }
+}
+
 /// A card on the palette's surface colour, like the studio sheets.
 struct AISongCard<Content: View>: View {
     @Environment(\.studioPalette) private var palette
@@ -1023,7 +1050,8 @@ enum AISongFiles {
     static func file(jobID: UUID, version n: Int, center: AISongCenter) async throws -> URL {
         guard let account = center.account?.id else { throw AISongError.signedOut }
         let fresh = try await center.service.get(jobID, accountID: account)
-        guard let version = fresh.versions.first(where: { $0.n == n }), !version.reported else {
+        // Embed versions (15.10) have no file: Suno's player plays them.
+        guard let version = fresh.versions.first(where: { $0.n == n }), !version.reported, version.hasFile else {
             throw AISongError.server(code: AISongCode.notFound, message: "", httpStatus: 404)
         }
         let destination = cacheURL(jobID: jobID, version: version)
@@ -1062,6 +1090,8 @@ final class AISongPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func isPlaying(_ n: Int) -> Bool { playing == n }
 
     func play(_ url: URL, version n: Int) throws {
+        // One version plays at a time, Suno's players included.
+        SunoEmbedModel.stopAll()
         if loaded == n, let player {
             restoreInstrumentAudio()
             if player.play() { playing = n; startTicker() }
@@ -1127,6 +1157,8 @@ struct AISongShareItem: Identifiable {
     let id = UUID()
     let url: URL
     let text: String
+    /// A named copy of a downloaded file, removed when the sheet closes; false for a web link.
+    var isFileCopy = true
 }
 
 // MARK: - The job screen (2.10, 2.11)
@@ -1221,7 +1253,7 @@ struct AISongJobView: View {
         }
         .sheet(item: $sharing, onDismiss: nil) { item in
             ShareSheet(activityItems: [item.url, item.text])
-                .onDisappear { AISongFiles.removeCopy(item.url) }
+                .onDisappear { if item.isFileCopy { AISongFiles.removeCopy(item.url) } }
         }
         .sheet(item: $exporting) { item in
             AISongExporter(url: item.url) { saved in
@@ -1346,16 +1378,20 @@ struct AISongJobView: View {
     private func versionCard(_ job: AISongJob, _ version: AISongVersion, labels: AISongLabels) -> some View {
         let n = version.n
         return AISongCard {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Version \(n)")
-                    .font(.headline)
-                    .foregroundStyle(palette.ink)
-                Spacer(minLength: 8)
-                if let seconds = version.seconds {
-                    Text(AISongText.minutesSeconds(seconds))
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(palette.muted)
+            if version.hasFile {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("Version \(n)")
+                        .font(.headline)
+                        .foregroundStyle(palette.ink)
+                    Spacer(minLength: 8)
+                    if let seconds = version.seconds {
+                        Text(AISongText.minutesSeconds(seconds))
+                            .font(.subheadline.monospacedDigit())
+                            .foregroundStyle(palette.muted)
+                    }
                 }
+            } else {
+                sunoHeader(version)
             }
             Text(labels.label)
                 .font(.caption)
@@ -1366,6 +1402,8 @@ struct AISongJobView: View {
                     .font(.subheadline)
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if !version.hasFile {
+                sunoPlayer(version, labels: labels)
             } else {
                 HStack(spacing: 12) {
                     playButton(job, version)
@@ -1398,6 +1436,72 @@ struct AISongJobView: View {
                     Text(error).font(.subheadline).foregroundStyle(palette.ink)
                 }
             }
+        }
+    }
+
+    // MARK: Suno versions (15.10, 15.11)
+
+    /// Cover art, title, style and length, drawn by the app around Suno's player.
+    private func sunoHeader(_ version: AISongVersion) -> some View {
+        let n = version.n
+        let parts: [String?] = ["Version \(n)", version.seconds.map { AISongText.minutesSeconds($0) }]
+        let meta = parts.compactMap { $0 }
+        return HStack(alignment: .top, spacing: 12) {
+            AISongCoverArt(url: version.coverImageURL, size: 64)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(version.title ?? "Version \(n)")
+                    .font(.headline)
+                    .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-song-version-\(n)-title")
+                if let style = version.style {
+                    Text(style)
+                        .font(.subheadline)
+                        .foregroundStyle(palette.muted)
+                        .lineLimit(2)
+                        .accessibilityIdentifier("ai-song-version-\(n)-style")
+                }
+                Text(meta.joined(separator: " · "))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(palette.muted)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// Suno's player, or the "can't play" line when this build can't use the version. Nothing
+    /// here needs a file: Save is not offered, and Share sends the song's page on suno.com.
+    @ViewBuilder
+    private func sunoPlayer(_ version: AISongVersion, labels: AISongLabels) -> some View {
+        let n = version.n
+        if let embed = version.playback.embedURL {
+            SunoEmbedPlayer(embedURL: embed, title: version.title ?? "Version \(n)",
+                            identifier: "ai-song-version-\(n)-embed")
+                .id(embed)
+            HStack(spacing: 12) {
+                Text(AISongText.playsFromSuno)
+                    .font(.caption)
+                    .foregroundStyle(palette.muted)
+                    .accessibilityIdentifier("ai-song-version-\(n)-plays-from-suno")
+                Spacer(minLength: 8)
+                if center.status?.share == true, let songURL = version.songURL {
+                    Button {
+                        sharing = AISongShareItem(url: songURL, text: labels.shareText, isFileCopy: false)
+                    } label: {
+                        Label("Share", systemImage: "square.and.arrow.up")
+                    }
+                    .buttonStyle(.bordered)
+                    .frame(minHeight: 44)
+                    .accessibilityLabel("Share version \(n)")
+                    .accessibilityIdentifier("ai-song-version-\(n)-share")
+                }
+            }
+        } else {
+            Text(AISongText.cannotPlay)
+                .font(.subheadline)
+                .foregroundStyle(palette.ink)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("ai-song-version-\(n)-unavailable")
         }
     }
 
@@ -1898,7 +2002,13 @@ struct AISongLibraryView: View {
 
     private func row(_ job: AISongJob) -> some View {
         let draftTitle = job.source.id.flatMap { id in center.drafts?.drafts.first { $0.id == id }?.displayTitle }
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+        // A Suno song shows its cover (15.11); the 1.0.2 rows stay as they were.
+        let cover = job.versions.first { !$0.reported && $0.coverImageURL != nil }?.coverImageURL
+        let isSuno = job.versions.contains { !$0.hasFile }
+        return HStack(alignment: isSuno ? .center : .firstTextBaseline, spacing: 10) {
+            if isSuno {
+                AISongCoverArt(url: cover, size: 44)
+            }
             VStack(alignment: .leading, spacing: 3) {
                 Text(job.style.display + (draftTitle.map { " · \($0)" } ?? ""))
                     .font(.headline)
