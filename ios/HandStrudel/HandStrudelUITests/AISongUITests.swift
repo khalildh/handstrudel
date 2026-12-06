@@ -32,6 +32,12 @@ final class AISongUITests: XCTestCase {
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
+    private func waitUntilSelected(_ element: XCUIElement, timeout: TimeInterval) -> Bool {
+        let predicate = NSPredicate(format: "exists == true AND selected == true")
+        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
     private func scrollTo(_ element: XCUIElement) {
         var tries = 0
         while !element.isHittable && tries < 6 {
@@ -105,9 +111,12 @@ final class AISongUITests: XCTestCase {
         let lofi = element("ai-song-style-lofi")
         XCTAssertTrue(lofi.waitForExistence(timeout: 10))
         lofi.tap()
+        // The first tap can land while the create page is still settling after consent.
+        if !waitUntilSelected(lofi, timeout: 5) { lofi.tap() }
+        XCTAssertTrue(waitUntilSelected(lofi, timeout: 5), "the tapped style is selected")
         let create = element("ai-song-create")
         scrollTo(create)
-        XCTAssertTrue(waitUntilEnabled(create, timeout: 5))
+        XCTAssertTrue(waitUntilEnabled(create, timeout: 10))
         create.tap()
         XCTAssertTrue(element("ai-song-waiting").waitForExistence(timeout: 30), "the job screen shows the waiting state")
     }

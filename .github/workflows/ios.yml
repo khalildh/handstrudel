@@ -70,7 +70,12 @@ jobs:
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongCreateAsksBeforeSending \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testWheelPlaysFromAnInstrumentFile \
-            -only-testing:HandStrudelUITests/HandStrudelUITests/testEveryStarterInstrumentPlaysFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterGridsPlayFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterKeysAndLadderPlayFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterDrumsPlayFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterPadsAndHaloPlayFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterRingAndArcPlayFromTouch \
+            -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterOrbsAndPulsePlayFromTouchThenTheWheelComesBack \
             -only-testing:HandStrudelUITests/RemoteConfigUITests \
             -only-testing:HandStrudelUITests/AIInstrumentUITests \
             -only-testing:HandStrudelUITests/PostInstrumentUITests \
