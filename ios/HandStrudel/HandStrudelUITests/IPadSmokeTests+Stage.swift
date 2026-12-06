@@ -2,7 +2,8 @@ import UIKit
 import XCTest
 
 // Owner: stage. The iPad smoke tests of this workstream (docs/ipad-native.md, section 4.8):
-// testStageRotates, testInlineSettingsKeepsStageLive, testStagePresetsAndLoopsBelongToStage, testFakeRecordingMakesPortraitDraft, testFinishingTakeNeverBlocks, testKeyboardDoesNotMoveStage, testStageSharesAndDialogs.
+// testStageRotates, testInlineSettingsKeepsStageLive, testStagePresetsAndLoopsBelongToStage, testStageRotatesWithPanelOpen,
+// testFakeRecordingMakesPortraitDraft, testFinishingTakeNeverBlocks, testKeyboardDoesNotMoveStage, testStageSharesAndDialogs.
 // `IPadSmokeTests.swift` itself is frozen; its helpers (`launch`, `probe`, `rotate`) are there to be used here.
 
 extension IPadSmokeTests {
@@ -121,5 +122,159 @@ extension IPadSmokeTests {
         XCTAssertTrue(waitForStage("panel", "1"), "the panel opens inline")
         rotate(.portrait)
         XCTAssertTrue(element("close-button").waitForExistence(timeout: 5), "the session survives the rotation")
+    }
+
+    // MARK: - Recording (section 2.7)
+
+    /// A rectangle field of `stage-layout-probe` (`take`, `wm`, `canvas`).
+    func stageRect(_ key: String) -> CGRect? {
+        guard let numbers = stageField(key)?.split(separator: ",").compactMap({ Double($0) }),
+              numbers.count == 4 else { return nil }
+        return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+    }
+
+    /// Taps record and waits until the take runs (after the count-in). Returns the stop button.
+    func startFakeTake(file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+        tap("record-button", file: file, line: line)
+        let stop = app.buttons.matching(NSPredicate(format: "identifier == 'record-button' AND label == 'Stop recording'"))
+            .firstMatch
+        XCTAssertTrue(stop.waitForExistence(timeout: 20), "the take starts after the count-in", file: file, line: line)
+        return stop
+    }
+
+    /// Waits until the element's `isEnabled` is the given value.
+    @discardableResult
+    func waitForEnabled(_ element: XCUIElement, _ enabled: Bool, timeout: TimeInterval = 10) -> Bool {
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == %@", NSNumber(value: enabled)),
+                                                    object: element)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    /// Save to Photos waits for the take exactly as Post and Share do (`canExport`); Post is only shown when the
+    /// social backend is configured.
+    var exportButton: XCUIElement { app.buttons["Save to Photos"].firstMatch }
+
+    /// Landscape take: the watermark sits inside the take region at the iPhone's share of its width, and the
+    /// draft becomes a 720 x 1560 portrait video cut from the window.
+    func testFakeRecordingMakesPortraitDraft() {
+        startStage(["--uitest-fake-recorder"])
+        rotate(.landscapeLeft)
+        XCTAssertTrue(waitForStage("chrome", "rails"), probe("stage-layout-probe"))
+        let stop = startFakeTake()
+        Thread.sleep(forTimeInterval: 0.5)
+        guard let take = stageRect("take"), let mark = stageRect("wm") else {
+            return XCTFail("no take or watermark in \(probe("stage-layout-probe"))")
+        }
+        XCTAssertTrue(take.insetBy(dx: -1, dy: -1).contains(mark), "the watermark \(mark) lies inside the take \(take)")
+        XCTAssertEqual(mark.width, 140 * take.width / 390, accuracy: 1, "the watermark's share of the take")
+        Thread.sleep(forTimeInterval: 1.5)
+        stop.tap()
+        XCTAssertTrue(app.navigationBars["Review take"].waitForExistence(timeout: 30), "the review opens")
+        XCTAssertTrue(element("finishing-take").waitForNonExistence(timeout: 120), "the take is finished")
+        let readout = element("take-capture-readout")
+        XCTAssertTrue(readout.waitForExistence(timeout: 10), "take-capture-readout")
+        XCTAssertTrue(readout.label.contains("match=window"), readout.label)
+        XCTAssertTrue(readout.label.contains("final=720x1560"), readout.label)
+    }
+
+    /// The review opens at once while the take is finishing; export waits, Rename does not. A reframe that fails
+    /// twice leaves an ordinary draft holding the whole capture.
+    func testFinishingTakeNeverBlocks() {
+        startStage(["--uitest-fake-recorder", "--uitest-reframe=hold"])
+        rotate(.landscapeLeft)
+        var stop = startFakeTake()
+        Thread.sleep(forTimeInterval: 1)
+        stop.tap()
+        XCTAssertTrue(app.navigationBars["Review take"].waitForExistence(timeout: 30), "the review opens")
+        XCTAssertTrue(element("finishing-take").waitForExistence(timeout: 5), "Finishing take")
+        XCTAssertTrue(exportButton.waitForExistence(timeout: 5), "Save to Photos")
+        XCTAssertFalse(exportButton.isEnabled, "export waits for the finished take")
+        tap("rename-private-draft")
+        let name = element("private-draft-name")
+        XCTAssertTrue(name.waitForExistence(timeout: 5), "the name sheet")
+        name.tap()
+        name.typeText("Held take")
+        app.navigationBars["Private draft name"].buttons["Save"].tap()
+        XCTAssertTrue(app.staticTexts["Held take"].waitForExistence(timeout: 5), "Rename works while finishing")
+        tap("uitest-release-reframe")
+        XCTAssertTrue(element("finishing-take").waitForNonExistence(timeout: 120), "the take is finished")
+        XCTAssertTrue(waitForEnabled(exportButton, true, timeout: 20), "export is enabled once finished")
+
+        // Fail twice: once when the take is complete, once when the draft is opened again.
+        startStage(["--uitest-fake-recorder", "--uitest-reframe=fail"])
+        rotate(.landscapeLeft)
+        stop = startFakeTake()
+        Thread.sleep(forTimeInterval: 1)
+        stop.tap()
+        XCTAssertTrue(app.navigationBars["Review take"].waitForExistence(timeout: 30), "the review opens")
+        Thread.sleep(forTimeInterval: 2)
+        app.navigationBars["Review take"].buttons["Done"].tap()
+        tap("close-button")
+        let drafts = element("private-drafts-button")
+        XCTAssertTrue(drafts.waitForExistence(timeout: 10), "private-drafts-button")
+        if !drafts.isHittable { app.swipeUp() }
+        drafts.tap()
+        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 8), "the draft in the list")
+        app.cells.firstMatch.tap()
+        XCTAssertTrue(element("finishing-take").waitForNonExistence(timeout: 30), "the draft does not stay locked")
+        XCTAssertTrue(waitForEnabled(exportButton, true, timeout: 20), "export is enabled after the fallback")
+        let readout = element("take-capture-readout")
+        XCTAssertTrue(readout.waitForExistence(timeout: 10), "take-capture-readout")
+        XCTAssertTrue(readout.label.contains("fallback=1"), readout.label)
+    }
+
+    /// The software keyboard over Make an instrument does not move or resize the stage.
+    func testKeyboardDoesNotMoveStage() {
+        launch(["--force-ai-instruments", "-aiInstrumentConsent.v1", "NO"],
+               environment: ["HANDSTRUDEL_INSTRUMENT_CATALOG_FIXTURE": "[]", "HANDSTRUDEL_REMOTE_CONFIG_FIXTURE": "[]"])
+        tap("start-button", timeout: 10)
+        XCTAssertTrue(element("close-button").waitForExistence(timeout: 10), "the stage")
+        rotate(.landscapeLeft)
+        XCTAssertTrue(waitForStage("chrome", "rails"), probe("stage-layout-probe"))
+        tap("make-instrument-button")
+        let consent = element("ai-consent-accept")
+        if consent.waitForExistence(timeout: 3) { consent.tap() }
+        let field = element("ai-prompt-field")
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "ai-prompt-field")
+        let before = stageField("canvas")
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "a software keyboard")
+        field.typeText("drums")
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertEqual(stageField("canvas"), before, "the canvas does not move under the keyboard")
+        XCTAssertTrue(field.isHittable, "ai-prompt-field above the keyboard")
+        XCTAssertTrue(element("ai-make-button").isHittable, "ai-make-button above the keyboard")
+    }
+
+    /// Share video and Delete from the review open and close without leaving the app.
+    func testStageSharesAndDialogs() throws {
+        guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
+        launch(["--uitest-open=review"], environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"])
+        XCTAssertTrue(app.navigationBars["Review take"].waitForExistence(timeout: 15), "the review opens")
+        let share = app.buttons["Share"].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 5), "Share")
+        XCTAssertTrue(waitForEnabled(share, true, timeout: 20), "Share is enabled once the take is loaded")
+        share.tap()
+        let shareVideo = app.buttons["Share video"].firstMatch
+        XCTAssertTrue(shareVideo.waitForExistence(timeout: 5), "Share video")
+        shareVideo.tap()
+        let activity = app.otherElements["ActivityListView"].firstMatch
+        let activityBar = app.navigationBars["UIActivityContentView"].firstMatch
+        let deadline = Date().addingTimeInterval(20)
+        while !activity.exists && !activityBar.exists && Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
+        XCTAssertTrue(activity.exists || activityBar.exists, "the activity view opens")
+        let close = app.buttons["Close"].firstMatch
+        if close.exists { close.tap() } else { dismissPopover() }
+        XCTAssertTrue(activity.waitForNonExistence(timeout: 8), "the activity view closes")
+        XCTAssertEqual(app.state, .runningForeground, "still in the app after Share")
+
+        app.buttons["Delete draft"].firstMatch.tap()
+        let title = app.staticTexts["Delete this private draft?"].firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 5), "the delete dialog")
+        let cancel = app.buttons["Cancel"].firstMatch
+        if cancel.exists { cancel.tap() } else { dismissPopover() }
+        XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Cancel closes the dialog")
+        XCTAssertTrue(app.navigationBars["Review take"].exists, "the draft is kept")
+        XCTAssertEqual(app.state, .runningForeground, "still in the app after Delete")
     }
 }
