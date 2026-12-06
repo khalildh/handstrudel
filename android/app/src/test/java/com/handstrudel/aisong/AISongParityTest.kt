@@ -122,6 +122,93 @@ class AISongParityTest {
         assertEquals("application/octet-stream", noType.contentType)
     }
 
+    /**
+     * 4.2: one incomplete link, copy key, preset, version or job is dropped (or falls back) on
+     * its own. The same JSON and expectations as iOS `AISongTests.testLenientPartsMatchAndroid`.
+     */
+    @Test fun lenientPartsDecodeItemByItem() {
+        fun json(text: String): JsonElement = AISongContract.json.parseToJsonElement(text)
+        fun signedIn(key: String, value: String): AISongStatus =
+            AISongStatus.decode(AISongFixtures["status_signed_in"].with(key, json(value)))!!
+
+        // Links: only the incomplete ones are dropped.
+        val links = consentStatus {
+            it.with("links", json("""[{"label":"Terms","url":"https://handstrudel.com/terms"},{"label":"No url"},{"url":"https://handstrudel.com/privacy"},{"label":7,"url":"https://handstrudel.com/x"},null,"text"]"""))
+        }
+        assertTrue(links.available)
+        assertEquals(listOf(AISongConsentLink("Terms", "https://handstrudel.com/terms")), links.consent!!.links)
+
+        // Copy: a null, number or blank value falls back for that key only.
+        val copy = signedIn("copy", """{"label":null,"share_text":"Server share text","file_suffix":5,"button_note":"  ","send_note":"Server send note"}""")
+        assertTrue(copy.available)
+        assertEquals("AI-generated · Made with Suno", copy.copy.label)
+        assertEquals("Server share text", copy.copy.shareText)
+        assertEquals("Made with Suno", copy.copy.fileSuffix)
+        assertEquals("AI-generated with Suno", copy.copy.buttonNote)
+        assertEquals("Server send note", copy.copy.sendNote)
+
+        // Style: text bounds default to 3 and 120; an incomplete preset is dropped; presets are required.
+        val style = signedIn("style", """{"presets":[{"id":"lofi","label":"Lo-fi"},{"id":"pop"},{"label":"No id"},"rock"]}""")
+        assertTrue(style.available)
+        assertEquals(3, style.style!!.textMin)
+        assertEquals(120, style.style!!.textMax)
+        assertEquals(listOf(AISongPreset("lofi", "Lo-fi")), style.style!!.presets)
+        val noPresets = signedIn("style", """{"text_min":3,"text_max":120}""")
+        assertNull(noPresets.style)
+        assertFalse(noPresets.available)
+
+        // Active job: created_at may be missing.
+        val active = signedIn("active_job", """{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","source_id":null}""")
+        assertEquals(java.util.UUID.fromString("0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"), active.activeJob!!.id)
+        assertNull(active.activeJob!!.sourceId)
+        assertNull(active.activeJob!!.createdAt)
+
+        // Versions: one without a whole `n` is dropped; the rest are kept, ordered by n.
+        val got = AISongJob.decode(
+            json("""{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"ready","provider":"suno","versions":[{"n":2,"content_type":"audio/mpeg","ext":"mp3"},{"content_type":"audio/mpeg","ext":"mp3"},{"n":"three"},null,{"n":1,"content_type":"audio/wav"}]}}""")
+                .jsonObject["job"]!!.jsonObject,
+        )!!
+        assertEquals(AISongJobStatus.READY, got.status)
+        assertNull(got.createdAt)
+        assertEquals("Your own", got.style.label)
+        assertEquals(listOf(1, 2), got.versions.map { it.n })
+        assertEquals(listOf("wav", "mp3"), got.versions.map { it.ext })
+
+        // Jobs: one that doesn't decode is dropped; only `id` is required.
+        val page = AISongPage.decode(
+            json("""{"jobs":[{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"ready","created_at":"2026-12-10T18:04:00.000Z","style":{"preset":"lofi","label":"Lo-fi","text":null}},{"status":"ready"},{"id":"not-a-uuid"},"text",null,{"id":"5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10"}],"next":null}""").jsonObject,
+        )!!
+        assertEquals(
+            listOf("0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10"),
+            page.jobs.map { it.id.toString() },
+        )
+        assertNull(page.next)
+        assertEquals(java.time.Instant.parse("2026-12-10T18:04:00.000Z"), page.jobs[0].createdAt)
+        assertEquals("Lo-fi", page.jobs[0].style.label)
+        val bare = page.jobs[1]
+        assertEquals(AISongJobStatus.FAILED, bare.status)
+        assertNull(bare.createdAt)
+        assertEquals("Your own", bare.style.label)
+        assertEquals("suno", bare.provider)
+        assertTrue(bare.instrumental)
+        assertTrue(bare.versions.isEmpty())
+        assertNull(AISongPage.decode(json("""{"jobs":"none"}""").jsonObject))
+
+        // Upload: expires_at may be missing and method defaults to PUT; without url there is no upload.
+        val upload = AISongCreateResult.decode(
+            json("""{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"url":"https://handstrudel.com/upload","headers":{"Content-Type":"audio/wav"}}}""").jsonObject,
+        )!!
+        assertEquals(AISongJobStatus.AWAITING_UPLOAD, upload.job.status)
+        assertEquals("PUT", upload.upload!!.method)
+        assertEquals("https://handstrudel.com/upload", upload.upload!!.url)
+        assertEquals(mapOf("Content-Type" to "audio/wav"), upload.upload!!.headers)
+        assertNull(upload.upload!!.expiresAt)
+        val noUrl = AISongCreateResult.decode(
+            json("""{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"method":"PUT"}}""").jsonObject,
+        )!!
+        assertNull(noUrl.upload)
+    }
+
     @Test fun fileNameUsesTheSameExtension() {
         val ready = AISongFixtures.job("get_response_ready")
         val v1 = ready.versions[0].copy(ext = "", contentType = "audio/wav")
