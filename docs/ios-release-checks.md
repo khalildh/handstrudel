@@ -150,6 +150,19 @@ as well as an upgrade with old drafts and presets.
 - **Commerce:** In the StoreKit sandbox, verify new purchase, restore,
   cancellation, and the separate lifetime vs managed subscription states.
   Leave App Store review prompts and production purchases out of smoke tests.
+- **AI songs (1.0.2, `docs/ai-songs.md`):** On a real device with the
+  feature off on the server, confirm there is no trace of it: no "AI songs"
+  shortcut on the Music tab and no "Make an AI song" button in a draft. Then
+  run the rehearsal with the fake provider on staging (never production):
+  a take recorded with "Include microphone" off, consent, the HandStrudel+
+  page with a non-member account, create, the waiting screen, the result
+  labelled "AI-generated · Test song (not made by Suno)", play both
+  versions, Save to Files and Share, report a version, delete, and withdraw
+  permission from Privacy. Check that takes recorded with the microphone on,
+  in a jam, in Learn mode or as a play-along are refused with their alerts.
+  Tap both pushes ("ready" and "didn't work"); each opens the AI songs list.
+  Do one pass over every AI song screen with VoiceOver and one at the
+  largest Dynamic Type size; nothing may be cut off or unreachable.
 
 Record the build, iOS versions, devices, pass/fail and unresolved evidence.
 A simulator test run or an unsigned device build does not replace these

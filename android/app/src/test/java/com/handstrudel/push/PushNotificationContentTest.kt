@@ -67,6 +67,41 @@ class PushNotificationContentTest {
         assertEquals("challenge", none.tap.kind)
     }
 
+    @Test fun aiSongPushesShowTheServersTextAndOpenTheLibrary() {
+        // docs/ai-songs.md section 0 and Appendix A (`push_ready`, `push_failed`).
+        val ready = PushNotificationContent.from(
+            mapOf(
+                "kind" to "ai_song_ready",
+                "title" to "Your AI song is ready",
+                "body" to "Tap to listen to the versions made from your take.",
+                "link" to "handstrudel://ai-songs",
+            ),
+        )!!
+        assertEquals("Your AI song is ready", ready.title)
+        assertEquals("Tap to listen to the versions made from your take.", ready.body)
+        assertEquals("handstrudel://ai-songs", ready.link)
+        assertEquals(PushNotificationContent.Tap(viewUrl = "handstrudel://ai-songs", kind = "ai_song_ready"), ready.tap)
+
+        val failed = PushNotificationContent.from(
+            mapOf(
+                "kind" to "ai_song_failed",
+                "title" to "Your AI song didn't work",
+                "body" to "Tap to see what happened.",
+                "link" to "handstrudel://ai-songs",
+            ),
+        )!!
+        assertEquals("Your AI song didn't work", failed.title)
+        assertEquals("Tap to see what happened.", failed.body)
+        assertEquals("handstrudel://ai-songs", failed.tap.viewUrl)
+        assertEquals("ai_song_failed", failed.tap.kind)
+
+        for (near in listOf("handstrudel://ai-songs/x", "handstrudel://ai-songs?id=1", "handstrudel://AI-SONGS")) {
+            val content = PushNotificationContent.from(mapOf("title" to "t", "body" to "b", "kind" to "ai_song_ready", "link" to near))!!
+            assertNull(near, content.link)
+            assertNull(near, content.tap.viewUrl)
+        }
+    }
+
     @Test fun theWebFormOfAPostLinkIsRoutedToo() {
         val content = PushNotificationContent.from(
             mapOf("title" to "t", "body" to "b", "kind" to "following_post", "link" to "https://handstrudel.com/watch?v=$video"),

@@ -106,6 +106,7 @@ import com.handstrudel.capture.drafts.RecordingDraft
 import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.social.SocialEntryPoints
+import com.handstrudel.ui.slots.AISongSlots
 import com.handstrudel.ui.slots.GrowthSlots
 import com.handstrudel.ui.theme.LocalStudioPalette
 import kotlinx.coroutines.CancellationException
@@ -312,6 +313,14 @@ internal fun DraftEditor(
                 },
             )
         }
+        // 1.0.2 AI songs: its own full-width row, between the post action and Save / Share.
+        AISongSlots.DraftButton(
+            draft = draft,
+            drafts = controller.drafts,
+            outputSeconds = savedTrim?.let { (it.end - it.start) * draft.outputScale },
+            busy = busy || !canExport,
+            onWillPresent = { player.pause(); playUntil = null },
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             BorderedButton(
                 "Save to Gallery", Icons.Outlined.AddPhotoAlternate,

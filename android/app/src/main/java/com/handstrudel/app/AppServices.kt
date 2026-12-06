@@ -84,6 +84,7 @@ class AppServices(
                 RemoteLaunch.start(app, services)
                 SharingLaunch.start(app, services)
                 AiLaunch.start(app, services)
+                com.handstrudel.app.launch.AISongLaunch.start(app, services) // 1.0.2 AI songs
             }
         }
     }

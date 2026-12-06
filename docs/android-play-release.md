@@ -313,7 +313,8 @@ cannot be read (`docs/android-push-diagnostics.md` section 4).
 7. `assetlinks.json` with the fingerprints Play shows after the first upload: section 6.
 8. Go through the device checklists: `docs/android-1.0.2-parity.md` section 5.3 (all of
    1.0.2), section 4 step 6 of this file (store) and `docs/android-push-diagnostics.md`
-   section 6 (push and crash reports). None of them has been run.
+   section 6 (push and crash reports), and section 13 of this file (AI songs). None of them
+   has been run.
 9. Play forms and the privacy page: section 2. Closed test: section 3.
 
 ## 11. Backend, remote config and store changes for 1.0.3
@@ -376,3 +377,45 @@ The backend is shared with iOS 1.0.3. If iOS 1.0.3 is live, steps 1 and 2 are do
    once a newer version is live on Play (section 11, step 5).
 6. AI instruments, only when wanted: section 11, steps 3 and 4, the Data safety and privacy
    changes (step 6), then `node scripts/remote-config.mjs set ai_instruments.enabled true --platform android --prod`.
+
+## 13. AI songs (1.0.2, `docs/ai-songs.md`)
+
+The Android client follows contract v1 (`supabase/functions/_shared/ai-songs/contract-v1.json`).
+With no backend answer, or an answer that says the feature is off, nothing about AI songs is
+shown: no draft button, no Music home shortcut. The JVM tests cover the models, request shapes,
+holder, tap order, create algorithm, polling, eligibility, style rule, copy, link and the WAV
+arithmetic. None of the checks below has been run; they need a device and a backend with the
+feature switched on (the fake provider is enough).
+
+1. Hidden without a backend: a build with no Supabase config, and one whose `ai_song_status`
+   answers `available: false, library: false`, shows no AI songs entry anywhere.
+2. Source export on real devices: a take recorded with "Include microphone" off reaches
+   "Starting…" with a WAV the server accepts. Try a 44.1 kHz and a 48 kHz device, a half-speed
+   take, and a trimmed take near 6 s and near 60 s (MediaCodec decode to WAV runs only on a
+   device).
+3. Eligibility alerts: an old take (recorded before 1.0.2), a Learn take, a play-along take and
+   a take with the microphone on each show their alert and never ask to sign in first.
+4. First use: sign in from the button, agree on the consent page (links open in the browser),
+   the HandStrudel+ page when the account has no Plus, then the create page.
+5. Waiting: close the sheet while it is being made; the push opens AI songs on the Music tab,
+   also from a cold start. With notifications off, the waiting text says where to find it.
+6. Result: play both versions (other audio pauses), Save through the document picker,
+   Share to another app (the share text is attached), report a version, delete the song.
+7. Privacy: withdraw permission from the library footer; the next tap asks for consent again.
+8. TalkBack: every control in the sheet, the job screen and the library is announced, the
+   phase and error lines are read when they change, and the style chips read as selected.
+9. Largest font and display size: the create page, the job screen and the Music home grid
+   (four rows) scroll and nothing is cut off.
+10. Not routed: a `handstrudel://ai-songs` link opened from a browser or another app (the
+    manifest is unchanged in 1.0.2); only the push opens the library.
+11. Holding the sheet while it works: during "Preparing audio…" and "Uploading…", a swipe down
+    snaps the sheet back and Back acts as Cancel (the form returns, the sheet stays); during
+    "Starting…" neither does anything; on the form and the job page Back closes the sheet. The
+    editor behind never stops taking touches.
+12. Result playback: start a version, press Home, and nothing keeps playing; a phone call pauses
+    it and it resumes afterwards with the button still offering Pause; a version that cannot be
+    played shows "Couldn't load this version" and offers Play again.
+13. Save that fails (pick a cloud provider's folder while offline, or a full card): no empty
+    file is left where you chose, and the toast says it couldn't save.
+14. The library after a font-size or language change while it is closed does not open by
+    itself; while it is open, it stays open.

@@ -171,6 +171,7 @@ fun HandStrudelApp(services: AppServices, navigator: DefaultAppNavigator) {
             GrowthSlots.RootHost()
             // 1.0.3 (owner: sharing): My instruments, the account's instruments and their sync.
             SharingSlots.RootHost()
+            com.handstrudel.ui.slots.AISongSlots.RootHost() // 1.0.2 AI songs
 
             ReviewPromptEffect(services, navigator)
 

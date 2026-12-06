@@ -6,15 +6,17 @@ on:
       - "supabase/config.toml"
       - "supabase/migrations/**"
       - "supabase/tests/database/**"
+      - "supabase/tests/concurrency/**"
       - ".github/workflows/database-tests.yml"
   push:
     # android/**: the Android release branches carry their own migrations (push tokens,
     # diagnostics), and they are pushed long before they reach a pull request.
-    branches: [main, "android/**"]
+    branches: [main, "release/**", "android/**"]
     paths:
       - "supabase/config.toml"
       - "supabase/migrations/**"
       - "supabase/tests/database/**"
+      - "supabase/tests/concurrency/**"
       - ".github/workflows/database-tests.yml"
 
 permissions:
@@ -40,3 +42,5 @@ jobs:
         run: supabase db start
       - name: Run database tests against localhost
         run: supabase test db supabase/tests/database
+      - name: Run simultaneous AI song requests against localhost
+        run: bash supabase/tests/concurrency/ai_song_reserve.sh

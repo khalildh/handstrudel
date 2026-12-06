@@ -402,11 +402,14 @@ class CaptureControllerImpl(
             recordingError("Half-speed recording is unavailable in this session.")
             return
         }
+        // 1.0.2 AI songs: the "Include microphone" setting goes on disk with the draft before
+        // capture starts, so an interrupted take carries it too (docs/ai-songs.md 2.4).
+        val includesMicrophone = prefs.recordPerformanceMicrophone.value
         val draft = try {
             val sound = engine.currentSoundSetup
             // 1.0.2: a take recorded in a "Reply with a take" session remembers the post it answers.
             drafts.begin(sound?.instrumentName, currentModeName(), sound, backing?.credit, halfSpeed,
-                replyTo = navigator?.replyTarget?.value,
+                replyTo = navigator?.replyTarget?.value, includesMicrophone = includesMicrophone,
                 // 1.0.3 (#121): the instrument file the take is played on, for the composer to share.
                 playedInstrument = engine.instrumentForPosting) // sharing (instrument)
         } catch (e: Exception) {

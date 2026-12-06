@@ -54,6 +54,7 @@ import com.handstrudel.store.StoreGate
 import com.handstrudel.ui.store.PaywallSheet
 import com.handstrudel.ui.store.StoreEntryPoints
 import com.handstrudel.ui.theme.LocalStudioPalette
+import kotlinx.coroutines.launch
 
 // Shared studio building blocks, ported from iOS `StartOverlayView.swift`
 // (`StudioSettingsPanel`, `StudioSettingsDivider`, `StudioSettingRow`,
@@ -276,21 +277,44 @@ fun StudioSheet(
     header: (@Composable ColumnScope.() -> Unit)? = null,
     grabber: Boolean = true,
     mediumDetent: Boolean = false,
+    /**
+     * Asked before a swipe or a tap outside hides the sheet; false keeps it up (iOS
+     * `interactiveDismissDisabled`). Read on every gesture. Null: always allowed.
+     */
+    canDismiss: (() -> Boolean)? = null,
+    /**
+     * When set, Back calls it instead of Material's own Back path (which hides the sheet without
+     * asking [canDismiss]). True: handled, the sheet stays. False: the sheet hides, then
+     * [onDismiss] runs. Null: Material's default Back behaviour.
+     */
+    onBack: (() -> Boolean)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val palette = LocalStudioPalette.current
     // iOS `.presentationDetents([.large])` (or `[.medium, .large]` when [mediumDetent]): the
     // sheet is full height and opens fully expanded (or half way); [grabber] mirrors
     // `.presentationDragIndicator(.visible)`.
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = !mediumDetent)
+    // The state remembers its first lambda, so read [canDismiss] through rememberUpdatedState.
+    val canDismissNow = androidx.compose.runtime.rememberUpdatedState(canDismiss)
+    val state = rememberModalBottomSheetState(
+        skipPartiallyExpanded = !mediumDetent,
+        confirmValueChange = { value -> value != androidx.compose.material3.SheetValue.Hidden || canDismissNow.value?.invoke() != false },
+    )
+    val sheetScope = androidx.compose.runtime.rememberCoroutineScope()
     ModalBottomSheet(
         modifier = Modifier.statusBarsPadding(),
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (canDismissNow.value?.invoke() != false) onDismiss() },
         sheetState = state,
         containerColor = palette.background,
         contentColor = palette.ink,
         dragHandle = if (grabber) ({ SheetGrabber() }) else null,
+        properties = androidx.compose.material3.ModalBottomSheetProperties(shouldDismissOnBackPress = onBack == null),
     ) {
+        if (onBack != null) {
+            androidx.activity.compose.BackHandler {
+                if (!onBack()) sheetScope.launch { state.hide() }.invokeOnCompletion { onDismiss() }
+            }
+        }
         Column(modifier.fillMaxWidth().fillMaxHeight().navigationBarsPadding()) {
             Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
                 leadingAction?.let { (label, action) ->
