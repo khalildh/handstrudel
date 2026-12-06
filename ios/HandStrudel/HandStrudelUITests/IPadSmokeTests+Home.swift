@@ -64,7 +64,7 @@ extension IPadSmokeTests {
         let activity = app.otherElements["ActivityListView"]
         XCTAssertTrue(activity.waitForExistence(timeout: 10) || app.navigationBars["UIActivityContentView"].exists,
                       "the share sheet")
-        dismissPopover()
+        dismissPopoverAtLeadingEdge()
         XCTAssertTrue(actions.waitForExistence(timeout: 5), "back on the loop shelf")
         XCTAssertEqual(app.state, .runningForeground)
 
@@ -74,7 +74,7 @@ extension IPadSmokeTests {
         XCTAssertTrue(delete.waitForExistence(timeout: 5), "the delete item")
         delete.tap()
         XCTAssertTrue(app.staticTexts["Delete this loop?"].firstMatch.waitForExistence(timeout: 5), "the delete dialog")
-        dismissPopover()
+        dismissPopoverAtLeadingEdge()
         XCTAssertTrue(actions.waitForExistence(timeout: 5), "the loop is still there")
         XCTAssertEqual(app.state, .runningForeground)
     }
@@ -82,7 +82,7 @@ extension IPadSmokeTests {
     /// A tap outside a popover closes it (a dialog shown as a popover has no Cancel button). The tap goes to
     /// the window's leading edge, outside both the loop shelf's form sheet and the popover; the centre of the
     /// "PopoverDismissRegion" element can fall inside the sheet, where it closes nothing.
-    private func dismissPopover() {
+    private func dismissPopoverAtLeadingEdge() {
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)).tap()
         Thread.sleep(forTimeInterval: 0.8)
     }
