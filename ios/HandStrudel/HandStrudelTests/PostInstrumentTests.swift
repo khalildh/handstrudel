@@ -51,7 +51,9 @@ final class PostInstrumentTests: XCTestCase {
         XCTAssertThrowsError(try InstrumentDocument(data: Data(rejected.utf8))) {
             XCTAssertEqual($0 as? InstrumentDocument.LoadError, .rejected(.idInvalid))
         }
-        rejected = Self.generatedJSON.replacingOccurrences(of: "\"format_version\":1", with: "\"format_version\":2")
+        // The first format this build can't read (format 2, the zone surfaces, loads since 1.0.3).
+        let newer = InstrumentSpec.formatVersion + 1
+        rejected = Self.generatedJSON.replacingOccurrences(of: "\"format_version\":1", with: "\"format_version\":\(newer)")
         XCTAssertThrowsError(try InstrumentDocument(data: Data(rejected.utf8))) {
             XCTAssertEqual($0 as? InstrumentDocument.LoadError, .rejected(.unsupportedVersion))
             XCTAssertTrue($0.localizedDescription.contains("Update"), "Newer instruments ask for an update.")
@@ -289,7 +291,8 @@ final class PostInstrumentTests: XCTestCase {
     @MainActor
     func testServerRowsThatDoNotLoadAreSkipped() async throws {
         let remote = FakeRemote()
-        remote.rows = [.init(id: UUID(), spec: .object(["format": .string("handstrudel.instrument"), "format_version": .int(2),
+        remote.rows = [.init(id: UUID(), spec: .object(["format": .string("handstrudel.instrument"),
+                                                        "format_version": .int(InstrumentSpec.formatVersion + 1),
                                                         "id": .string("future.pads"), "name": .string("Pads")]),
                              kind: "saved", sourceVideoID: nil, createdAt: Date(), updatedAt: Date())]
         let store = MyInstrumentsStore(directory: directory, remote: remote.client)
