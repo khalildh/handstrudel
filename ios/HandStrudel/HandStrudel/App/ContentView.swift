@@ -374,9 +374,10 @@ struct ContentView: View {
         }
         .onReceive(engine.jamSession.$isActive.removeDuplicates()) { active in
             guard active else { return }
-            if isRecording, var take = activeDraft, take.recordedInJam != true {
-                // A jam during a take makes it ineligible for AI songs (docs/ai-songs.md 2.4).
-                take.recordedInJam = true
+            // A jam during a take makes it ineligible for AI songs (docs/ai-songs.md 2.4). Not only
+            // once capture runs: the take exists from startRecording on, while ReplayKit may
+            // still be waiting for the screen-recording permission.
+            if let take = AISongEligibility.markedForJam(activeDraft) {
                 activeDraft = take
                 try? drafts.recordCaptureContext(take)
             }

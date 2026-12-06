@@ -36,6 +36,24 @@ enum AISongSourceError: Error, Equatable {
     case tooManyChannels
 }
 
+/// A cancel request that work running outside the cancelled task (a detached conversion) can read.
+final class AISongCancelFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    var isSet: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set() {
+        lock.lock()
+        value = true
+        lock.unlock()
+    }
+}
+
 enum AISongSourceAudio {
     /// Checks for an audio track without exporting anything (2.4 row 1).
     static func hasAudio(_ url: URL) async -> Bool {
@@ -66,21 +84,29 @@ enum AISongSourceAudio {
                                         keepAlive: export, ownsFile: false)
         case .wav:
             let wav = FileManager.default.temporaryDirectory.appending(path: "HandStrudel-ai-song-\(UUID().uuidString).wav")
-            let frames: (count: AVAudioFramePosition, rate: Double)
+            // The conversion runs detached (off the main thread), so it doesn't see this task's
+            // cancellation by itself: Cancel sets the flag it checks between chunks.
+            let stop = AISongCancelFlag()
             do {
-                frames = try await Task.detached(priority: .userInitiated) {
-                    try convertToWAV(source: m4a, destination: wav)
-                }.value
+                let frames = try await withTaskCancellationHandler {
+                    try await Task.detached(priority: .userInitiated) {
+                        try convertToWAV(source: m4a, destination: wav, isCancelled: { stop.isSet })
+                    }.value
+                } onCancel: {
+                    stop.set()
+                }
+                try Task.checkCancellation()
+                let seconds = frames.rate > 0 ? Double(frames.count) / frames.rate : 0
+                let bytes = try fileSize(wav)
+                // The M4A is no longer needed once the WAV exists.
+                export.remove()
+                return AISongExportedSource(url: wav, format: .wav, bytes: bytes, seconds: seconds,
+                                            keepAlive: nil, ownsFile: true)
             } catch {
+                // Nothing owns the WAV yet: a cancel or a failure must not leave it in tmp/.
                 try? FileManager.default.removeItem(at: wav)
                 throw error
             }
-            try Task.checkCancellation()
-            let seconds = frames.rate > 0 ? Double(frames.count) / frames.rate : 0
-            // The M4A is no longer needed once the WAV exists.
-            export.remove()
-            return AISongExportedSource(url: wav, format: .wav, bytes: try fileSize(wav), seconds: seconds,
-                                        keepAlive: nil, ownsFile: true)
         }
     }
 
@@ -108,8 +134,12 @@ enum AISongSourceAudio {
     /// Decodes `source` (AAC in MPEG-4, or anything Core Audio reads) and writes 16-bit
     /// little-endian interleaved PCM WAV with the source's channel count, resampled to 44.1 kHz
     /// when the source rate is neither 44.1 nor 48 kHz. Returns the frames written and their rate.
-    /// The writer is released before this returns, so the header is final.
-    static func convertToWAV(source: URL, destination: URL) throws -> (count: AVAudioFramePosition, rate: Double) {
+    /// The writer is released before this returns, so the header is final. `isCancelled` is
+    /// checked between chunks; when it answers true this throws `CancellationError` (the caller
+    /// deletes the partial file).
+    static func convertToWAV(source: URL, destination: URL,
+                             isCancelled: () -> Bool = { false }) throws -> (count: AVAudioFramePosition, rate: Double) {
+        if isCancelled() { throw CancellationError() }
         let reader: AVAudioFile
         do { reader = try AVAudioFile(forReading: source) } catch { throw AISongSourceError.unreadable }
         let input = reader.processingFormat
@@ -118,12 +148,13 @@ enum AISongSourceAudio {
         guard channels <= 2 else { throw AISongSourceError.tooManyChannels }
         let outputRate = wavRates.contains(input.sampleRate) ? input.sampleRate : 44_100
         try? FileManager.default.removeItem(at: destination)
-        let written = try writeWAV(reader: reader, to: destination, channels: channels, rate: outputRate)
+        let written = try writeWAV(reader: reader, to: destination, channels: channels, rate: outputRate,
+                                   isCancelled: isCancelled)
         return (written, outputRate)
     }
 
     private static func writeWAV(reader: AVAudioFile, to destination: URL, channels: AVAudioChannelCount,
-                                 rate: Double) throws -> AVAudioFramePosition {
+                                 rate: Double, isCancelled: () -> Bool) throws -> AVAudioFramePosition {
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: rate,
@@ -146,6 +177,7 @@ enum AISongSourceAudio {
         var total: AVAudioFramePosition = 0
         if input.sampleRate == output.sampleRate && input.channelCount == output.channelCount {
             while reader.framePosition < reader.length {
+                if isCancelled() { throw CancellationError() }
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: input, frameCapacity: chunk) else {
                     throw AISongSourceError.unreadable
                 }
@@ -162,6 +194,7 @@ enum AISongSourceAudio {
         let ratio = output.sampleRate / input.sampleRate
         let outputCapacity = AVAudioFrameCount(Double(chunk) * ratio) + 1_024
         while true {
+            if isCancelled() { throw CancellationError() }
             guard let converted = AVAudioPCMBuffer(pcmFormat: output, frameCapacity: outputCapacity) else {
                 throw AISongSourceError.unreadable
             }

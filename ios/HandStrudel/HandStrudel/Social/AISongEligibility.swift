@@ -15,6 +15,16 @@ enum AISongEligibility {
         max(0, trimEnd - trimStart) * outputScale
     }
 
+    /// A jam became active while `take` exists (from `drafts.begin` until the recording UI is
+    /// finished, including while ReplayKit is still waiting for the screen-recording permission,
+    /// so before capture has started): the take is marked as recorded in a jam (row 6). Returns
+    /// the take to store, or nil when nothing changes.
+    static func markedForJam(_ take: RecordingDraft?) -> RecordingDraft? {
+        guard var take, take.recordedInJam != true else { return nil }
+        take.recordedInJam = true
+        return take
+    }
+
     static func check(draft: RecordingDraft, hasAudio: Bool, outputSeconds: Double,
                       limits: AISongSourceLimits?) -> Result {
         if !hasAudio { return .blocked(AISongText.noSound) }

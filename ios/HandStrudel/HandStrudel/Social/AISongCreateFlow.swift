@@ -53,6 +53,8 @@ final class AISongCreateRunner: ObservableObject {
     private var createdJobID: UUID?
     private var task: Task<Outcome, Never>?
     private let deps: Dependencies
+    /// The app went to the background while the audio was being prepared (2.9).
+    private var backgroundedWhilePreparing = false
 
     init(_ deps: Dependencies) {
         self.deps = deps
@@ -61,6 +63,18 @@ final class AISongCreateRunner: ObservableObject {
     var isRunning: Bool { phase != .idle }
     /// Cancel is offered while preparing and uploading, not while starting.
     var canCancel: Bool { phase == .preparing || phase == .uploading }
+
+    /// The app went to the background. An export that then fails was cut off, not unusable:
+    /// it reads "Preparing was interrupted. Try again." (2.9).
+    func noteBackgrounded() {
+        if phase == .preparing { backgroundedWhilePreparing = true }
+    }
+
+    /// The copy for an export that failed: interrupted when the app left the foreground while
+    /// preparing, else "couldn't be prepared".
+    private var preparingFailedText: String {
+        backgroundedWhilePreparing ? AISongText.interrupted : AISongText.couldNotPrepare
+    }
 
     /// A new attempt: the next run makes a new request id and exports again.
     func resetAttempt() {
@@ -130,6 +144,7 @@ final class AISongCreateRunner: ObservableObject {
         }
         do {
             // 1. Export (kept for retries with the same request id).
+            backgroundedWhilePreparing = false
             phase = .preparing
             if let current = exported, current.format == limits.format, current.exists {
                 // reuse
@@ -138,6 +153,7 @@ final class AISongCreateRunner: ObservableObject {
                 exported = nil
                 exported = try await deps.export(limits.format)
             }
+            backgroundedWhilePreparing = false
             try Task.checkCancellation()
             guard let file = exported else { return .error(AISongText.couldNotPrepare, code: nil) }
             if file.bytes > limits.maxBytes || file.bytes < 1_024 {
@@ -198,15 +214,17 @@ final class AISongCreateRunner: ObservableObject {
             resetAttempt()
             return .error(AISongText.noSound, code: nil)
         } catch is AISongSourceError {
+            let text = preparingFailedText
             resetAttempt()
-            return .error(AISongText.couldNotPrepare, code: nil)
+            return .error(text, code: nil)
         } catch let error as AISongError {
             if Task.isCancelled { return await cancelled() }
             return await handle(error, status: status)
         } catch {
             if Task.isCancelled { return await cancelled() }
+            let text = preparingFailedText
             resetAttempt()
-            return .error(AISongText.couldNotPrepare, code: nil)
+            return .error(text, code: nil)
         }
     }
 
