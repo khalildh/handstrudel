@@ -22,6 +22,14 @@ struct RecordingDraft: Codable, Identifiable, Equatable {
     var capturedNotes: [NoteTrack.Note]? = nil
     /// The instrument file the take was played on (structure only; the sound is `soundSetup`).
     var playedInstrument: PostedInstrument? = nil
+    /// Set before capture when the take must be cropped into a portrait video afterwards (an iPad take,
+    /// docs/ipad-native.md section 2.7); cleared once `take.mp4` holds the portrait video. Always nil on iPhone.
+    var pendingReframe: PendingReframe? = nil
+    /// The take is the whole recorded frame, because the capture matched neither the window nor the screen,
+    /// or because reframing failed twice.
+    var reframeFallback: Bool? = nil
+    /// One line describing what was captured and how it was framed (`take-capture-readout`, DEBUG).
+    var captureNote: String? = nil
 
     var displayTitle: String { title ?? instrument ?? "Performance" }
     var outputScale: Double { recordedAtHalfSpeed == true ? 0.5 : 1 }
@@ -80,6 +88,14 @@ final class RecordingDrafts: ObservableObject {
     static let recordingLimit = 60
     @Published private(set) var drafts: [RecordingDraft] = []
     @Published private(set) var loadError: String?
+    /// Draft id to 0...1 while its take is being reframed (section 2.7, item 6).
+    @Published private(set) var reframeProgress: [UUID: Double] = [:]
+    private var reframeTasks: [UUID: Task<Void, Never>] = [:]
+    private var foregroundObserver: NSObjectProtocol?
+    #if DEBUG
+    /// `--uitest-reframe=hold`: the reframe task waits until `releaseHeldReframes()`.
+    @Published private(set) var reframeHeld = ProcessInfo.processInfo.arguments.contains("--uitest-reframe=hold")
+    #endif
     private let directory: URL
     private let files = FileManager.default
 
@@ -102,6 +118,13 @@ final class RecordingDrafts: ObservableObject {
         } catch {
             loadError = error.localizedDescription
         }
+        // A reframe cut short (the app was killed or ran out of background time) starts again from the
+        // untouched original when the app comes back.
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.resumeReframes() }
+        }
     }
 
     private func prepareDirectory() throws {
@@ -116,12 +139,14 @@ final class RecordingDrafts: ObservableObject {
     func begin(instrument: String?, mode: String?, soundSetup: SoundSetup? = nil,
                backingCredit: BackingCredit? = nil, replyTo: ReplyTarget? = nil,
                halfSpeed: Bool = false,
-               playedInstrument: PostedInstrument? = nil) throws -> RecordingDraft {
+               playedInstrument: PostedInstrument? = nil,
+               pendingReframe: PendingReframe? = nil) throws -> RecordingDraft {
         try prepareDirectory()
         var draft = RecordingDraft(id: UUID(), createdAt: Date(), instrument: instrument, mode: mode,
                                    soundSetup: soundSetup, backingCredit: backingCredit, replyTo: replyTo,
                                    recordedAtHalfSpeed: halfSpeed ? true : nil)
         draft.playedInstrument = playedInstrument
+        draft.pendingReframe = pendingReframe
         try files.createDirectory(at: folder(for: draft.id), withIntermediateDirectories: false)
         do {
             try writeMetadata(draft)
@@ -179,8 +204,129 @@ final class RecordingDrafts: ObservableObject {
     }
 
     func delete(_ draft: RecordingDraft) throws {
+        reframeTasks[draft.id]?.cancel()
+        reframeTasks[draft.id] = nil
+        reframeProgress[draft.id] = nil
         try files.removeItem(at: folder(for: draft.id))
         drafts.removeAll { $0.id == draft.id }
+    }
+
+    // MARK: Reframing (docs/ipad-native.md, section 2.7, item 6)
+
+    /// True while the draft's take still has to become a portrait video. Post, share and trim wait for it.
+    func isFinishing(_ id: UUID) -> Bool {
+        drafts.first { $0.id == id }?.pendingReframe != nil
+    }
+
+    /// Starts the reframe of a draft that needs one, unless it is already running. Called when a take is
+    /// complete, when the review or the drafts list appears and when the app becomes active.
+    func reframeIfNeeded(_ id: UUID) {
+        guard reframeTasks[id] == nil, let pending = drafts.first(where: { $0.id == id })?.pendingReframe else { return }
+        reframeProgress[id] = 0
+        let background = UIApplication.shared.beginBackgroundTask(withName: "Finishing take") { [weak self] in
+            Task { @MainActor in self?.reframeTasks[id]?.cancel() }
+        }
+        reframeTasks[id] = Task { [weak self] in
+            await self?.reframe(id, pending: pending)
+            self?.reframeTasks[id] = nil
+            if background != .invalid { UIApplication.shared.endBackgroundTask(background) }
+        }
+    }
+
+    func resumeReframes() {
+        for draft in drafts where draft.pendingReframe != nil { reframeIfNeeded(draft.id) }
+    }
+
+    #if DEBUG
+    func releaseHeldReframes() { reframeHeld = false }
+    #endif
+
+    private func reframe(_ id: UUID, pending: PendingReframe) async {
+        let source = videoURL(for: id)
+        let temporary = folder(for: id).appending(path: "take-reframed.mp4")
+        try? files.removeItem(at: temporary)
+        do {
+            #if DEBUG
+            while reframeHeld {
+                try await Task.sleep(nanoseconds: 200_000_000)
+            }
+            #endif
+            let asset = AVURLAsset(url: source)
+            guard let track = try await asset.loadTracks(withMediaType: .video).first else { throw DraftError.unreadable }
+            let natural = try await track.load(.naturalSize)
+            let transform = try await track.load(.preferredTransform)
+            let shown = natural.applying(transform)
+            let videoSize = CGSize(width: abs(shown.width), height: abs(shown.height))
+            let capture = TakeFramer.capture(pending, videoSize: videoSize)
+            let crop: CGRect
+            let plan: TakeFramer.Plan
+            let match: String
+            switch capture {
+            case .window(let rect):
+                crop = rect; match = "window"
+                plan = TakeFramer.plan(region: pending.region, window: pending.windowSize)
+            case .screen(let rect):
+                crop = rect; match = "screen"
+                plan = TakeFramer.plan(region: pending.region, window: pending.windowSize)
+            case .unknown:
+                crop = CGRect(origin: .zero, size: videoSize); match = "unknown"
+                plan = TakeFramer.fallbackPlan(videoSize: videoSize)
+            }
+            var finalSize = videoSize
+            if plan != .none {
+                try await TakeFramer.reframe(source: source, crop: crop, plan: plan, to: temporary) { [weak self] value in
+                    Task { @MainActor in
+                        guard let self, self.reframeProgress[id] != nil else { return }
+                        self.reframeProgress[id] = value
+                    }
+                }
+                try Task.checkCancellation()
+                _ = try files.replaceItemAt(source, withItemAt: temporary)
+                switch plan {
+                case .crop(let size), .letterbox(let size, _): finalSize = size
+                case .none: break
+                }
+            }
+            let fallback = capture == .unknown
+            let note = Self.captureNote(videoSize: videoSize, pending: pending, match: match, fallback: fallback, output: finalSize)
+            _ = try? updateDraft(id) {
+                $0.pendingReframe = nil
+                $0.reframeFallback = fallback ? true : nil
+                $0.captureNote = note
+            }
+        } catch {
+            try? files.removeItem(at: temporary)
+            // Cancelled (deleted, or out of background time): the original is untouched and the next
+            // `reframeIfNeeded` starts again.
+            if !Task.isCancelled {
+                _ = try? updateDraft(id) {
+                    guard var next = $0.pendingReframe else { return }
+                    next.attempts += 1
+                    if next.attempts >= 2 {
+                        // The draft becomes an ordinary draft holding the raw capture; it never stays locked.
+                        $0.pendingReframe = nil
+                        $0.reframeFallback = true
+                        $0.captureNote = Self.captureNote(videoSize: nil, pending: next, match: "failed", fallback: true,
+                                                          output: nil)
+                    } else {
+                        $0.pendingReframe = next
+                    }
+                }
+            }
+        }
+        reframeProgress[id] = nil
+    }
+
+    /// `capture=<w>x<h>px;window=<w>x<h>pt;screen=<w>x<h>pt;scale=<s>;match=<window|screen|unknown>;fallback=<0|1>;final=<w>x<h>`
+    nonisolated static func captureNote(videoSize: CGSize?, pending: PendingReframe, match: String, fallback: Bool,
+                            output: CGSize?) -> String {
+        func size(_ size: CGSize?) -> String {
+            guard let size else { return "-" }
+            return "\(Int(size.width.rounded()))x\(Int(size.height.rounded()))"
+        }
+        return "capture=\(size(videoSize))px;window=\(size(pending.windowSize))pt;screen=\(size(pending.screenSize))pt;"
+            + "scale=\(String(format: "%g", Double(pending.displayScale)));match=\(match);fallback=\(fallback ? 1 : 0);"
+            + "final=\(size(output))"
     }
 
     func discardUnfinished(_ draft: RecordingDraft) {
@@ -335,10 +481,16 @@ struct RecordingDraftsView: View {
                                 }
                                 Text(draft.createdAt.formatted(date: .abbreviated, time: .shortened))
                                     .font(.subheadline).foregroundStyle(.secondary)
+                                if store.isFinishing(draft.id) {
+                                    Label("Finishing", systemImage: "hourglass")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(palette.accent)
+                                }
                             }
                         }
                     }
                     .scrollContentBackground(.hidden)
+                    .onAppear { store.resumeReframes() }
                 }
             }
             .navigationTitle(openedDraft == nil ? "Private drafts" : "Review take")
@@ -397,7 +549,11 @@ private struct RecordingDraftEditor: View {
         DraftTrimSelection(duration: duration, start: draft.trimStart, end: draft.trimEnd)
     }
 
-    private var canExport: Bool { savedTrim != nil && pendingTrim == nil }
+    /// The take is still being reframed into a portrait video (iPad, section 2.7): it cannot be posted,
+    /// shared or trimmed yet. Rename and Delete still work.
+    private var finishing: Bool { store.isFinishing(draft.id) }
+
+    private var canExport: Bool { savedTrim != nil && pendingTrim == nil && !finishing }
 
     var body: some View {
         ScrollView {
@@ -418,9 +574,36 @@ private struct RecordingDraftEditor: View {
                     .accessibilityIdentifier("rename-private-draft")
                     .disabled(busy)
                 }
-                VideoPlayer(player: player)
+                VideoPlayer(player: finishing ? nil : player)
                     .frame(height: 330)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
+                    .overlay {
+                        if finishing {
+                            VStack(spacing: 10) {
+                                Text("Finishing take").font(.headline)
+                                ProgressView(value: store.reframeProgress[draft.id] ?? 0)
+                                    .frame(maxWidth: 220)
+                            }
+                            .padding(18)
+                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                            .foregroundStyle(.white)
+                            .accessibilityElement(children: .combine)
+                            .accessibilityIdentifier("finishing-take")
+                        }
+                    }
+                #if DEBUG
+                if let note = store.drafts.first(where: { $0.id == draft.id })?.captureNote {
+                    Text(note)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("take-capture-readout")
+                }
+                if finishing, store.reframeHeld {
+                    Button("Release reframe") { store.releaseHeldReframes() }
+                        .font(.caption2)
+                        .accessibilityIdentifier("uitest-release-reframe")
+                }
+                #endif
                 if draft.recordedAtHalfSpeed == true {
                     Label("Recorded at half tempo. Preview and exports play at normal tempo.", systemImage: "tortoise")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -447,7 +630,9 @@ private struct RecordingDraftEditor: View {
                     Spacer()
                     if let onRetake { Button("Retake", action: onRetake) }
                 }
-                if let trim = pendingTrim ?? savedTrim ?? DraftTrimSelection(duration: duration) { trimControls(trim) }
+                if let trim = pendingTrim ?? savedTrim ?? DraftTrimSelection(duration: duration) {
+                    trimControls(trim).disabled(finishing)
+                }
                 Button("Delete draft", role: .destructive) { confirmDelete = true }
                     .padding(.top, 6)
             }
@@ -456,8 +641,12 @@ private struct RecordingDraftEditor: View {
         }
         .background(palette.background)
         .task(id: auth.userId) { await refreshPostStatus(waitForResult: false) }
-        .task {
+        .onAppear { store.reframeIfNeeded(draft.id) }
+        // Loads the take, and loads it again once a reframe has replaced the file.
+        .task(id: finishing) {
+            guard !finishing else { return }
             let url = store.videoURL(for: draft.id)
+            frames = [:]
             do {
                 let asset = AVURLAsset(url: url)
                 let mediaDuration = try await asset.load(.duration)

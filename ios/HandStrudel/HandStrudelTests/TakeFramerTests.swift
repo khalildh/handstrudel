@@ -1,10 +1,9 @@
+import AVFoundation
 import CoreGraphics
 import XCTest
 @testable import HandStrudel
 
 // Owner: stage (written by the foundation). docs/ipad-native.md, sections 2.7 and 6.1.
-// Still to be added by stage, with the code they test: a draft JSON without the new fields decodes with
-// `pendingReframe == nil`, and the render test of `TakeFramer.reframe`.
 
 final class TakeFramerTests: XCTestCase {
     private func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGRect {
@@ -123,5 +122,75 @@ final class TakeFramerTests: XCTestCase {
                                      displayScale: 2, attempts: 1)
         let decoded = try JSONDecoder().decode(PendingReframe.self, from: JSONEncoder().encode(pending))
         XCTAssertEqual(decoded, pending)
+    }
+
+    // MARK: Drafts and the render (stage)
+
+    /// A draft written before the iPad work (487962a) has none of the new fields and decodes as an ordinary draft.
+    func testOldDraftDecodesWithoutAPendingReframe() throws {
+        let json = """
+        {"id":"8F2C1A6E-5B7D-4C3A-9E1F-0A2B3C4D5E6F","createdAt":700000000,"instrument":"Piano","mode":"scale",
+         "trimStart":0.5,"title":"Take"}
+        """
+        let draft = try JSONDecoder().decode(RecordingDraft.self, from: Data(json.utf8))
+        XCTAssertNil(draft.pendingReframe)
+        XCTAssertNil(draft.reframeFallback)
+        XCTAssertNil(draft.captureNote)
+        XCTAssertEqual(draft.title, "Take")
+    }
+
+    func testCaptureNoteNamesTheShapes() {
+        let pending = PendingReframe(region: rect(180, 0, 834, 834), windowSize: CGSize(width: 1194, height: 834),
+                                     windowFrameInScreen: rect(0, 0, 1194, 834),
+                                     screenSize: CGSize(width: 1194, height: 834), displayScale: 2)
+        let note = RecordingDrafts.captureNote(videoSize: CGSize(width: 2388, height: 1668), pending: pending,
+                                               match: "window", fallback: false, output: CGSize(width: 720, height: 1560))
+        XCTAssertEqual(note, "capture=2388x1668px;window=1194x834pt;screen=1194x834pt;scale=2;match=window;fallback=0;final=720x1560")
+    }
+
+    /// A 1 s 2388 x 1668 clip with audio, reframed with the landscape wheel crop and the letterbox plan,
+    /// becomes a 720 x 1560 file of the same length with one audio track.
+    func testReframeRendersAPortraitTake() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "reframe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "take.mp4")
+        let output = folder.appending(path: "framed.mp4")
+        try await TakeFixture.write(to: source, pixelSize: CGSize(width: 2388, height: 1668), duration: 1)
+
+        let plan = TakeFramer.plan(region: rect(180, 0, 834, 834), window: CGSize(width: 1194, height: 834))
+        XCTAssertEqual(plan, letterbox(420, 720))
+        try await TakeFramer.reframe(source: source, crop: rect(360, 0, 1668, 1668), plan: plan, to: output) { _ in }
+
+        let original = AVURLAsset(url: source)
+        let framed = AVURLAsset(url: output)
+        let video = try await framed.loadTracks(withMediaType: .video)
+        XCTAssertEqual(video.count, 1)
+        if let track = video.first {
+            let size = try await track.load(.naturalSize)
+            XCTAssertEqual(size.width, 720, accuracy: 0.5)
+            XCTAssertEqual(size.height, 1560, accuracy: 0.5)
+        }
+        let audio = try await framed.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audio.count, 1)
+        let sourceLength = try await original.load(.duration).seconds
+        let framedLength = try await framed.load(.duration).seconds
+        XCTAssertEqual(framedLength, sourceLength, accuracy: 0.05)
+    }
+
+    /// The crop plan of a narrow window scales the region to 720 wide.
+    func testReframeCropsANarrowWindow() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "reframe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "take.mp4")
+        let output = folder.appending(path: "framed.mp4")
+        try await TakeFixture.write(to: source, pixelSize: CGSize(width: 640, height: 2200), duration: 0.5)
+        let plan = TakeFramer.plan(region: rect(0, 170, 320, 761), window: CGSize(width: 320, height: 1100))
+        try await TakeFramer.reframe(source: source, crop: rect(0, 340, 640, 1522), plan: plan, to: output) { _ in }
+        let track = try await AVURLAsset(url: output).loadTracks(withMediaType: .video).first
+        let size = try await XCTUnwrap(track).load(.naturalSize)
+        XCTAssertEqual(size.width, 720, accuracy: 0.5)
+        XCTAssertEqual(size.height, 1712, accuracy: 0.5)
     }
 }

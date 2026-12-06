@@ -108,10 +108,17 @@ extension ContentView {
                 // A window that became too narrow for the inline panel closes it; it is not re-presented as a sheet.
                 if presentation == .sheet { stageUI.panelOpen = false }
             }
+            .onChange(of: stage.container) { size in stageSizeChanged(size) }
     }
 
     var stageBody: some View {
         ZStack {
+            // The stage's own window, for the watermark and the take region of a take (iPad may have several).
+            WindowReader { stageUI.window = $0 }
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+
             // Shake-to-randomize detector
             ShakeDetectorView { randomizeSettings() }
                 .frame(width: 0, height: 0)
