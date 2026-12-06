@@ -34,6 +34,7 @@ Legacy clips and profile photos keep using `media.handstrudel.com`.
 - `migrations/20261206000000_ai_songs.sql`: AI songs (Suno), switched off. Settings row, consent events, jobs, results, reports, the per-account month and the global day cap, the worker functions, the two push kinds and the `advance-ai-song-jobs` cron job. See [AI songs](#ai-songs).
 - `functions/ai-songs` and `functions/ai-songs-worker`: the apps' AI song actions, and the scheduler's worker. Shared code in `functions/_shared/ai-songs/`.
 - `tests/database/ai_songs.test.sql` and `tests/concurrency/ai_song_reserve.sh`: pgTAP tests for the AI songs schema, and simultaneous requests against a real database.
+- `migrations/20261207000000_ai_songs_suno_live.sql` (with `tests/database/ai_songs_suno.test.sql`): the live Suno adapter's settings, embed results, unpublish queue and the owner's Suno sign-in row. See [AI songs](#ai-songs).
 - `functions/profile-avatar`: authenticates photo changes, validates and re-encodes square JPEGs, and replaces or removes the user's public R2 avatar. Deploy the migration and this function before shipping the upload UI. Previously shared avatar URLs may remain in CDN caches until they expire.
 
 ## Local development
@@ -168,7 +169,7 @@ select status, count(*), max(last_error) from public.invite_reward_grants group 
 ```
 
 ## AI songs
-A player can turn one of their takes into an AI-generated song made by Suno. The design, the client contract, the operating notes and the owner's checklist are in [`docs/ai-songs.md`](../docs/ai-songs.md). The feature ships **off**: the migration creates `public.ai_song_settings` with `enabled = false` and `provider = 'none'`, so `ai_song_status` answers `available: false`, nothing can be created, and the cron job makes no HTTP call. The Suno adapter (`functions/_shared/ai-songs/provider-suno.ts`) speaks MCP to Suno's own MCP server but ships with an unbound tool table and reports itself not ready until that table is filled from Suno's own server and documentation.
+A player can turn one of their takes into an AI-generated song made by Suno. The design, the client contract, the operating notes and the owner's checklist are in [`docs/ai-songs.md`](../docs/ai-songs.md). The feature ships **off**: the migration creates `public.ai_song_settings` with `enabled = false` and `provider = 'none'`, so `ai_song_status` answers `available: false`, nothing can be created, and the cron job makes no HTTP call. The Suno adapter (`functions/_shared/ai-songs/provider-suno.ts`) speaks MCP to Suno's own MCP server (upload the take, make a cover, publish it, play it in the apps through Suno's embed player) and reports itself not ready until a Suno sign-in or key exists.
 
 **Migration order.** `20261206000000_ai_songs.sql` is newer than migrations on other branches (`android/1.0.2` has `20261201…`, `release/1.0.3` has `20261122…` and `20261123…`) that may not be applied yet where this one is. Run `supabase migration list` first; if earlier-stamped migrations are pending, apply them with `supabase db push --include-all`.
 
@@ -187,6 +188,15 @@ select vault.create_secret('https://<project>.supabase.co/functions/v1/ai-songs-
 select vault.create_secret('<the same secret>', 'ai_song_worker_secret');
 ```
 
-Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`. `SUNO_MCP_URL` and `SUNO_API_KEY` are set only once the adapter is finished ("Finishing the Suno adapter" in `docs/ai-songs.md`).
+Check: `select public.ai_song_status('ios', 0, 1);` answers `"available": false`.
+
+**Connecting Suno (1.0.3).** `migrations/20261207000000_ai_songs_suno_live.sql` adds the Suno settings (playlist ids, upload hosts, `daily_global_cap` 45), embed results, the unpublish queue and `public.ai_song_suno_credential`, the owner's Suno sign-in (service role only; no function returns a token). The adapter needs either the function secret `SUNO_API_KEY` (wins when set) or that sign-in, made once by the owner on their own computer:
+
+```bash
+SUPABASE_URL=https://<project>.supabase.co SUPABASE_SERVICE_ROLE_KEY=<service key> \
+  node supabase/functions/_shared/ai-songs/tools/suno-signin.ts
+```
+
+It asks for the project's host to be typed back, prints a Suno sign-in address (OAuth with PKCE), takes the `http://localhost:8976/callback?...` address the browser ends on, and stores the tokens with `ai_song_suno_store_credential`; it never prints a token. Check with `select public.ai_song_suno_status();`. If it later shows `"status": "broken"` (Suno refused the refresh token), Suno AI songs close by themselves until the sign-in is run again. Steps, settings and rehearsal: "Connecting Suno" (6.8) in `docs/ai-songs.md`. `SUNO_MCP_URL` is optional (default `https://api.suno.com/mcp`).
 
 **Tests.** `supabase test db` runs `tests/database/ai_songs.test.sql`; `bash supabase/tests/concurrency/ai_song_reserve.sh` (against `supabase db start`) runs the simultaneous-request scenarios; the function logic runs without Deno, from the repository root: `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`. The "Database Tests" and "Function Tests" workflows run both on pushes to `release/**`.

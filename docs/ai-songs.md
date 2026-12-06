@@ -1012,7 +1012,28 @@ already sent runs to its end; finished AI songs stay.
 | `versions[].content_type` / `ext` | `audio/mpeg`/`mp3`, `audio/wav`/`wav`, `audio/mp4`/`m4a` | decided from the file's bytes |
 | `versions[].seconds` | number or null | |
 | `versions[].reported` | boolean | true while a report with a reason other than `other` is open for this version |
-| `versions[].url`, `url_expires_at` | string or null | non-null only in the answer to `get`, for a `ready` job, for versions that are not `reported`; valid 15 minutes; a plain `GET` returns the file |
+| `versions[].url`, `url_expires_at` | string or null | non-null only in the answer to `get`, for a `ready` job, for versions that are not `reported` and whose `playback.kind` is `"audio"`; valid 15 minutes; a plain `GET` returns the file |
+| `versions[].playback` | object | additive (15.10): `kind` is `"audio"` (the file at `url`, as in 1.0.2) or `"embed"` (no file: play it in the provider's embed player); `embed_url` is `https://suno.com/embed/<clip id>` for an embed version that is not `reported`, else null |
+| `versions[].clip_id` | string or null | the provider's id of this version (Suno's clip id); null for audio versions |
+| `versions[].title`, `style` | string or null | the provider's title and style tags, for display |
+| `versions[].song_url` | string or null | the song's public page on suno.com (`https://suno.com/song/<clip id>`), for Share only; null when `reported` |
+| `versions[].cover_image_url` | string or null | Suno's cover image (`https://cdn2.suno.ai/...`) |
+
+**Embed versions (additive change to contract 1, 15.10).** A Suno song is not downloaded: Suno
+does not let apps stream or download it (6.8). For such a version `content_type`, `ext` and
+`bytes` are null, `url` stays null, and the apps play `playback.embed_url` in a web view (Suno's
+own player; the song is public on Suno). An app that predates 1.0.3 decodes the new keys as
+unknown and sees a version without a link. The fake provider still answers `"audio"` versions,
+and `"embed"` ones for the `fake-embed` scenario. Fixture: `get_response_ready_embed` (Appendix A).
+
+```json
+{ "n": 1, "content_type": null, "ext": null, "bytes": null, "seconds": 55.16, "reported": false,
+  "url": null, "url_expires_at": null,
+  "playback": { "kind": "embed", "embed_url": "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b" },
+  "clip_id": "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "title": "HandStrudel AI song", "style": "lo-fi, warm keys",
+  "song_url": "https://suno.com/song/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b",
+  "cover_image_url": "https://cdn2.suno.ai/image_c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b.jpeg" }
+```
 
 ### 4.6 Actions
 
@@ -1571,7 +1592,10 @@ lowercase in keys. Nothing else may be put in a key.
 | `plus_counts_promotional` | false | whether promotional HandStrudel+ time (invite rewards) satisfies `requires_plus` |
 | `monthly_allowance` | 3 | AI songs per account per UTC calendar month |
 | `failure_slack` | 2 | extra tries per account per month: jobs sent to the provider, whatever their outcome, are bounded by allowance + slack |
-| `daily_global_cap` | 20 | AI songs for everyone per UTC day |
+| `daily_global_cap` | 45 (20 before 1.0.3) | AI songs for everyone per UTC day; Suno publishes at most 100 songs a UTC day and each AI song is two, so keep it at 50 or below |
+| `suno_songs_playlist_id` | `be429198-eaf6-41ae-8859-6bf1e9a29986` | the public Suno playlist every song is added to ("HandStrudel"); null: found by name, or created |
+| `suno_uploads_playlist_id` | `43040c9b-cbb1-4e83-acc1-f44bc812f518` | the private Suno playlist every uploaded take is added to ("HandStrudel Uploads"); null: found by name, or created |
+| `suno_upload_hosts` | `{suno-external-api-raw-prod.s3.us-east-2.amazonaws.com}` | the exact hosts Suno's one-hour upload links may name (https only); a link on any other host is never used |
 | `hourly_attempts` | 6 | reservations per account per rolling hour, whatever their outcome |
 | `allow_vocals` | **false** | true shows the switch and accepts vocals (8.4 says what the owner decides first) |
 | `allow_save`, `allow_share` | true | hide Save / Share on results if Suno's terms require it |
@@ -2212,8 +2236,11 @@ supabase/functions/_shared/ai-songs/
   plus.ts             the HandStrudel+ check (8.3)
   providers.ts        providerFor(name, env, deps)
   provider-fake.ts    6.6
-  provider-suno.ts    6.7 (MCP-backed; ships with an unbound binding table)
-  tools/suno-mcp-inspect.ts  developer tool: prints an MCP server's tools/list (6.8)
+  provider-suno.ts    6.7 (Suno's MCP server: upload, cover, publish, embed results)
+  suno-auth.ts        6.7 (SUNO_API_KEY, or the owner's stored Suno sign-in with serialized refresh)
+  suno-mcp-tools.fixture.json  the schemas of the Suno tools the adapter calls (from tools/list)
+  tools/suno-signin.ts       owner tool: the one-time Suno sign-in (6.8)
+  tools/suno-mcp-inspect.ts  developer tool: prints an MCP server's tools/list
   api.ts              the six actions as functions of (deps, user, body)
   advance.ts          the state machine of 6.5 as a function of (deps, job)
   store.ts            the only file that touches Supabase and R2 (implements the deps)
@@ -2288,7 +2315,13 @@ export type AISongRequest = {
   /** Aborted when the step's time limit passes (6.4). The adapter passes it to every request it
    *  makes for this call, uploads included. */
   signal: AbortSignal;
+  /** Which try this is (1 for the first; a `continue` step does not count). An adapter derives a
+   *  provider idempotency key from the job id and this (1.0.3). */
+  attempt?: number;
 };
+
+/** What `recover` gets to repeat an unknown creation call exactly (same idempotency key). */
+export type RecoverContext = { state: ProviderState | null; attempt: number; stylePrompt: string; instrumental: boolean };
 
 /** Opaque to everything but the adapter. JSON of at most 2 048 bytes; never a key. */
 export type ProviderState = Record<string, unknown>;
@@ -2297,15 +2330,24 @@ export type SubmitOutcome =
   | { kind: "accepted"; providerJobId: string }
   /** A definite refusal of this input (content rules, unusable audio). Not retried. */
   | { kind: "rejected" }
-  /** Definitely nothing was started (documented busy / rate limit / out of credit). Retried. */
-  | { kind: "not_accepted"; retryAfterSeconds?: number; reason?: "no_credit" }
+  /** Definitely nothing was started (documented busy / rate limit / out of credit). Retried,
+   *  except: `no_credit` pauses Suno; `quota` (the provider's daily quota) ends the job as
+   *  `daily_cap`, `unavailable` (sign-in gone, plan refuses) as `unavailable`, both uncharged. */
+  | { kind: "not_accepted"; retryAfterSeconds?: number; reason?: "no_credit" | "quota" | "unavailable" }
   /** A preparatory step is done and nothing that costs credits has started.
    *  submit is called again with this state after delaySeconds. */
   | { kind: "continue"; state: ProviderState; delaySeconds: number };
 // A thrown error means "unknown": the provider may have started a job.
 
-/** id: the provider's own stable identifier of one result within the job. */
-export type ProviderResult = { id: string; seconds: number | null };
+/** What an embed provider tells about one result (4.5): public song page and cover image only. */
+export type EmbedMeta = { title: string | null; style: string | null; songUrl: string | null; coverImageUrl: string | null };
+
+/** id: the provider's own stable identifier of one result within the job. `embed`: the result is
+ *  played in the provider's embed player and is never downloaded (15.10). */
+export type ProviderResult = { id: string; seconds: number | null; embed?: EmbedMeta };
+
+/** Making one embed result playable. `pending`: not yet, look again later. */
+export type PublishOutcome = { kind: "published" } | { kind: "pending"; retryAfterSeconds: number };
 
 export type PollOutcome =
   | { kind: "pending" }
@@ -2328,20 +2370,30 @@ export interface AISongProvider {
   /** The time limit of one submit call, sized for the adapter's slowest documented step (for
    *  example a source upload in a "continue" step). Kept within 1 to 50 s; default 20 s (6.4). */
   readonly submitTimeoutMs?: number;
-  /** True only when the adapter is finished and has what it needs (for Suno: a key). */
-  ready(): boolean;
+  /** "audio" (default): results are copied with fetchResult. "embed": results carry `embed` and
+   *  are published with publishResult instead (15.10). */
+  readonly playback?: "audio" | "embed";
+  /** True only when the adapter has what it needs (for Suno: a key or a working sign-in).
+   *  May ask the database, so callers await it; a throw counts as false. */
+  ready(): boolean | Promise<boolean>;
   submit(request: AISongRequest, state: ProviderState | null): Promise<SubmitOutcome>;
   poll(providerJobId: string): Promise<PollOutcome>;
   /** The bytes of one result. Result links never leave the adapter and are never stored. */
   fetchResult(providerJobId: string, resultId: string, limits: DownloadLimits): Promise<Uint8Array>;
-  /** After an unknown submit: the provider's job for this jobId, or null if none or unknowable. */
-  recover(jobId: string): Promise<{ providerJobId: string } | null>;
+  /** After an unknown submit: the provider's job for this jobId, or null if none or unknowable.
+   *  `context` lets the adapter repeat the unknown call with the same idempotency key. */
+  recover(jobId: string, context?: RecoverContext): Promise<{ providerJobId: string } | null>;
+  /** Embed providers: makes one result playable (Suno: public, not remixable, on the playlist). */
+  publishResult?(providerJobId: string, result: ProviderResult): Promise<PublishOutcome>;
+  /** Embed providers: makes a published result private again (delete, report). Throws to be retried. */
+  unpublish?(resultId: string): Promise<void>;
 }
 ```
 
 `providerFor("none")` is null. `create` answers `AI_SONG_UNAVAILABLE` when the provider is null
-or `ready()` is false. Nothing outside `provider-suno.ts` may know anything about Suno's API,
-and `advance.ts` never sees a provider link: it asks for bytes by result id.
+or `ready()` is false. Nothing outside `provider-suno.ts` and `suno-auth.ts` may know anything
+about Suno's API, and `advance.ts` never sees a provider link: it asks for bytes by result id,
+or (embed) records the metadata the adapter already checked.
 
 ### 6.3 Who runs `advance`
 
@@ -2385,14 +2437,16 @@ generation to finish.
 | | → `accepted` | `ai_song_record_submission(id, 10 s)` |
 | | → `rejected` | finish `failed` / `rejected` |
 | | → `not_accepted` with `reason: "no_credit"` | for provider `suno`: `ai_song_pause('no_credit')` and log `ai_song.provider_no_credit`; finish `failed` / `provider_error` with `p_nothing_started` |
+| | → `not_accepted` with `reason: "quota"` | finish `failed` / `daily_cap` with `p_nothing_started` (the apps show the busy / try-tomorrow state; uncharged) |
+| | → `not_accepted` with `reason: "unavailable"` | log `ai_song.provider_unavailable`; finish `failed` / `unavailable` with `p_nothing_started` |
 | | → `not_accepted` | if `submit_attempts >= 3`: finish `failed` / `provider_error` with `p_nothing_started`; else `ai_song_release(delay = max(retryAfterSeconds, 30 × attempts), 'not_accepted')` |
 | | → `continue` | `ai_song_release(delay = delaySeconds clamped to 1…60, 'continue', state)`. A state that is not a JSON object Postgres can keep (over 2 048 bytes as jsonb text, or holding U+0000), or that `ai_song_release` refuses, finishes `failed` / `provider_error` with `p_nothing_started`: nothing costly was started, so it is not read later as an unknown submit and does not count as a try |
 | | → throws | `ai_song_release(delay = 20, 'unknown')`: `submit_started_at` stays set |
-| `queued` | `submit_started_at` is set (an earlier attempt's outcome is unknown) | `provider.recover(jobId)`: an id → `ai_song_record_submission`; null → finish `failed` / `provider_error`; throws → `ai_song_release(delay = 30, 'unknown')`, and once `submit_started_at` is more than 5 minutes old finish `failed` / `provider_error`. **Never call `submit` again for this job.** |
+| `queued` | `submit_started_at` is set (an earlier attempt's outcome is unknown) | `provider.recover(jobId, { state: provider_state, attempt: submit_attempts, stylePrompt, instrumental })`: an id → `ai_song_record_submission`; null → finish `failed` / `provider_error`; throws → `ai_song_release(delay = 30, 'unknown')`, and once `submit_started_at` is more than 5 minutes old finish `failed` / `provider_error`. **Never call `submit` again for this job.** |
 | `generating` | always | `provider.poll(provider_job_id)`: |
 | | → `pending`, or throws | `ai_song_release(delay)` with delay 10 s for the first two minutes after `submit_started_at`, then 20 s |
 | | → `failed`, or `succeeded` with no results | if a version is already stored: finish `ready`; else finish `failed` / `rejected` or `provider_error` |
-| | → `succeeded` | consider the first four results in the provider's order. For the first whose `id` has no stored row: `n = ai_song_reserve_result(id)`; `provider.fetchResult(provider_job_id, id, limits)`; copy (7.1); `ai_song_record_result`; `ai_song_release(delay = 0)`. If any of that fails: `ai_song_release(delay = 15, 'copy_failed')`; once `copy_failures >= 5`, finish `ready` if at least one version is stored, else `failed` / `provider_error`. When every considered result has a stored row: finish `ready`. |
+| | → `succeeded` | consider the first four results in the provider's order. For the first whose `id` has no stored row: `n = ai_song_reserve_result(id)`; `provider.fetchResult(provider_job_id, id, limits)`; copy (7.1); `ai_song_record_result`; `ai_song_release(delay = 0)`. If any of that fails: `ai_song_release(delay = 15, 'copy_failed')`; once `copy_failures >= 5`, finish `ready` if at least one version is stored, else `failed` / `provider_error`. When every considered result has a stored row: finish `ready`. A result with `embed` (15.10) is not downloaded: `n = ai_song_reserve_result(id)`; `provider.publishResult`; `pending` → `ai_song_release(delay = retryAfterSeconds, 'wait')`; `published` → `ai_song_record_embed_result(n, seconds, title, style, song_url, cover_image_url)` (false: the job ended meanwhile, so `provider.unpublish` best effort), then `ai_song_release(delay = 0)`; a throw counts as a copy failure. |
 | any | a finish returned true | `ready`: delete the source object, `ai_song_swept([id], 'source')`. `failed`: delete every object under the job's prefix, `ai_song_swept([id], 'all')` |
 
 The overall time limit is not in this table: `ai_song_internal.expire_stale` ends a job that
@@ -2421,6 +2475,7 @@ and the injected clock.
 | `fake-busy` | `submit` answers `not_accepted` every time |
 | `fake-fail` | `accepted`; after 15 s `failed` / `error` |
 | `fake-stuck` | `accepted`; `pending` for ever (ends as `timeout`) |
+| `fake-embed` | `accepted`; `pending` for 15 s; then two **embed** results shaped like Suno's (clip ids `00000000-0000-4000-8000-00000000000a` / `…0b`, `suno.com` song pages); `publishResult` answers `published` and `unpublish` does nothing, both offline (15.10) |
 
 `fetchResult` returns a generated WAV, 8 seconds, 22 050 Hz, mono, 16-bit, a 440 Hz sine for
 `a` and 660 Hz for `b` (about 353 KB each). `ready()` is true, `recover()` answers null,
@@ -2428,159 +2483,134 @@ and the injected clock.
 own style text. Jobs made this way carry `provider: "fake"`, and the apps label them "Test song
 (not made by Suno)".
 
-### 6.7 The Suno adapter as it ships (`provider-suno.ts`)
+### 6.7 The Suno adapter (`provider-suno.ts`, `suno-auth.ts`)
 
-Suno access is through Suno's MCP server. The adapter is an MCP client of it: every provider
-method is one `tools/call` on a session opened with `initialize`, over `mcp-client.ts`. It ships
-switched off: everything Suno-specific sits in **one binding table**, `SUNO_MCP_BINDINGS`, which
-ships unbound, and `IMPLEMENTED` is false.
+Suno access is through Suno's own MCP server, `https://api.suno.com/mcp` (Streamable HTTP; it
+hands out no session id and answers JSON; every tool result is JSON in a text block, without
+`structuredContent`). The adapter is an MCP client of it over `mcp-client.ts`. Everything
+Suno-specific sits in `SUNO_MCP_BINDINGS` (tool names, playlist names, delays, the default
+settings), taken from the server's own `tools/list` and the live test of 2026-12-06 (6.8). A
+trimmed copy of the schemas of the tools it calls is committed as
+`supabase/functions/_shared/ai-songs/suno-mcp-tools.fixture.json`; the tests check every
+argument the adapter sends against it. `IMPLEMENTED` is true; what keeps Suno dark is the
+settings (`enabled = false`, `provider = 'none'`) and the missing sign-in.
 
-```ts
-export const IMPLEMENTED = false; // flip only after SUNO_MCP_BINDINGS is filled from Suno's own server and documentation
+**Authentication** (`suno-auth.ts`), the first that is configured wins:
 
-export const SUNO_MCP_BINDINGS: SunoMcpBindings = {
-  serverHosts: [],            // hosts SUNO_MCP_URL may name, exactly
-  resultHosts: [],            // documented hosts of result audio links
-  submitTimeoutMs: undefined, // 6.4
-  prepare: null,              // optional costless step before generation (e.g. an upload) → "continue"
-  generate: { tool: null, arguments: notBound(…), outcome: notBound(…) },
-  status:   { tool: null, arguments: notBound(…), outcome: notBound(…), resultLink: notBound(…) },
-  lookup:   { tool: null, arguments: notBound(…), outcome: notBound(…) },
-};
-```
+1. `SUNO_API_KEY` (function secret), sent as `Authorization: Bearer <key>`. For when Suno
+   approves HandStrudel's developer API application.
+2. The owner's own Suno sign-in: OAuth 2.1 with PKCE against
+   `https://studio-api-prod.suno.com/api/v2/external/oauth` (endpoints `/authorize/`, `/token/`,
+   `/register/`, with the trailing slashes), done once by the owner with
+   `tools/suno-signin.ts` (6.8). One row, `public.ai_song_suno_credential`: client id, refresh
+   token, access token and expiry, granted scope, status (`ok` / `broken`), last error, a refresh
+   lease, timestamps. RLS is on and nothing is granted to `anon` or `authenticated`; only the
+   service role reads the tokens, straight from the table (no function returns a token).
 
-| Provider method | MCP call | Binding entries used |
+The access token lives 15 minutes. With less than a minute left the adapter refreshes it
+(`grant_type=refresh_token`, `client_id`, `resource=https://api.suno.com/mcp`, to the token
+endpoint's exact host, no redirects). Refreshes are serialized: `ai_song_suno_begin_refresh()`
+takes the row lock and hands out a one-minute lease (`fresh` when another worker already saved
+a new token, `busy` while someone else holds the lease: wait up to 6 s, reading again), and
+`ai_song_suno_finish_refresh(lease, …)` saves the new access token **and** a rotated refresh
+token in one statement, only for the lease holder, so a rotated refresh token is never spent
+twice. Suno answering `invalid_grant` (or `invalid_client`, `unauthorized_client`) marks the
+row `broken` with `last_error`: `ready()` is then false, `open_to` closes Suno AI songs, jobs not
+yet sent fail as `unavailable` with nothing started (uncharged), and the owner sees it in
+`select public.ai_song_suno_status();` (no tokens) until the sign-in is run again. Any other
+refresh failure is noted and the next step tries again. A 401 from the MCP server to a stored
+token invalidates it (`ai_song_suno_invalidate_access()`) and the call is retried once with a
+fresh one. Nothing in either file logs, and no error carries a token.
+
+**The pipeline**, one worker step at a time (6.5), never blocking on Suno (`audio-wait` would
+hold a step for ~50 s, so the adapter asks `audio-retrieve` and the worker's polling waits):
+
+| Step | Suno calls | Answer |
 |---|---|---|
-| `submit` | (`prepare` tool, answering `continue`, if bound), then the `generate` tool | `generate.arguments(input)` builds the tool arguments from `jobId`, `stylePrompt`, `instrumental`, the source (`read()` / `url(n)`) and the prepare state; `generate.outcome(result)` maps the tool's answer (content blocks, `structuredContent`, `isError`) to `accepted` / `rejected` / `not_accepted` or throws |
-| `poll` | the `status` tool | `status.arguments(providerJobId)`, `status.outcome(result)` → `pending` / `succeeded` / `failed` |
-| `fetchResult` | the `status` tool again | `status.resultLink(result, resultId)` → a link, downloaded with `deps.download` (8.6) |
-| `recover` | the `lookup` tool, if bound | `lookup.arguments(jobId)`, `lookup.outcome(result)` → the provider's job or null |
+| `submit`, no state | `audio-upload-create {title}` → HTTP `PUT` of the take to its `upload_url` (https, host **exactly** one of `suno_upload_hosts`, no redirects, no token) → `audio-upload-complete {id}` (409 = already starting: fine) | `continue {phase: "uploaded", upload_id}` after 5 s; any failure `not_accepted` (nothing costs anything yet) |
+| `submit`, `uploaded` | `audio-retrieve {id}` | still processing: `continue` (same state); `complete`: `playlists-add-clips` to the uploads playlist (best effort) → `continue {phase: "ready", upload_id}`; `error`: `rejected`; gone: `continue {}` (start again) |
+| `submit`, `ready` | `audio-covers-create {id, idempotency_key, style, title}`, no lyrics (an instrumental cover; `allow_vocals` stays false) | `accepted` with the clip ids joined by `,` |
+| `poll` | `audio-retrieve {id}` per clip | `pending` until every clip is `complete` or `error`; then the complete ones with `seconds` (`metadata.duration`) and `embed` (title, `metadata.style`, `song_url` only if `https://suno.com/song/<id>`, `cover_image_url` only on `suno.ai`/`suno.com` without a query) |
+| `publishResult` | `audio-settings {id, visibility: "public", can_remix: false}`, then `playlists-add-clips` to the songs playlist (best effort) | `published`; `publish_pending: true` → `pending` 15 s; 409 (not streaming yet) → 10 s; 429 `rate_limited` → 60 s; 429 `quota_exceeded` (100 publishes a UTC day) → 900 s; 5xx → 30 s; anything else throws (a copy failure) |
+| `unpublish` | `audio-settings {id, visibility: "private"}` (a clip that is gone counts as done), then `playlists-remove-clips` (best effort) | throws to be retried |
+| `recover` | only when the unknown step was `ready`: `audio-covers-create` again with the **same** key and arguments | Suno answers the first call's clips (it remembers a key for 24 h): no second cover, no second charge |
+| `fetchResult` | none | throws: Suno songs are never downloaded |
 
-**Ready rule** (`sunoReady`): `IMPLEMENTED` is true **and** the binding table is complete
-(`generate` and `status` tools named, `prepare` named if present, `serverHosts` and
-`resultHosts` not empty) **and** `SUNO_API_KEY` is set **and** `SUNO_MCP_URL` is an https URL
-without credentials, port, IP literal or fragment whose host is **exactly** one of
-`serverHosts`. As shipped none of that holds, so `create` answers `AI_SONG_UNAVAILABLE`, the
-worker never calls `submit`, and with the shipped table every method throws "not bound" before
-any network call (`recover` answers null).
+The idempotency key is `handstrudel-<job id>-<attempt>`, where `attempt` is the gate's count
+(`submit_attempts`; `continue` steps give theirs back). A retry after a **definite** refusal
+(`not_accepted`) is a new attempt and so a new key; an unknown answer (a 5xx, a time-out, a lost
+answer) is never retried with a new key, only recovered with the same one.
 
-**Settings, not code.** The server's URL is the function secret `SUNO_MCP_URL`; the key is
-`SUNO_API_KEY`, sent only as `Authorization: Bearer <key>` to that URL's exact host (if Suno's
-server authenticates otherwise, for example with OAuth, the client's auth is changed from
-Suno's documentation in the same change that fills the table). The URL is checked against the
-code-reviewed `serverHosts`, so a mistyped or tampered setting cannot send the key anywhere
-else: no SSRF, no key leaving for a host nobody reviewed. Every MCP request goes through
-`safeRequest` (8.6) bound to that one host, with redirects refused.
+**Errors of `audio-covers-create`**, read from the JSON (`status`, `code`, nested `error`), the
+prose of the text block, or a JSON-RPC error's detail word (`ProviderCallError.detail`, a fixed
+vocabulary): 400 → `rejected`; 402 / `insufficient_credits` → `not_accepted` `no_credit`
+(pauses Suno, 5.7); 403 / `feature_not_on_plan` → `not_accepted` `unavailable`; 429
+`quota_exceeded` → `not_accepted` `quota` (the job ends as `daily_cap`: the existing "try again
+tomorrow" state, uncharged); 429 `rate_limited` → `not_accepted` after 60 s; 409 →
+`not_accepted` after 10 s; 404 (the upload is gone) → `continue {}`; 503 and anything else →
+throws (unknown, then `recover`).
 
-**The MCP client** (`mcp-client.ts`, from the public specification only): JSON-RPC 2.0 over
-POST with `Accept: application/json, text/event-stream`; `initialize` offering the newest known
-protocol version and accepting any version it knows (`2025-11-25`, `2025-06-18`, `2025-03-26`),
-`clientInfo` `handstrudel-ai-songs`, no client capabilities; `notifications/initialized`; the
-`Mcp-Session-Id` header from the `initialize` answer on every later request, plus
-`MCP-Protocol-Version`; an answer as `application/json` or as a `text/event-stream` (the answer
-with the request's id is taken; notifications and the server's own requests are skipped); one
-transparent re-`initialize` when the server answers 404 for an expired session; `tools/list`
-following `nextCursor`; `tools/call` returning `content`, `structuredContent` and `isError` (a
-tool's own failure is a result, not a throw); a time limit per call and a 1 MiB answer limit.
-The time limits: every `submit` call (opening the session, `prepare`, `generate`) is bounded by
-the submit window, that is `request.signal`, which advance.ts sizes from `submitTimeoutMs`
-(1–50 s, default 20 s), never by a shorter per-call limit, so a slow documented step gets the
-whole window it was sized for. `poll`, `recover` and the status lookup in `fetchResult` run with
-15 s per call inside an 18 s step window, which ends before the worker's 20 s race, so no MCP
-call is left running behind it. `fetchResult` then gives the download only what is left of its
-45 s (at least 1 s). One MCP session per provider call; it is closed (`DELETE` with its
-`Mcp-Session-Id`, best effort, at most 2 s and never past the caller's window) when the call is
-done, so frequent polls leave no sessions behind on the server. Nothing is shared across
-invocations.
+**Playlists.** The ids come from `suno_songs_playlist_id` and `suno_uploads_playlist_id`
+(`ai_song_suno_config()`); when one is null the adapter finds the playlist by name
+(`playlists-list`, "HandStrudel" / "HandStrudel Uploads") or creates it (`playlists-create`,
+public / private) once per worker instance. A playlist failure never fails a job.
 
-**Errors.** The client throws `ProviderCallError` (types.ts): a short `code`, `http`, `rpcCode`,
-`transient` (network, time-out, 408, 429, 5xx, a stream that ended early) or permanent, and
-`notExecuted` when the server certainly did not act on the call (never sent, 400/401/403/405/406/
-415/429, an expired session, including when re-opening it after the 404 fails, JSON-RPC
--32700/-32600/-32601/-32602; MCP answers an unknown tool with -32602). `submit` answers `not_accepted` when opening the session fails or the generate
-call was `notExecuted` (with `Retry-After` as `retryAfterSeconds`), and **throws (unknown) for
-everything else** that happened after the generate call was sent: time-outs, 5xx, a broken
-stream, an answer the binding does not know. No error carries a body, a link or the key, and
-nothing in the client or adapter logs.
+**Delete and report** (15.10). Deleting a job, or a report with a reason other than `other`
+(the reports that hide a version), queues each of its embed versions in
+`public.ai_song_unpublish` (triggers on `ai_song_jobs.deleted_at` and `ai_song_reports`). The
+`ai-songs` function starts on it right after answering (`EdgeRuntime.waitUntil`), and the worker
+drains what is left after its steps (`ai_song_unpublish_claim` leases items for 2 minutes;
+`ai_song_unpublish_done` retries with backoff up to 6 h and gives up after 40 tries;
+`kick_worker` also wakes for due unpublish work). The existing report flow is unchanged.
 
-**Unknown until Suno's MCP server and documentation are in hand** (none of it may be guessed,
-and none of it may be taken from community MCP servers, unofficial resellers or wrappers):
+**The MCP client** (`mcp-client.ts`): JSON-RPC 2.0 over POST with `Accept: application/json,
+text/event-stream`; `initialize` (newest known protocol version, accepting `2025-11-25`,
+`2025-06-18`, `2025-03-26`), `notifications/initialized`, `Mcp-Session-Id` when the server hands
+one out, `MCP-Protocol-Version`; JSON or event-stream answers; one re-`initialize` on 404 for an
+expired session; a time limit per call and a 1 MiB answer limit. Every request goes through
+`safeRequest` (8.6) bound to `api.suno.com`, with redirects refused; `SUNO_MCP_URL` may override
+the URL only to a host in `serverHosts`, so the token cannot be sent anywhere else. `submit`
+calls run in the 45 s submit window (`submitTimeoutMs`); `poll`, `recover`, `publishResult` and
+`unpublish` in an 18 s step window inside the worker's 20 s race.
 
-- the MCP endpoint URL and host, and how a client authenticates (a bearer key, OAuth, other);
-- which tools exist, their names, input schemas and result shapes (`structuredContent` or text);
-- whether source audio is uploaded as bytes or fetched from a link, in one step or several,
-  which formats, sizes and lengths are accepted, and how long Suno keeps it;
-- how a new version based on uploaded audio is requested and what the style prompt's limits are;
-- how instrumental or vocals are selected, and whether a model version must be named;
-- whether a client reference exists, and whether a job can be looked up by it (`lookup`);
-- the job states, the error answers and which mean "nothing was started" or "no credit";
-- how many versions come back, how each is identified, in which format and length, on which
-  hosts, and how long the links live;
-- rate limits, concurrency limits, the credit cost per tool call and whether failures are charged;
-- the terms for this use: whether outputs may be given to users, saved and shared, and the
-  required attribution.
+### 6.8 Connecting Suno (checklist)
 
-### 6.8 Finishing the Suno adapter (checklist for whoever gets MCP access)
+The live test of 2026-12-06 (owner's Pro account, with the owner's permission) settled what the
+earlier "finishing" checklist left open: the server, its OAuth metadata, the tools and their
+result shapes, the credits (10 per cover call, two songs each; uploads free), the publish quota
+(100 a UTC day), and what does not work (no stream, `audio-download` needs the owner's download
+credits, Suno pages are bot-protected). Songs are public on Suno and played in the apps through
+`https://suno.com/embed/<clip id>`.
 
-1. **Collect, and record in `docs/ai-songs.md`** with where each came from and its date:
-   the MCP server URL (it becomes `SUNO_MCP_URL`; its host goes into `serverHosts`); how the
-   server authenticates and the key or credentials (into `SUNO_API_KEY`, never into code or
-   this document); Suno's documentation for the MCP server; the credits each tool call costs and
-   whether failed or refused calls are charged; and Suno's terms for this use, in particular
-   whether generated outputs may be given to end users (and saved, shared, stored by
-   HandStrudel), the required attribution wording, and the written agreement of section 14.
-   Confirm the credits are valid for this use.
-2. **Read the server's own self-description.** With the URL and key in the environment, run
-   `SUNO_MCP_URL=… SUNO_API_KEY=… node supabase/functions/_shared/ai-songs/tools/suno-mcp-inspect.ts`
-   (Node 22.18 or newer; or `deno run --allow-net --allow-env …`). It runs `initialize` and
-   `tools/list` only (no tool is called, no credit spent) and prints the protocol version, the
-   server's name, capabilities and instructions, and every tool's name, description, input and
-   output schema and annotations. It never prints the key and scrubs it from the output. Save
-   the output next to the documentation. **The sources of truth for the binding table are this
-   output and Suno's own documentation and terms, nothing else.**
-3. **Fill `SUNO_MCP_BINDINGS`** (the only place that knows Suno's tools):
-   - `serverHosts`: the MCP URL's host, exactly; `resultHosts`: the documented hosts of result
-     audio links, nothing wider.
-   - `generate`: the tool name; `arguments` from the tool's input schema, supplying the audio
-     the documented way (`source.read()` for bytes, `source.url(n)` for a link, with `n` no
-     longer than needed), `stylePrompt`, `instrumental`, and `jobId` as the client reference if
-     one exists. **Send nothing else about the player**: no account id, username, device or
-     address, and no other identifier of ours than `jobId`. `outcome`: an id → `accepted`; a
-     documented refusal of this input → `rejected`; an answer documented to mean nothing was
-     started (busy, rate limit) → `not_accepted`, the documented out-of-credit answer →
-     `not_accepted` with `reason: "no_credit"`; **everything else throws**.
-   - `prepare`: only if a costless step must come before generation (for example an upload
-     tool): its tool, arguments, the `state` the generate step needs (at most 2 048 bytes,
-     never a key) and `delaySeconds`. Otherwise leave it null.
-   - `status`: the tool, `arguments`, `outcome` (documented states → `pending`, `succeeded`
-     with results in the provider's order, each with the provider's own id, or `failed`:
-     `rejected` for content or input refusals, `error` otherwise), and `resultLink`.
-   - `lookup`: fill it whenever a job can be looked up by the reference of `generate`; that is
-     then a condition for setting `IMPLEMENTED`. Only if Suno offers no lookup set it to null
-     (an unknown submit then fails the job, and the provider may still have charged), and say so
-     in a comment.
-   - `submitTimeoutMs`: from the documented latency and upload path, within 50 s (6.4).
-4. If the server does not authenticate with a bearer key, change only the client's auth in
-   `mcp-client.ts` to Suno's documented scheme, keeping the key on the one exact host.
-5. Never log arguments, results, links or the key; `ProviderCallError` already reduces failures
-   to a code and a status.
-6. **Tests** with fixtures copied from the server's own `tools/list` output and the
-   documentation's examples: drive the real binding table through the fake MCP server of
-   `test-support.ts` (`fakeMcpServer`), the way `provider-suno_test.ts` drives the invented
-   test bindings (`testSunoBindings`, `testGenerationServer`). In the same change, replace the
-   tests marked "Shipped state only" (not ready and calls nothing with a key and URL,
-   `providerFor("suno", …)` not ready, the shipped table unbound with no address in the source)
-   with those fixture tests and a test that `providerFor("suno", …)` with `SUNO_API_KEY` and
-   `SUNO_MCP_URL` is now ready. Keep "suno: without SUNO_API_KEY it is not ready" unchanged.
-   Test files matching `_shared/ai-songs/*_test.ts` run in the "Function Tests" workflow
-   without further wiring. `callbackUrl` is always null (6.9). Then set `IMPLEMENTED`.
-7. Set the function secrets `SUNO_MCP_URL` and `SUNO_API_KEY`.
-8. Revisit the settings with the documented facts: `source_format`, `max_source_seconds`,
-   `generation_timeout_minutes`, `allow_vocals`, `allow_save`, `allow_share` (from the terms on
-   giving outputs to users), the caps and the slack (from the credits per call), the consent
-   text and links, `copy` (from the required attribution), and the 25 MiB / four-version result
-   limits.
-9. Rehearse as a tester with `provider = 'suno'` while `enabled` is still false.
+1. **Deploy** the migration `20261207000000_ai_songs_suno_live.sql` and the functions. Suno
+   stays dark: `enabled = false`, `provider = 'none'`.
+2. **Sign in once** (the owner, on their own computer, against the project being connected;
+   never by an agent, and never against production before step 5 is wanted):
+
+   ```bash
+   SUPABASE_URL=https://<project>.supabase.co SUPABASE_SERVICE_ROLE_KEY=<service key> \
+     node supabase/functions/_shared/ai-songs/tools/suno-signin.ts
+   ```
+
+   (Node 22.18 or newer; or `deno run --allow-net --allow-env …`.) It asks you to type the
+   project's host back, registers a public OAuth client with Suno (or reuses `SUNO_CLIENT_ID`),
+   prints a sign-in address (PKCE S256, `state`, `resource=https://api.suno.com/mcp`), and asks
+   you to paste the `http://localhost:8976/callback?code=…` address the browser ends on (it shows
+   an error page; that is expected). It checks the `state`, exchanges the code and stores the
+   tokens with `ai_song_suno_store_credential`. It never prints a token. Check with
+   `select public.ai_song_suno_status();` (`connected: true, status: "ok"`).
+3. **Check the settings**: `suno_songs_playlist_id`, `suno_uploads_playlist_id` (or null to find
+   or create by name), `suno_upload_hosts`, `daily_global_cap` (45; at most 50 while every song
+   is published), `allow_vocals` (false: covers are instrumental).
+4. **Rehearse** as a tester: `provider = 'suno'`, the tester's id in `tester_ids`, `enabled`
+   still false. Watch `ai_song.step` logs, the songs on the "HandStrudel" playlist, and
+   `ai_song_suno_status()`. (`fake-embed` rehearses the apps' embed player without Suno.)
+5. **Open it**: `enabled = true`.
+6. **When the sign-in breaks** (`status: "broken"`, `last_error: "invalid_grant"`): Suno AI songs
+   close by themselves; run step 2 again.
+7. **When Suno's developer API key arrives**: set the function secret `SUNO_API_KEY`; it wins over
+   the sign-in with no other change. Native playback (`playback.kind: "audio"`) needs Suno's
+   documented stream or download terms first.
 
 ### 6.9 Completion: polling only
 
@@ -2670,10 +2700,10 @@ be redefined (5.1); the library's first row is the job.
 | Control | Default | Where |
 |---|---|---|
 | Master switch | off | `ai_song_settings.enabled`, read by every reservation, by the upload check and by the gate |
-| Provider readiness | not ready | `provider`, the key, `IMPLEMENTED` |
+| Provider readiness | not ready | `provider`, and for Suno `SUNO_API_KEY` or a stored, working Suno sign-in (6.7) |
 | Per-account AI songs | 3 per UTC month | counted under the account lock (5.6) |
 | Per-account tries | 3 + 2 per UTC month | `failure_slack`; counts everything sent to the provider |
-| Global cap | 20 per UTC day | taken under the global lock when a job is queued (5.6) |
+| Global cap | 45 per UTC day (20 before 1.0.3) | taken under the global lock when a job is queued (5.6) |
 | One AI song in the making per account | always | `ANOTHER_IN_PROGRESS` |
 | Reservations | 6 per account per hour | `RATE_LIMITED` |
 | Membership lookups | 10 per account per hour, positives cached 10 minutes | 8.3 |
@@ -2837,8 +2867,9 @@ inside the adapter.
 
 | Name | Where | Used by |
 |---|---|---|
-| `SUNO_API_KEY` | function secret | `provider-suno.ts` only (Bearer token to `SUNO_MCP_URL`'s host) |
-| `SUNO_MCP_URL` | function secret | `provider-suno.ts` only; host must be in `SUNO_MCP_BINDINGS.serverHosts` |
+| `SUNO_API_KEY` | function secret, optional | `suno-auth.ts` (Bearer token to Suno's MCP host); wins over the stored sign-in |
+| `SUNO_MCP_URL` | function secret, optional | `provider-suno.ts`; default `https://api.suno.com/mcp`; host must be in `SUNO_MCP_BINDINGS.serverHosts` |
+| the owner's Suno sign-in | `public.ai_song_suno_credential` (service role only) | `suno-auth.ts`; written by `tools/suno-signin.ts` with the service key; tokens never returned by a function or logged |
 | `AI_SONG_WORKER_SECRET` | function secret, and Vault as `ai_song_worker_secret` | scheduler → worker |
 | `ai_song_worker_url` | Vault | scheduler |
 | `REVENUECAT_SECRET_KEY` | function secret (exists) | 8.3 |
@@ -3082,7 +3113,9 @@ are injected fakes):
 | `suno-mcp-inspect_test.ts` | the inspect tool lists every tool and calls none; the key is never printed, even when echoed; unsafe URLs send nothing |
 | `plus_test.ts` | cached (no fetch), limited, active, lifetime (null expiry), expired, absent, promotional-only refused and accepted with `plus_counts_promotional`, 404, 500, time-out, key missing; the upper-cased id is used |
 | `provider-fake_test.ts` | every scenario of 6.6 against an injected clock; two jobs submitted in the same millisecond get different ids; the WAV is valid by `source-audio.ts`'s own reader |
-| `provider-suno_test.ts` | with a key and MCP URL, `ready()` is false and neither `fetch` nor `download` is called; the shipped binding table is unbound and the module's source names no URL or Suno host; the ready rule; with invented test bindings and a fake MCP server, `submit` / `poll` / `fetchResult` / `recover` round-trip with one session per call, each closed with `DELETE`, and `not_accepted` vs unknown is decided as 6.7 says (including an expired session whose re-open fails); a generate slower than 15 s still gets the submit window, poll and recover end inside their step window, and the download gets only the time the status call left |
+| `provider-suno_test.ts` | (1.0.3, 15.10) against an in-process fake Suno with the real result shapes (JSON text blocks, no session id) and argument schemas (`suno-mcp-tools.fixture.json`): the pipeline of 6.7 step by step; the upload link used only on a listed host and without the token; costless failures `not_accepted`; the cover error mapping; a lost answer recovered with the same idempotency key (one charge); a retry after a refusal with a new key; publish (`publish_pending`, 409, quota) and unpublish; playlist failures and find-or-create; SUNO_API_KEY wins over the sign-in; a 401 refreshes once; no secret in errors |
+| `suno-auth_test.ts` | refresh with `resource`, rotation kept, concurrent callers refresh once, a busy lease, `invalid_grant` → broken and not ready, other failures temporary, no token in errors |
+| `suno-signin_test.ts` | dynamic registration, PKCE S256, `state` checked, the tokens stored through the service-only function, nothing printed that is secret, nothing done without confirmation |
 | `api_test.ts` | each action against an in-memory store: the order of the `create` steps (a cheap refusal is answered before the provider, the bucket or RevenueCat is asked; nothing is reserved when the provider is not ready), replay returns a fresh upload URL only while `awaiting_upload`, error code and HTTP status for every row of 4.9, `submit` outcomes (missing, wrong stored size or type not read, invalid, expired, unavailable, consent, day full, queued; the source is deleted for every failed outcome), `get` issues links only for a ready job of the caller and never for a reported version, a malformed cursor → `BAD_REQUEST`, `delete` and `report`; **no signed link contains the account id** |
 | `advance_test.ts` | every row of 6.5, including: nothing is sent unless the gate says `go`; an unknown submit is never submitted again; `not_accepted` three times fails with nothing started; `no_credit` pauses (suno only); `continue` carries state; results copied one per step by result id, in any order on later polls; a copy failure retried then partial `ready`; provider failure after one stored version → `ready`; a write refused after deletion removes the object; a failed job's prefix is deleted; no step logs a link, the state or the style text |
 | `apns_test.ts` (extended) | the two messages: title, body, link, thread id; equal to the `push_ready` and `push_failed` fixtures |
@@ -3385,9 +3418,9 @@ function, secret or Suno call was touched.
    of the review if the reviewer may need more, and put them back afterwards. Answer the age-rating
    questionnaires and review the privacy labels (9.4). After approval remove the review account
    from `tester_ids` and set `provider = 'none'`.
-10. **When Suno's MCP access and documentation arrive**: have the adapter finished (6.8, an
-    engineering task), deploy, set `SUNO_MCP_URL` and `SUNO_API_KEY`, set `provider = 'suno'` with `enabled` still false, and rehearse
-    as a tester. Note how many credits one request really costs and whether failures are charged.
+10. **Connect Suno** (6.8): deploy 1.0.3, run the one-time Suno sign-in
+    (`tools/suno-signin.ts`), set `provider = 'suno'` with `enabled` still false, and rehearse
+    as a tester. One cover call costs 10 credits and makes two songs (2026-12-06).
 11. **Before switching on, set everything from Suno's answers**: the consent text and links
     (open both Suno links; raise `consent_version` if the meaning changed); `copy` (the
     attribution wording Suno wants); `source_format`; `allow_save`, `allow_share`;
@@ -3686,16 +3719,65 @@ switched off and nothing a client sends or receives changed:
   recover and the status lookup run in an 18 s step window and the download gets only what is
   left of its limit; a failed re-open after an expired session counts as not executed (6.7).
 
+### 15.10 Suno live (1.0.3, `release/1.0.3-suno-live`)
+
+The Suno adapter is real, built from the live test of 2026-12-06 against Suno's own MCP server
+(6.7, 6.8). It ships dark: `enabled = false`, `provider = 'none'`, and no sign-in is stored.
+
+- **Migration** `20261207000000_ai_songs_suno_live.sql`:
+  - settings `suno_songs_playlist_id`, `suno_uploads_playlist_id`, `suno_upload_hosts`;
+    `daily_global_cap` default 45 (a row still at the old default of 20 is moved to 45);
+  - `ai_song_results` gains `playback` (`audio` / `embed`), `title`, `style`, `song_url`,
+    `cover_image_url`, and `ai_song_record_embed_result(...)` records an embed version (links
+    checked again in SQL: `suno.com/song/<id>`, images on `suno.ai` / `suno.com` only);
+  - `job_json` adds the six additive keys of 4.5 to every version;
+  - `ai_song_suno_credential` (service role only, RLS on) and its functions
+    `ai_song_suno_store_credential`, `ai_song_suno_status` (no tokens),
+    `ai_song_suno_begin_refresh` / `finish_refresh` / `refresh_failed`,
+    `ai_song_suno_invalidate_access`, `ai_song_suno_config`; `open_to` closes Suno while the
+    sign-in is `broken`;
+  - the unpublish queue `ai_song_unpublish` with its triggers, `ai_song_unpublish_claim`,
+    `ai_song_unpublish_done`, and `kick_worker` waking for it.
+- **Contract 1, additive**: `versions[].playback`, `clip_id`, `title`, `style`, `song_url`,
+  `cover_image_url` (4.5). Audio-file fields are null for Suno versions; `get` presigns only
+  audio versions. `contract-v1.json` gained the keys and the fixture `get_response_ready_embed`
+  (Appendix A; 18344 bytes now). Apps that predate 1.0.3 see Suno versions without a link.
+- **Code**: `suno-auth.ts` (API key or stored sign-in, serialized refresh, `invalid_grant` →
+  broken); `provider-suno.ts` (the pipeline of 6.7: upload, cover with an idempotency key,
+  poll, publish, unpublish, recover with the same key); `advance.ts` (async `ready()`, the
+  attempt on each request, `quota` → `daily_cap` and `unavailable` → `unavailable`, both
+  uncharged, the embed publish path, `unpublishDue` in the worker); `api.ts` (delete and report
+  start unpublishing); `provider-fake.ts` (`fake-embed`); `mcp-client.ts` (`errorHint`: a
+  JSON-RPC error keeps only a fixed-vocabulary word as `ProviderCallError.detail`);
+  `tools/suno-signin.ts` (the owner's one-time sign-in, 6.8).
+- **No audio from Suno**: no stream, no `audio-download` (it spends the owner's download
+  credits), no fetching Suno pages. The apps play `playback.embed_url` (Suno's player) in a web
+  view.
+- **Limits**: Suno publishes 100 songs a UTC day; a 429 `quota_exceeded` on the cover call ends
+  the job as `daily_cap` (the existing "try again tomorrow" state), uncharged; on the publish
+  call the worker looks again in 15 minutes until the job's time limit.
+- **Tests**: `suno-auth_test.ts` (refresh, rotation, concurrency, busy lease, `invalid_grant`,
+  no secret in errors), `provider-suno_test.ts` (the whole pipeline against an in-process fake
+  Suno that answers with the real result shapes and checks every argument against
+  `suno-mcp-tools.fixture.json`; idempotency on retry and recover; `publish_pending` and 409;
+  playlist failures; unpublish; error mapping; API key wins), `suno-signin_test.ts`, new cases
+  in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
+  `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
+- **Not done here**: the apps' embed player (iOS WKWebView / Android WebView, navigation locked
+  to the embed, FINDINGS "Client playback") and the consent and copy wording for public songs.
+
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
 One example of every request and response of section 4, one per line. The file is the text of
 the block below followed by a single newline (LF line endings, UTF-8, no byte-order mark):
-16166 bytes, SHA-256
-`a48fe5472ea858e06d9b1ff9aa721c493ac10fa132d8f8395767800fee384d75`.
+18344 bytes, SHA-256
+`9fb4b3164c1dfc40d79e52f6420623823bde0d5fe22ab269c374a5fbfce739d4`.
 Whoever adds the file copies it exactly and checks the hash (`contract_test.ts` does it on the
 backend); the backend, iOS and Android tests all read this one file. The storage addresses in
-it are made-up examples of HandStrudel's own storage. The only Suno address is the public terms
-page among the consent links (unverified, Appendix B); nothing in it describes Suno's API.
+it are made-up examples of HandStrudel's own storage. The Suno addresses are the public terms
+page among the consent links (unverified, Appendix B) and, in `get_response_ready_embed`
+(15.10), the public embed player, song page and cover image of an example song; nothing in it
+describes Suno's API.
 
 ```json
 {
@@ -3715,12 +3797,13 @@ page among the consent links (unverified, Appendix B); nothing in it describes S
 "submit_request": {"v": 1, "action": "submit", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
 "submit_response": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "queued", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": null, "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": []}},
 "get_request": {"v": 1, "action": "get", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
+"get_response_ready_embed": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": null, "ext": null, "bytes": null, "seconds": 55.16, "reported": false, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b"}, "clip_id": "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": "https://suno.com/song/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", "cover_image_url": "https://cdn2.suno.ai/image_c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b.jpeg"}, {"n": 2, "content_type": null, "ext": null, "bytes": null, "seconds": 137.12, "reported": true, "url": null, "url_expires_at": null, "playback": {"kind": "embed", "embed_url": null}, "clip_id": "8e75a127-da75-401d-b7a7-c90bc567ad2a", "title": "HandStrudel AI song", "style": "lo-fi, warm keys", "song_url": null, "cover_image_url": "https://cdn2.suno.ai/image_8e75a127-da75-401d-b7a7-c90bc567ad2a.jpeg"}]}},
 "get_response_generating": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "generating", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": null, "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": []}},
-"get_response_ready": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z"}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": null, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v2.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z"}]}},
-"get_response_ready_one_reported": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z"}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": 127.9, "reported": true, "url": null, "url_expires_at": null}]}},
+"get_response_ready": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": null, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v2.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}]}},
+"get_response_ready_one_reported": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": "https://example-account.r2.cloudflarestorage.com/example-bucket/ai-songs/0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11/v1.mp3?X-Amz-Signature=example", "url_expires_at": "2026-12-10T18:21:41.000Z", "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": 127.9, "reported": true, "url": null, "url_expires_at": null, "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}]}},
 "get_response_failed": {"job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "failed", "failure": "rejected", "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": null, "label": "Your own", "text": "dreamy synth pop"}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": []}},
 "list_request": {"v": 1, "action": "list", "limit": 20, "before": null},
-"list_response": {"jobs": [{"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": null, "url_expires_at": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": 127.9, "reported": false, "url": null, "url_expires_at": null}]}], "next": "2026-12-10T18:04:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
+"list_response": {"jobs": [{"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "status": "ready", "failure": null, "provider": "suno", "created_at": "2026-12-10T18:04:00.000Z", "finished_at": "2026-12-10T18:06:41.000Z", "style": {"preset": "lofi", "label": "Lo-fi", "text": null}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "seconds": 42.5}, "versions": [{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false, "url": null, "url_expires_at": null, "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}, {"n": 2, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3009912, "seconds": 127.9, "reported": false, "url": null, "url_expires_at": null, "playback": {"kind": "audio", "embed_url": null}, "clip_id": null, "title": null, "style": null, "song_url": null, "cover_image_url": null}]}], "next": "2026-12-10T18:04:00.000Z|0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
 "list_response_empty": {"jobs": [], "next": null},
 "delete_request": {"v": 1, "action": "delete", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11"},
 "delete_response": {"deleted": true},
