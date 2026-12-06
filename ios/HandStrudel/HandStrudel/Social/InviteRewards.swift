@@ -486,6 +486,9 @@ struct InviteFriendsCard: View {
     @State private var afterDismiss: (() -> Void)?
     @State private var showAll = false
     @State private var sharing = false
+    @Environment(\.layoutContext) private var layout
+    /// Regular width: the share is a popover on the Invite button.
+    @State private var shareRequest: ShareRequest?
 
     private struct OpenedProfile: Identifiable { let id: UUID }
 
@@ -525,6 +528,7 @@ struct InviteFriendsCard: View {
                     afterDismiss = { onPlayAlong(video) }
                     opened = nil
                 })
+                .socialFormSheet()
             }
         }
     }
@@ -549,11 +553,14 @@ struct InviteFriendsCard: View {
             HStack {
                 // One string with the link inside, so Copy and every share target keep the URL
                 // (ShareLink's separate `message:` is dropped by Copy).
-                Button { sharing = true } label: {
+                Button {
+                    if layout.isRegular { shareRequest = ShareRequest(items: [summary.shareText]) } else { sharing = true }
+                } label: {
                     Label("Invite", systemImage: "square.and.arrow.up")
                 }
                 .buttonStyle(ProfileActionStyle())
                 .accessibilityIdentifier("invite-share")
+                .sharePresenter($shareRequest)
                 Text(summary.code)
                     .font(.footnote.monospaced())
                     .foregroundStyle(palette.muted)
@@ -735,6 +742,7 @@ private struct InviteRewardsModifier: ViewModifier {
             }
             .sheet(item: $invites.celebration) { celebration in
                 InviteRewardSheet(celebration: celebration) { invites.finishCelebration(celebration) }
+                    .socialFormSheet()
             }
             .alert("Invite", isPresented: Binding(get: { invites.notice != nil },
                                                   set: { if !$0 { invites.notice = nil } })) {

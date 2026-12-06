@@ -269,6 +269,8 @@ extension AuthManager: ASAuthorizationControllerPresentationContextProviding {
     /// Anchors the Apple sheet to the app's key window.
     nonisolated func presentationAnchor(for controller: ASAuthorizationController) -> ASPresentationAnchor {
         MainActor.assumeIsolated {
+            // The active window's scene first: with several iPad windows, the one the user is signing in from.
+            if let window = UIApplication.shared.activeKeyWindow { return window }
             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
             return scenes.flatMap(\.windows).first(where: \.isKeyWindow)
                 ?? scenes.first.map { UIWindow(windowScene: $0) }

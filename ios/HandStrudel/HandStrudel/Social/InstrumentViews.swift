@@ -479,7 +479,8 @@ struct StageInstrumentChip: View {
 /// from a post's instrument, whichever screen it was tapped on).
 @MainActor
 func dismissAllSheets(then action: @escaping () -> Void) {
-    let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+    let root = UIApplication.shared.activeKeyWindow?.rootViewController
+        ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
     guard let root, root.presentedViewController != nil else { action(); return }
     var done = false
     let finish = {
