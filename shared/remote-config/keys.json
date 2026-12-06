@@ -15,6 +15,8 @@
     "ai_instruments.enabled": { "type": "bool", "default": false, "doc": "Show \"Make an instrument\" (AI generation) on the wheel. DEBUG builds can force it on." },
     "ai_instruments.daily_limit_free": { "type": "number", "default": 5, "min": 0, "max": 1000, "doc": "AI instrument generations per UTC day for free players. Read by the generate-instrument function; 0 turns generation off." },
     "ai_instruments.daily_limit_pro": { "type": "number", "default": 25, "min": 0, "max": 1000, "doc": "Daily AI generations with Pro." },
-    "ai_instruments.daily_limit_plus": { "type": "number", "default": 50, "min": 0, "max": 1000, "doc": "Daily AI generations with HandStrudel+." }
+    "ai_instruments.daily_limit_plus": { "type": "number", "default": 50, "min": 0, "max": 1000, "doc": "Daily AI generations with HandStrudel+." },
+    "listen.enabled": { "type": "bool", "default": false, "doc": "Show Listen (audio feed of opted-in posted videos) and serve listen_tracks. Off by default; the server refuses listen_tracks while off for that platform and app version." },
+    "listen.creator_controls": { "type": "bool", "default": false, "doc": "Show the creator's Listen settings and per-post Listen item, so creators can opt in before Listen opens. Implied by listen.enabled." }
   }
 }
