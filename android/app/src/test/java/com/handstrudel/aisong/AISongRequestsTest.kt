@@ -51,6 +51,13 @@ class AISongRequestsTest {
         assertEquals("android", (AISongRequests.acceptTerms(1)["p_platform"] as JsonPrimitive).content)
     }
 
+    @Test fun aReportNoteNeverCarriesNul() {
+        val id = UUID.randomUUID()
+        assertEquals(JsonPrimitive("loud ending"), AISongRequests.report(id, 1, "other", "loud\u0000 ending")["note"])
+        assertEquals(kotlinx.serialization.json.JsonNull, AISongRequests.report(id, 1, "other", "\u0000")["note"])
+        assertEquals(kotlinx.serialization.json.JsonNull, AISongRequests.report(id, 1, "other", null)["note"])
+    }
+
     @Test fun uploadHeadersAreExactlyTheSignedOnes() {
         val upload = AISongCreateResult.decode(AISongFixtures["create_response"])!!.upload!!
         assertEquals(upload.headers, AISongRequests.uploadHeaders(upload, 7_497_644))

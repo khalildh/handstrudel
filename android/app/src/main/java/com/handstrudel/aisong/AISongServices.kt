@@ -44,14 +44,7 @@ class AISongServices private constructor(
             val center = AISongCenter(service, SharedPrefsStore(app), social.scope)
             val holder = AISongServices(social, center, services)
             instance = holder
-            LinkHooks.aiSongs = { url ->
-                if (AISongLink.isLink(url)) {
-                    center.openFromLink()
-                    true
-                } else {
-                    false
-                }
-            }
+            LinkHooks.aiSongs = AISongLink.hook(center::openFromLink)
             // The account is known once the saved session is back (2.2 "after sign-in state is
             // known at launch"); every change after that resets and refreshes.
             social.scope.launch {

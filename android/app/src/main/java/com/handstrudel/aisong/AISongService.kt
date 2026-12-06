@@ -129,7 +129,8 @@ object AISongRequests {
         put("id", jobId.wire())
         put("version", version)
         put("reason", reason)
-        put("note", note?.let { JsonPrimitive(it) } ?: JsonNull)
+        // 4.6 `report`: a note may not contain U+0000 (the server answers BAD_REQUEST); drop it.
+        put("note", note?.replace("\u0000", "")?.takeIf { it.isNotBlank() }?.let { JsonPrimitive(it) } ?: JsonNull)
     }
 
     /**

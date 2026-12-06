@@ -63,7 +63,14 @@ object AISongStyleRule {
         }
     }
 
-    /** JavaScript `\s`: Unicode white space plus the BOM. */
-    private fun isSpace(cp: Int): Boolean =
-        Character.isWhitespace(cp) || Character.isSpaceChar(cp) || cp == 0xFEFF || cp == 0x85
+    /**
+     * Exactly JavaScript's `\s` and `String.prototype.trim` set (ECMAScript WhiteSpace and
+     * LineTerminator), which `style.ts` uses: TAB, VT, FF, SP, NBSP, U+FEFF, every `Zs`
+     * character, LF, CR, U+2028 and U+2029. Not U+001C…U+001F or U+0085, which Java's
+     * `isWhitespace` would add and the server keeps (and then refuses).
+     */
+    internal fun isSpace(cp: Int): Boolean = when (cp) {
+        0x09, 0x0B, 0x0C, 0x20, 0xA0, 0xFEFF, 0x0A, 0x0D, 0x2028, 0x2029 -> true
+        else -> Character.getType(cp) == Character.SPACE_SEPARATOR.toInt()
+    }
 }

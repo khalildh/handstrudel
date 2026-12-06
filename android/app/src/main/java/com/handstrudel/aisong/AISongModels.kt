@@ -373,6 +373,16 @@ data class AISongPage(val jobs: List<AISongJob>, val next: String?) {
 object AISongLink {
     const val URL = "handstrudel://ai-songs"
     fun isLink(url: String?): Boolean = url == URL
+
+    /** What `AISongServices` installs as `LinkHooks.aiSongs`: [open] for exactly [URL], else false. */
+    fun hook(open: () -> Unit): (String) -> Boolean = { url ->
+        if (isLink(url)) {
+            open()
+            true
+        } else {
+            false
+        }
+    }
 }
 
 // ---- JSON helpers -------------------------------------------------------------------------

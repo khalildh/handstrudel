@@ -17,6 +17,20 @@ class AISongStyleRuleTest {
         assertEquals("a b", AISongStyleRule.normalize(" a 　b﻿"))
     }
 
+    @Test fun whitespaceIsExactlyJavaScriptsSet() {
+        // In JavaScript's \s (and trim): collapsed like a space.
+        for (cp in listOf(0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x20, 0xA0, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF)) {
+            val text = "lo" + String(Character.toChars(cp)) + "fi"
+            assertEquals("U+%04X".format(cp), "lo fi", valid(text))
+        }
+        // Not in it: the server keeps them, so its TEXT pattern refuses the style. So must we.
+        for (cp in listOf(0x85, 0x1C, 0x1D, 0x1E, 0x1F, 0x200B, 0x180E)) {
+            val text = "lo" + String(Character.toChars(cp)) + "fi"
+            assertNull("U+%04X".format(cp), valid(text))
+            assertNull("U+%04X at the end is not trimmed".format(cp), valid("lofi" + String(Character.toChars(cp))))
+        }
+    }
+
     @Test fun lengthIsThreeTo120CodePointsAfterCollapsing() {
         assertNull(valid("ab"))
         assertEquals("a b", valid("  a  b  "))
