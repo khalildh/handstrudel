@@ -10,6 +10,7 @@ import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.Scale
 import com.handstrudel.models.ScaleSelection
+import androidx.compose.ui.unit.Density
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -151,5 +152,55 @@ class SurfaceMetricsTest {
         assertEquals("touch4", touches.newId())
         assertEquals(listOf("touch2", "touch3"), touches.liftAll())
         assertTrue(touches.liftAll().isEmpty())
+    }
+    @Test
+    fun aFingerBeginsOnlyWhenItLandsAndMovesUntilItLifts() {
+        val touches = SurfaceTouches()
+        assertEquals(SurfaceTouches.Call.Begin("touch1", 10.0, 20.0), touches.route(7, pressed = true, changedToDown = true, x = 10.0, y = 20.0))
+        assertEquals(SurfaceTouches.Call.Move("touch1", 12.0, 22.0), touches.route(7, pressed = true, changedToDown = false, x = 12.0, y = 22.0))
+        // A repeated down for a pointer that is already a contact moves it; it never begins twice.
+        assertEquals(SurfaceTouches.Call.Move("touch1", 13.0, 23.0), touches.route(7, pressed = true, changedToDown = true, x = 13.0, y = 23.0))
+        assertEquals(SurfaceTouches.Call.End("touch1"), touches.route(7, pressed = false, changedToDown = false, x = 13.0, y = 23.0))
+        // A second lift (or a cancel after the lift) ends nothing.
+        assertNull(touches.route(7, pressed = false, changedToDown = false, x = 0.0, y = 0.0))
+        // The same pointer id landing again is a new contact.
+        assertEquals(SurfaceTouches.Call.Begin("touch2", 1.0, 1.0), touches.route(7, pressed = true, changedToDown = true, x = 1.0, y = 1.0))
+    }
+
+    @Test
+    fun aFingerThatLandedWhilePlayWasOffNeverPlays() {
+        val touches = SurfaceTouches()
+        // iOS `touchesMoved` skips touches it never began.
+        assertNull(touches.route(3, pressed = true, changedToDown = false, x = 5.0, y = 5.0))
+        assertNull(touches.route(3, pressed = false, changedToDown = false, x = 5.0, y = 5.0))
+        assertTrue(touches.liftAllCalls().isEmpty())
+    }
+
+    @Test
+    fun twoFingersAreTwoContactsAndLiftAllEndsTheRest() {
+        val touches = SurfaceTouches()
+        assertEquals(SurfaceTouches.Call.Begin("touch1", 1.0, 1.0), touches.route(1, true, true, 1.0, 1.0))
+        assertEquals(SurfaceTouches.Call.Begin("touch2", 2.0, 2.0), touches.route(2, true, true, 2.0, 2.0))
+        assertEquals(SurfaceTouches.Call.Move("touch2", 3.0, 3.0), touches.route(2, true, false, 3.0, 3.0))
+        assertEquals(SurfaceTouches.Call.Move("touch1", 4.0, 4.0), touches.route(1, true, false, 4.0, 4.0))
+        assertEquals(SurfaceTouches.Call.End("touch1"), touches.route(1, false, false, 4.0, 4.0))
+        assertEquals(SurfaceTouches.Call.Begin("touch3", 5.0, 5.0), touches.route(3, true, true, 5.0, 5.0))
+        assertEquals(listOf(SurfaceTouches.Call.End("touch2"), SurfaceTouches.Call.End("touch3")), touches.liftAllCalls())
+        assertTrue(touches.liftAllCalls().isEmpty())
+        // After liftAll a finger still down is unknown: it moves nothing until it lands again.
+        assertNull(touches.route(2, true, false, 6.0, 6.0))
+    }
+
+    @Test
+    fun labelFontSizeIgnoresTheSystemFontScale() {
+        for (fontScale in listOf(1f, 1.3f, 2f)) {
+            val density = Density(density = 2.75f, fontScale = fontScale)
+            for (side in listOf(10.0, 50.0, 100.0)) {
+                val size = SurfaceMetrics.labelFontSize(side, density)
+                val dp = with(density) { size.toDp().value }
+                assertEquals("side $side at font scale $fontScale", SurfaceMetrics.labelSize(side), dp.toDouble(), 0.05)
+            }
+        }
+        assertEquals(20f, SurfaceMetrics.labelFontSize(100.0, Density(3f, 1f)).value, 1e-4f)
     }
 }

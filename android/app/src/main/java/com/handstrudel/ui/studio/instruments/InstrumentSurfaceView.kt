@@ -55,7 +55,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.handstrudel.instruments.InstrumentLayout
 import com.handstrudel.instruments.InstrumentSurfaceGeometry
 import com.handstrudel.instruments.ZoneShape
@@ -301,7 +300,7 @@ private fun DrawScope.drawLabel(measurer: TextMeasurer, label: String, shape: Zo
     val text = measurer.measure(
         label,
         TextStyle(
-            fontSize = SurfaceMetrics.labelSize(shape.minimumSide).sp,
+            fontSize = SurfaceMetrics.labelFontSize(shape.minimumSide, this),
             fontWeight = FontWeight.Bold,
             fontFamily = StudioFonts.Rounded,
             color = Color.White,
@@ -344,23 +343,16 @@ private fun SurfaceTouchLayer(player: InstrumentSurfacePlayer, enabled: Boolean,
                                     val pointer = change.id.value
                                     val x = origin.value.left + change.position.x / density
                                     val y = origin.value.top + change.position.y / density
-                                    if (change.pressed) {
-                                        val id = touches.id(pointer)
-                                        if (id != null) {
-                                            player.move(id, x, y)
-                                        } else if (change.changedToDownIgnoreConsumed()) {
-                                            player.begin(touches.began(pointer), x, y)
-                                        }
-                                        change.consume()
-                                    } else {
-                                        touches.ended(pointer)?.let { player.end(it) }
-                                    }
+                                    touches.route(
+                                        pointer, change.pressed, change.changedToDownIgnoreConsumed(), x, y,
+                                    )?.let { player.apply(it) }
+                                    if (change.pressed) change.consume()
                                 }
                             }
                         }
                     } finally {
                         // The layer went away or play was disabled (iOS `liftAll()`).
-                        touches.liftAll().forEach { player.end(it) }
+                        touches.liftAllCalls().forEach { player.apply(it) }
                     }
                 },
             ),

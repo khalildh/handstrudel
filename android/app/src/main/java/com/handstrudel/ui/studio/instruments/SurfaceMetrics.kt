@@ -6,6 +6,9 @@ import com.handstrudel.instruments.ZoneShape
 import com.handstrudel.instruments.surface.InstrumentMusic
 import com.handstrudel.instruments.surface.InstrumentMusicContext
 import com.handstrudel.instruments.surface.InstrumentSurfacePlayer
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.dp
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -95,6 +98,14 @@ object SurfaceMetrics {
 
     /** The label's font size: a share of the zone's smaller side, between 11 and 20. */
     fun labelSize(minimumSide: Double): Double = min(20.0, max(11.0, minimumSide * 0.28))
+
+    /**
+     * [labelSize] as a font size that ignores the system font scale: iOS draws zone labels at a
+     * fixed point size (`.font(.system(size:))`, no Dynamic Type), so the label keeps fitting
+     * small zones at any font scale.
+     */
+    fun labelFontSize(minimumSide: Double, density: Density): TextUnit =
+        with(density) { labelSize(minimumSide).toFloat().dp.toSp() }
 
     /** A point at [radius] from the centre, [angle] radians clockwise from straight up (iOS `ZoneShape.point`). */
     fun wedgePoint(cx: Double, cy: Double, radius: Double, angle: Double): Pair<Double, Double> =
@@ -227,5 +238,37 @@ class SurfaceTouches {
     fun newId(): String {
         next += 1
         return "touch$next"
+    }
+
+    /** What one pointer change does to the player. */
+    sealed interface Call {
+        data class Begin(val id: String, val x: Double, val y: Double) : Call
+        data class Move(val id: String, val x: Double, val y: Double) : Call
+        data class End(val id: String) : Call
+    }
+
+    /**
+     * The touch layer's rule for one pointer change, in play coordinates (iOS `touchesBegan`,
+     * `touchesMoved`, `touchesEnded`/`touchesCancelled`). A finger begins a contact only when it
+     * lands ([changedToDown]); a pressed finger that is already a contact moves it; a pressed
+     * finger that is not one (it landed while play was off) does nothing, as iOS ignores
+     * moves of touches it never began; a lifted or cancelled finger ends its contact.
+     */
+    fun route(pointer: Long, pressed: Boolean, changedToDown: Boolean, x: Double, y: Double): Call? {
+        if (!pressed) return ended(pointer)?.let { Call.End(it) }
+        id(pointer)?.let { return Call.Move(it, x, y) }
+        return if (changedToDown) Call.Begin(began(pointer), x, y) else null
+    }
+
+    /** iOS `liftAll()` as calls: every contact ends (the layer was disabled or went away). */
+    fun liftAllCalls(): List<Call> = liftAll().map { Call.End(it) }
+}
+
+/** Applies a [SurfaceTouches.Call] to the player. */
+fun InstrumentSurfacePlayer.apply(call: SurfaceTouches.Call) {
+    when (call) {
+        is SurfaceTouches.Call.Begin -> begin(call.id, call.x, call.y)
+        is SurfaceTouches.Call.Move -> move(call.id, call.x, call.y)
+        is SurfaceTouches.Call.End -> end(call.id)
     }
 }
