@@ -161,13 +161,16 @@ struct CommentsView: View {
                 .accessibilityLabel("Manage comments")
                 .disabled(busy)
             }
-            Button { if let onClose { onClose() } else { dismiss() } } label: {
-                Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
-                    .frame(width: 44, height: 44)
-                    .background(palette.surface, in: Circle())
+            // In the feed's column its own header has the button that hides it.
+            if onClose == nil {
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 13, weight: .semibold))
+                        .frame(width: 44, height: 44)
+                        .background(palette.surface, in: Circle())
+                }
+                .accessibilityLabel("Close comments")
+                .disabled(busy)
             }
-            .accessibilityLabel("Close comments")
-            .disabled(busy)
         }
         .padding(.horizontal, 18)
         .padding(.top, 16)

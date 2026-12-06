@@ -264,9 +264,9 @@ struct FeedView<Navigation: View>: View {
         }
         .overlay(alignment: .trailing) {
             if isActive, let state = visibleInspector {
+                // Inside the safe area, so its header clears the status bar; its background reaches the edges.
                 inspectorColumn(state)
                     .frame(width: LayoutMetrics.sidePanelWidth)
-                    .ignoresSafeArea(.container, edges: [.top, .bottom])
                     .transition(.move(edge: .trailing))
             }
         }

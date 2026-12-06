@@ -17,12 +17,30 @@ extension ScreenshotSuite {
         return expect(app.staticTexts["Evening loop"].firstMatch, "the first clip", timeout: 12, file: file, line: line)
     }
 
+    /// The first match that can be tapped where it is: the control of the clip on screen, not of a cell the
+    /// feed keeps off screen (tapping that one would scroll the feed to it first).
+    func onScreen(_ query: XCUIElementQuery, _ what: String, timeout: TimeInterval = 8,
+                  file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if let match = query.allElementsBoundByIndex.first(where: { $0.exists && $0.isHittable }) { return match }
+            Thread.sleep(forTimeInterval: 0.3)
+        } while Date() < deadline
+        XCTFail("\(what) was not on screen", file: file, line: line)
+        return nil
+    }
+
+    func onScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
+        onScreen(app.descendants(matching: .any).matching(identifier: identifier), identifier, file: file, line: line)
+    }
+
     /// The sound page of the playing clip: a column beside the clip in wide windows, a sheet otherwise.
     func test43_FeedSound() throws {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
-        guard tap(element("feed-sound-options"), "feed-sound-options") else { return }
+        guard let sound = onScreen("feed-sound-options") else { return }
+        sound.tap()
         guard expect(app.navigationBars["Sound"], "the sound page") else { return }
         shot("Feed-Sound", settle: 1.5)
     }
@@ -32,7 +50,9 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
-        guard tap(app.buttons["@loopmaker"].firstMatch, "the creator's name") else { return }
+        let names = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "@"))
+        guard let name = onScreen(names, "the creator's name") else { return }
+        name.tap()
         guard expect(app.navigationBars["Creator"], "the creator profile", timeout: 10) else { return }
         shot("Feed-Creator", settle: 1.5)
     }
@@ -42,7 +62,8 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
-        guard tap(element("feed-share"), "feed-share") else { return }
+        guard let share = onScreen("feed-share") else { return }
+        share.tap()
         if app.buttons["Challenge a friend"].waitForExistence(timeout: 1.5) {
             // The Share button is a menu when the clip can be challenged; its item comes after the rail's button.
             let items = app.buttons.matching(NSPredicate(format: "label == %@", "Share video"))
@@ -56,7 +77,8 @@ extension ScreenshotSuite {
         try requireFixture()
         launch(fixture: true)
         guard openFixtureFeed() else { return }
-        guard tap(element("feed-more"), "feed-more") else { return }
+        guard let more = onScreen("feed-more") else { return }
+        more.tap()
         shot("Feed-More", settle: 1)
         // Close the menu where nothing else can be hit: the top centre of the window.
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()
@@ -114,10 +136,11 @@ extension ScreenshotSuite {
             _ = app.buttons["Sign out"].waitForExistence(timeout: 5)
         }
         shot("Account-Settings", settle: 1)
-        if !app.accountSettingsList.exists {
-            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.04)).tap()  // close the menu
+        if app.accountSettingsList.exists {
+            XCTAssertTrue(app.openAccountSetting("Blocked users", timeout: 10), "opened Blocked users")
+        } else {
+            guard tap(app.buttons["Blocked users"], "Blocked users in the open menu") else { return }
         }
-        XCTAssertTrue(app.openAccountSetting("Blocked users", timeout: 10), "opened Blocked users")
         _ = app.navigationBars.firstMatch.waitForExistence(timeout: 5)
         shot("Blocked-Users", settle: 1)
     }
