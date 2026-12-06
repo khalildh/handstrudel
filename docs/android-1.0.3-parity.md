@@ -5,6 +5,9 @@ Android base: `android/1.0.3` = `origin/android/1.0.2` merged with `origin/relea
 This document is for the Seams agent and five workstream agents: **format**, **surfaces**,
 **remote**, **sharing**, **ai**.
 
+**Status:** all five workstreams are merged into `android/1.0.3`. Section 6 says what is done,
+what is partial and what has not been verified.
+
 Path abbreviations used everywhere below:
 
 | Short | Full path |
@@ -80,6 +83,17 @@ menu behind its key; the AI generator only makes wheels; the instrument editor o
   instrument is not. So after "setup unavailable", an engine start error or a start that
   never finishes it stays set, and it plays at the start of the next session the player
   opens, whatever that session was opened for. Ported as it is (`InstrumentFlow`, 3.4).
+- "Make an instrument" → "Try <summary>" (`MakeInstrumentPanel.apply`) sets `engine.bpm` for a
+  suggested tempo. That property is display only: the engine's UI timer overwrites it with the
+  smoothed tempo (`manualBPM` or the mapped value) within 125 ms (`EngineController.swift`), so
+  the player's tempo never changes and the message still says "Applied … BPM". Android does not
+  change the tempo either (`MakeInstrumentModel.applySuggestion`). If iOS is changed to set
+  `manualBPM`, Android should call `StudioEngine.setManualBPM` at the same place.
+- "Make an instrument" panel transitions: iOS gives the panel
+  `.transition(.move(edge: .bottom).combined(with: .opacity))`, but neither the sparkles toggle
+  nor the panel's `onClose` runs inside `withAnimation`, so the transition may not animate on
+  iOS at all. Android slides the panel in, and out for its own Close and "Not now"; closing from
+  the sparkles button removes it at once. Check both on devices before changing either.
 - `InstrumentSurfaceView.drawBands` for a wedge (iOS lines 113-118) adds the first band arc,
   then `move(to:)` the point at the second band radius on the wedge's **end** edge, then
   `addArc` for the second band. SwiftUI joins the current point to the start of the new arc
@@ -596,8 +610,10 @@ where `instrumentFilesVisible = BuildConfig.DEBUG || remote key instruments.surf
 - Placement in the Play tab's mode section: in Split and Scale modes, after
   "Swap hands (right = chords)" and before "Auto-strum (re-articulate on each beat)". With a
   surface instrument, at the top of the section after the "Plays in your key…" line.
-- Debug builds only, directly after the picker in Split/Scale modes: a toggle
+- Debug builds only, directly after the picker's place, in all four chord-family modes (Chord
+  Melody, Radial, Split, Scale; iOS shows it in every mode of that section, `#if DEBUG`): a toggle
   "Make an instrument (AI)", `testTag("force-ai-instruments")` (owned by **ai**, section 1.5).
+  The sparkles button itself still shows in Scale and Split only.
 
 Remote keys: `instruments.surfaces_enabled` (bool, default **false**) gates the picker in
 release builds. Entitlement: none. Analytics: none. Backend: none.
@@ -1226,8 +1242,9 @@ Behaviour:
   Message "Saved to My instruments.". Then sync; show the sync error if there is one. A failed
   add shows the store's error (the 500 limit text).
 - Apply suggestion: key → `engine.setKey`; scale → only when it is not a Pro scale or the store
-  has Pro access; bpm → `engine.setManualBPM`. Then hide the button and show
-  "Applied <summary>.".
+  has Pro access; bpm is **not applied** (iOS sets the display-only `engine.bpm`, which the
+  engine's UI timer overwrites with the smoothed tempo within 125 ms, so the tempo never
+  changes; ported as it is, 0.3). Then hide the button and show "Applied <summary>.".
 - A generated instrument is a normal custom instrument: a take recorded on it posts it with
   `instrument_ai_generated: true`, and it shows "Made with AI" everywhere (1.4).
 
@@ -1560,7 +1577,7 @@ from `shared/instruments/fixtures/valid-scale-wheel.json` `input` with an `ai.` 
 | --- | --- |
 | `AT/ai/AIInstrumentClientTest` | The nine cases of `iOST/AIInstrumentTests.swift` that concern the client: result loads with the AI marker; music only as a suggestion; fallback result is a playable built-in and `isFallback`; each status maps to its error and message (400 three codes, 401, 422, 429, 500, missing `error`); the request carries `prompt` only for make and `prompt`, `current`, `original_prompt` for refine; signed out → `SignInRequired` with zero backend calls; transport failure → `Unreachable`; `instrument` missing and loader-rejected texts; `body` keeps unknown fields. |
 | `AT/ai/MusicSuggestionTest` | `summary` forms ("D Minor · 70 BPM", key only, bpm only), unknown key or scale ignored, `isEmpty`. |
-| `AT/ai/MakeInstrumentModelTest` | Consent gate; one request at a time; make / again / refine / new transitions; plays at once with the document built from the body; quota messages (2 left, "That was your last one today.", none above 2); error messages incl. the sign-in text; save adds once, a second save of the same spec id updates, 500-limit error shown, sync error shown, "Saved" state when an identical document is kept; suggestion applies key, scale (Pro scale only with Pro access) and BPM and hides the button; kept instruments return after a simulated reinstall through the fake `MyInstrumentsApi` (`kept locally and in account`, `stay on device when sync fails`). |
+| `AT/ai/MakeInstrumentModelTest` | Consent gate; one request at a time; make / again / refine / new transitions; plays at once with the document built from the body; quota messages (2 left, "That was your last one today.", none above 2); error messages incl. the sign-in text; save adds once, a second save of the same spec id updates, 500-limit error shown, sync error shown, "Saved" state when an identical document is kept; suggestion applies key and scale (Pro scale only with Pro access), leaves the tempo alone as iOS does (0.3), and hides the button; kept instruments return after a simulated reinstall through the fake `MyInstrumentsApi` (`kept locally and in account`, `stay on device when sync fails`). |
 | `AT/ai/AIInstrumentSettingsTest` | Remote off + release → false; remote on → true; debug override only when `debug`; consent persists. |
 
 Device checks to hand over (only against a function the owner points the build at; never
@@ -2906,3 +2923,101 @@ Use a debug build first (it shows the debug picker and the AI toggle), then repe
   loses them on iOS (0.2).
 - A "play this instrument" request whose session does not start plays in the next session
   the player opens, as on iOS (0.3). Worth a look on a device.
+
+---
+
+## 6. Status after integration (2026-12-06)
+
+`android/1.0.3` holds the seams and the five workstreams, merged one at a time in this order,
+with a debug build and the full JVM suite after each merge: format (`a0fd001`), surfaces
+(`7066e68`), remote (`02e3421`), sharing (`eddcb07`), ai (`2569d2b`). No merge had a conflict.
+Version: `versionName` 1.0.3, `versionCode` 4 (1.0.2 was 3).
+
+### 6.1 Done
+
+- **#107 instrument files and the wheels (format).** Model, loader, repairs and document are
+  real; `InstrumentLibrary.install` reads the 15 bundled files at launch; the format-2 layout
+  rules (`InstrumentLayout.validated`) and the surface geometry are ported. The Rust core takes
+  the instrument's rest radius and octave band. Every fixture in `shared/instruments/fixtures`
+  passes, through the loader and through the catalogue.
+- **#122 surfaces (surfaces).** Renderer, touch and hand routing, the surface player and the
+  engine sink; the Play tab picker (debug builds always, release builds behind
+  `instruments.surfaces_enabled`).
+- **#114 remote config, update gate, store copy, catalogue (remote).** The resolver passes
+  `shared/remote-config/fixtures`; values are cached and published to `RemoteKeys` at launch;
+  the update banner and blocker open the Play listing; `feed.enabled`, `feed.page_size` and the
+  Pro card copy are read; the catalogue is checked and published to `InstalledInstruments`.
+- **#121 instruments on posts, My instruments (sharing).** The take's instrument travels
+  through the draft, the composer and the uploader; the chip in the feed cell and post detail;
+  the post sheet (play, play exactly, save, remix); My instruments with sync, import and export;
+  instrument files opened from other apps.
+- **#117 Make an instrument (ai).** Client, panel, consent, make, again, refine, new, save to My
+  instruments, suggestions, the sparkles button and the debug toggle.
+
+Seams checked after the merge (each has exactly one real implementation and every caller
+reaches it): `InstrumentLibrary` (format, from `InstrumentsLaunch`);
+`InstalledInstruments.setCatalog` (remote, `RemoteContent`) and `setMine` (sharing,
+`SharingServices`); `RemoteKeys.publish` and `setLaunchFeedPageSize` (remote);
+`MyInstrumentsApi.current` and `LinkHooks.instrumentFile` (sharing, `SharingServices`);
+`engine.playInstrument` (format, `HandStrudelEngine` through `EngineInstruments`), called from
+`InstrumentFlow` (posts, My instruments, opened files), the picker (bundled, catalogue and My
+instruments entries) and the AI panel; `engine.instrumentForPosting` read by capture and
+`VideoPostFields.attach` in the uploader; `SharingSlots`, `RemoteSlots`, `InstrumentSlots` and
+`AiSlots`, each slot called from exactly one frozen screen. The four 1.0.3 launch hooks run
+after the five 1.0.2 hooks in `AppServices`, which are unchanged, and the 1.0.2
+`LinkHooks.inviteCapture` still has its one writer (growth).
+
+Requests left by the workstreams and how they were settled:
+
+- remote: four format-2 fixtures were exempted in `InstrumentCatalogTest` until format's
+  validator landed. With format merged every fixture meets its `expect`; the exemption is gone.
+- remote: `InstrumentLibrary.install` and `InstrumentLayout.validated` were stubs on its base.
+  Both are real after the format merge.
+- ai: the debug "Make an instrument (AI)" toggle is in all four chord-family modes, as on iOS;
+  1.2 now says so. The sparkles button stays Scale and Split only.
+- ai: "Try <summary>" does not change the tempo, as on iOS; 1.5 and the test table now say so
+  and 0.3 records the iOS oddity. Owner decision: if iOS is changed to set `manualBPM`, Android
+  calls `setManualBPM` at the same place.
+- surfaces: the jam session and event loop forwarding of iOS `EngineInstrumentSink` has nothing
+  to forward to on Android (no jam session, loops are captured audio). The `TODO` became a plain
+  note in `EngineInstrumentSink.kt`.
+- No `TODO(` marker from this round is left in `android/`.
+
+### 6.2 Partial or different from iOS (reported, not changed)
+
+- ai-3: the panel slides out for its own Close and "Not now"; closing it from the sparkles
+  button, or when it stops being allowed (recording starts, mode changes), removes it at once,
+  and the bottom controls return after the slide, not with it. iOS may not animate either case
+  (0.3). `Stage.kt` was not changed; decide after seeing both on devices.
+- surfaces-1: iOS draws a stray dashed chord across every banded wedge between its two band
+  arcs (0.3; the fix belongs to iOS). Android draws the same until iOS changes.
+- surfaces-3: `EngineInstrumentSink.EngineOutput` (the real engine wiring) has no JVM test; it
+  needs a Context and the native core, and Robolectric is not a dependency. The routing rules
+  behind it are tested through a fake.
+- sharing-1: `MyInstrumentsStore.setAccount` clears the device file before the account file is
+  written, as iOS does (1.4); a crash in between can lose the moved items on both platforms.
+- format: `InstrumentLibrary.all` keeps the two code wheels when no bundled file loads, where
+  iOS is empty (0.2). Owner decision.
+- The differences listed in 0.2 (play buttons only where a start handoff exists, lenient draft
+  decoding, typed feed columns, the import error text, the Play update target).
+- `instrument_generation_limit` ignores `android` rows; set the daily limits with platform
+  `all` (0.3, `docs/android-play-release.md` section 11).
+
+### 6.3 Not verified (no device or emulator here)
+
+Verification was: it compiles (debug, release with R8 and lintVital, the instrumented test
+APK), every JVM unit test passes, `cargo test` passes in `core/`, and the code was read against
+the Swift. Nothing ran on a phone. Before release, run section 5.3 in order, in particular:
+
+- the built-in Scale and Split wheels side by side with a 1.0.2 build, by touch and by hand,
+  and the native core change on a real device;
+- all 12 starter surfaces by touch and by hand, TalkBack on wheels and surfaces, haptics,
+  SoundFont and synth output, recording a take on a surface;
+- the update banner and blocker, `feed.enabled`, `feed.page_size` after a relaunch, the Pro
+  copy, catalogue publish and unpublish, offline and unconfigured builds;
+- the chip, post sheet, remix editor, My instruments (sync on a real backend, two devices,
+  sign-in adopting signed-out items), import from the document picker, export through the
+  share sheet, opening a file from a file manager or chat app;
+- the AI panel against a function the owner points a build at (never production before the
+  evals): consent, make, refine, save and its sync, quota and error messages, the keyboard.
+

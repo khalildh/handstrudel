@@ -19,9 +19,9 @@ import com.handstrudel.models.midiNoteName
 // Not on Android: iOS also forwards every note and hit to the jam session (`holdJamVoice`,
 // `releaseJamVoice`, `shareJamNotes`, `jamSession.sendEvent`) and to the loop recorder
 // (`loopRecorder.recordEvent`). The Android engine has neither (1.0.2: no SharePlay equivalent,
-// loops are captured audio), so there is nothing to forward to.
-// TODO(surfaces): forward notes, one-shots and drum hits to a jam session and an event loop
-// recorder if the Android engine ever gets them (iOS `EngineInstrumentSink`).
+// loops are captured audio), so there is nothing to forward to. If the Android engine ever gets
+// a jam session or an event loop recorder, forward notes, one-shots and drum hits here as iOS
+// `EngineInstrumentSink` does (recorded in docs/android-1.0.3-parity.md, section 6).
 //
 // Notes reach the take's note capture ("Learn to play") the way wheel notes do: the sampler and
 // the synth report every note they sound to `engine.noteCapture` themselves.

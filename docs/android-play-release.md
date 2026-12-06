@@ -1,7 +1,8 @@
 # Android: Google Play release checklist (owner)
 
 The code side of Play's technical requirements is done (target API 36, 16 KB pages,
-`versionName` 1.0.2 / `versionCode` 3, `:app:bundleRelease` builds an `.aab`). Everything
+`versionName` 1.0.3 / `versionCode` 4, `:app:bundleRelease` builds an `.aab`; 1.0.2 was
+`versionCode` 3). Everything
 below needs the owner's accounts and keys, so no agent does it. Never commit a keystore,
 password or service-account JSON (`*.jks` and `*.keystore` are gitignored).
 
@@ -9,6 +10,12 @@ New for 1.0.2: the HandStrudel+ products and the RevenueCat changes (section 4),
 link (section 6), push notifications through Firebase (section 8), and the backend steps
 (section 9). Section 10 puts all of it in order. Nothing in 1.0.2 has been run on a device
 yet; `docs/android-1.0.2-parity.md` section 6 says what is done and what is not.
+
+New for 1.0.3: instrument files and the instrument picker, remote config with an update gate,
+instruments on posts and My instruments, and "Make an instrument" (AI). Section 11 lists the
+owner steps (backend, remote config rows for Android, the AI secrets and switches, Play forms
+and listing); section 12 puts them in order. `docs/android-1.0.3-parity.md` section 6 says what
+is done and what is not. Nothing in 1.0.3 has been run on a device yet.
 
 ## 1. Upload key and Play App Signing
 
@@ -308,3 +315,64 @@ cannot be read (`docs/android-push-diagnostics.md` section 4).
    1.0.2), section 4 step 6 of this file (store) and `docs/android-push-diagnostics.md`
    section 6 (push and crash reports). None of them has been run.
 9. Play forms and the privacy page: section 2. Closed test: section 3.
+
+## 11. Backend, remote config and store changes for 1.0.3
+
+The backend is shared with iOS 1.0.3. If iOS 1.0.3 is live, steps 1 and 2 are done. Android
+1.0.3 adds no migration and no Edge Function.
+
+1. Migrations `20261122000000_remote_config`, `20261123010000_ai_instruments` and
+   `20261123020000_post_instruments` are live. Without them the app still runs: remote config
+   fetches fail and the defaults stay, feed rows have no instrument columns (no chips), uploads
+   ignore the instrument fields, and My instruments stays on the device (the screen says the
+   instruments are safe on this device).
+2. The Edge Function `generate-instrument` is deployed and `publish-upload` is redeployed.
+3. AI instrument secrets (Supabase Edge Function secrets): `ANTHROPIC_API_KEY` (required for
+   the function to answer), `ANTHROPIC_INSTRUMENT_MODEL` (optional) and `REVENUECAT_SECRET_KEY`
+   (so Pro and Plus buyers, Android ones included, get their limits; without it everyone gets
+   the free limit). The Android products must be in the same RevenueCat project with the
+   entitlements `pro` and `plus_features` (section 4).
+4. Before turning AI instruments on for Android: run the real-model evals in
+   `docs/ai-instruments.md` and play a few results on an Android phone.
+5. Remote config rows. None are needed to ship: with no rows Android 1.0.3 behaves like 1.0.2
+   plus instruments on posts and My instruments (no picker in release builds, no AI button,
+   no update prompt). Write rows with
+   `node scripts/remote-config.mjs set <key> <json-value> --platform android [--min 1.0.3] [--rollout N] --prod`
+   and check them with `node scripts/remote-config.mjs preview --version 1.0.3 --platform android`.
+
+   | Key | For Android |
+   | --- | --- |
+   | `update.minimum_version`, `update.recommended_version` | Always `--platform android`, and only after that version is live on Google Play. A row with platform `all` also prompts or blocks iOS. Android 1.0.2 and older never read remote config, so they cannot be prompted. |
+   | `update.message` | Optional text for the banner and the blocking screen. |
+   | `update.app_store_url` | No effect on Android: the Update buttons open the Play listing of the installed package (`com.handstrudel.app`). |
+   | `instruments.surfaces_enabled` | `true --platform android` only after every starter surface was played with hands and touch on a phone. Debug builds always show the picker. |
+   | `ai_instruments.enabled` | `true --platform android` only after steps 3 and 4 and the Data safety update below. |
+   | `ai_instruments.daily_limit_free`, `_pro`, `_plus` | Use platform `all`. The SQL (`instrument_generation_limit`) reads only `all` and `ios` rows, so an `android` row has no effect. |
+   | `feed.enabled`, `feed.page_size`, `store.pro_title`, `store.pro_features`, `store.pro_note`, `instruments.remote_enabled` | Optional. `feed.page_size` takes effect at the next launch. |
+
+   Catalogue instruments: `node scripts/remote-config.mjs publish-instrument <file.json> [--platform android|all] --min 1.0.3 --prod`.
+6. Play Console:
+   * **Data safety**, before `ai_instruments.enabled` goes on: the words a player types into
+     "Make an instrument" are sent to a third party (Anthropic) to design the instrument and
+     are stored with the account; instruments a player saves to My instruments are stored with
+     the account. Also check that Play's AI-generated content rules are met by the existing
+     report and block flows on posts (generated instruments are labelled "Made with AI").
+   * **Privacy policy**: add the same two points.
+   * **Store listing** text and screenshots, if instruments are advertised; release notes.
+   * Check that the Play listing's package is `com.handstrudel.app`: the Update buttons open the
+     listing of the installed package (`market://details?id=…`, then the web listing).
+7. Keep `mapping.txt` for the release as `mapping-1.0.3-4.txt` (section 9).
+
+## 12. Order of work for 1.0.3
+
+1. Everything in section 10 that is not done yet (1.0.3 is the first Play release if 1.0.2 was
+   never uploaded; then upload 1.0.3 with `versionCode` 4 directly).
+2. Backend: section 11, steps 1 and 2.
+3. Build `:app:bundleRelease` with every property in `~/.gradle/gradle.properties`, keep its
+   `mapping.txt`, upload to internal testing and install from Play.
+4. Device checks: `docs/android-1.0.3-parity.md` section 5.3, in order (built-in wheels
+   against a 1.0.2 build first). None of them has been run.
+5. Remote config, only when wanted: the surfaces picker, the catalogue, then the update rows
+   once a newer version is live on Play (section 11, step 5).
+6. AI instruments, only when wanted: section 11, steps 3 and 4, the Data safety and privacy
+   changes (step 6), then `node scripts/remote-config.mjs set ai_instruments.enabled true --platform android --prod`.
