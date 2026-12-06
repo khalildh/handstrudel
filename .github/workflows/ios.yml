@@ -2,7 +2,10 @@ name: iOS CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - "release/**"
+      - "ipad/**"
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
@@ -10,6 +13,11 @@ on:
     paths:
       - "ios/**"
       - ".github/workflows/ios.yml"
+
+# A newer push to the same branch (or pull request) replaces the run in progress.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 # Keep the simulator gate independent of Supabase, RevenueCat, a camera, or an Apple ID.
 jobs:
