@@ -73,7 +73,8 @@ again at the next launch) and Android diagnostics rows are rejected and dropped.
 
   "Asked" is remembered only once the user answered the prompt, as on iOS. A prompt that could
   not be shown (the app was closed during the 0.8 s, or another permission prompt was open)
-  does not count, so the next post or follow asks. The answer is kept in
+  does not count, and nothing is requested when the user has left the app by then; the next
+  post or follow asks. The answer is kept in
   `no_backup/push-state.json`, which Android's backup and device transfer leave out: a
   reinstall or a new phone starts without the permission and is asked again.
 * **Token.** Registered with `register_device_token(p_token, 'production', 'android')` for the
@@ -197,11 +198,9 @@ Nothing in this list could be checked without a device and a Firebase project.
    row, no `at …` line contains `~~` or `/data/user/`.
 9. A release (minified) build: provoke or wait for a crash, then check that `retrace` with
    that build's `mapping.txt` gives readable frames.
-10. Android 13+, fresh install: publish a first post and swipe the app away from Recents
-    within the 0.8 s, before the prompt. Open it again and follow someone: the prompt appears
-    now. (Also worth a look, and not predictable from the code: pressing Home instead. If the
-    system refuses to show the prompt over the home screen it reports a refusal, which the app
-    cannot tell from the user's own "Don't allow".)
+10. Android 13+, fresh install: publish a first post and press Home within the 0.8 s, before
+    the prompt. No prompt appears over the home screen. Open the app again and follow someone:
+    the prompt appears now. The same with the app swiped away from Recents instead of Home.
 11. Android 13+: allow the prompt, uninstall, install again with the Google backup restored
     (or move to another phone), sign in and publish or follow: the prompt appears again, and
     Account → Notifications offers "Turn on notifications" before that.

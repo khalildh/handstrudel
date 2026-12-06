@@ -59,9 +59,12 @@ class FcmPushRegistrarTest {
         var answer = PushPermissionAnswer.GRANTED
         /** True: the dialog stays on screen until [answerPrompt], as it does on a device. */
         var holdsPrompt = false
+        /** False: the player went to the home screen or another app. */
+        var onScreen = true
         private var open: ((PushPermissionAnswer) -> Unit)? = null
 
         override fun notificationsEnabled() = enabled
+        override fun appOnScreen() = onScreen
         override fun requestPermission(onResult: (PushPermissionAnswer) -> Unit) {
             prompts++
             if (holdsPrompt && answer != PushPermissionAnswer.NOT_SHOWN) open = onResult else deliver(onResult)
@@ -255,6 +258,45 @@ class FcmPushRegistrarTest {
         push.askAfterMilestone()
         advanceUntilIdle()
         assertEquals("answered: never again", 2, system.prompts)
+    }
+
+    @Test fun aMilestoneIsNotAskedAboutOnceThePlayerHasLeftTheApp() = runTest {
+        // A post goes out and the player presses Home within the pause. A dialog requested now
+        // would not be shown over the home screen, and the system's "no" would count as theirs.
+        val system = Device(enabled = false).apply { answer = PushPermissionAnswer.DENIED }
+        val push = registrar(system)
+        push.accountChanged(alice)
+        advanceUntilIdle()
+        push.askAfterMilestone()
+        advanceTimeBy(FcmPushRegistrar.ASK_DELAY_MS - 1)
+        runCurrent()
+        system.onScreen = false
+        advanceUntilIdle()
+        assertEquals("nothing was requested", 0, system.prompts)
+        assertNull(flags.getString(FcmPushRegistrar.ASKED_KEY))
+        assertEquals(PushAuthorization.NOT_ASKED, push.authorization.value)
+
+        // Back in the app, the next post or follow asks.
+        system.onScreen = true
+        system.answer = PushPermissionAnswer.GRANTED
+        push.askAfterMilestone()
+        advanceUntilIdle()
+        assertEquals(1, system.prompts)
+        assertEquals("true", flags.getString(FcmPushRegistrar.ASKED_KEY))
+        assertEquals(PushAuthorization.ON, push.authorization.value)
+    }
+
+    @Test fun theSettingsButtonDoesNotDependOnWhatTheSystemSaysIsOnScreen() = runTest {
+        // The button is pressed in the app, so it always asks; only the milestone, which
+        // fires after a pause, checks.
+        val system = Device(enabled = false).apply { onScreen = false }
+        val push = registrar(system)
+        push.accountChanged(alice)
+        advanceUntilIdle()
+        push.requestPermission()
+        advanceUntilIdle()
+        assertEquals(1, system.prompts)
+        assertEquals(PushAuthorization.ON, push.authorization.value)
     }
 
     @Test fun theSettingsButtonKeepsWorkingWhenThePromptCouldNotBeShown() = runTest {

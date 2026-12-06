@@ -36,6 +36,9 @@ interface PushSystem {
 
     /** Asks for the permission and reports what came of it, exactly once. */
     fun requestPermission(onResult: (PushPermissionAnswer) -> Unit)
+
+    /** The app is what the user is looking at, so a system prompt requested now would be seen. */
+    fun appOnScreen(): Boolean
 }
 
 /** What came of asking for the notification permission. */
@@ -181,7 +184,12 @@ class FcmPushRegistrar(
         scope.launch {
             // Let the composer or follow animation finish before the system dialog appears.
             pause(ASK_DELAY_MS)
-            ask { synchronized(lock) { milestoneAsking = false } }
+            val done = { synchronized(lock) { milestoneAsking = false } }
+            // The player left the app during the wait. Android does not put a dialog over
+            // another app; a request made now can come back as a "no" nobody gave, and that
+            // would use up the one prompt. Nothing is asked, and the next milestone asks.
+            if (system.needsRuntimePermission && !system.appOnScreen()) return@launch done()
+            ask(done)
         }
     }
 

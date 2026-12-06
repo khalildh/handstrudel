@@ -1,6 +1,7 @@
 package com.handstrudel.push
 
 import android.Manifest
+import android.app.ActivityManager
 import android.app.NotificationManager
 import android.content.Context
 import android.os.Build
@@ -94,5 +95,18 @@ internal class AndroidPushSystem(private val app: Context) : PushSystem {
             }
         }
         if (Looper.myLooper() == Looper.getMainLooper()) ask.run() else Handler(Looper.getMainLooper()).post(ask)
+    }
+
+    /**
+     * From the importance the system gives this process: "foreground" is an activity the user
+     * is interacting with, "visible" one that shows behind something else (a share sheet,
+     * another dialog). Everything else, a foreground service without a visible activity
+     * included, is off screen.
+     */
+    override fun appOnScreen(): Boolean {
+        val state = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(state)
+        return state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND ||
+            state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE
     }
 }
