@@ -1,6 +1,7 @@
 package com.handstrudel.ui.social.feed
 
 import com.handstrudel.app.Funnel
+import com.handstrudel.instruments.PlayInstrumentRequest
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.ReplyTakeRequest
@@ -21,6 +22,11 @@ sealed interface PerformanceStart {
     data class Learn(val request: LearnToPlayRequest) : PerformanceStart
     /** "Reply with a take" (#116): open the post's sound; the next take answers the post. */
     data class Reply(val request: ReplyTakeRequest) : PerformanceStart
+    /**
+     * 1.0.3 (#121): play a post's instrument, with the post's sound when the request carries
+     * one ("Play this exactly"). iOS sends `PlayInstrumentRequest` as a notification.
+     */
+    data class Instrument(val request: PlayInstrumentRequest) : PerformanceStart
 }
 
 /**
@@ -39,4 +45,5 @@ fun AppNavigator.start(start: PerformanceStart) = when (start) {
     is PerformanceStart.Preset -> trySharedSound(start.sound)
     is PerformanceStart.Learn -> learnToPlay(start.request)
     is PerformanceStart.Reply -> replyWithTake(start.request)
+    is PerformanceStart.Instrument -> playInstrument(start.request)
 }

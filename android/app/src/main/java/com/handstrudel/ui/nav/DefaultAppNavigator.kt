@@ -12,6 +12,7 @@ import com.handstrudel.app.LinkHooks
 import com.handstrudel.engine.CameraIssue
 import com.handstrudel.engine.PlayInput
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.instruments.PlayInstrumentRequest
 import com.handstrudel.models.ScaleSelection
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.SocialEntryPoints
@@ -111,6 +112,8 @@ class DefaultAppNavigator(
     internal val learn = LearnFlow(this, services, scope)
     /** Owner: growth. */
     internal val replies = ReplyFlow(this, services, scope)
+    /** 1.0.3. Owner: format. */
+    internal val instruments = InstrumentFlow(this, services, scope)
 
     /** iOS `lockedSound`: the unlock screen `StoreEntryPoints.LockedSoundPaywallHost` shows, or null. */
     val lockedSound: StateFlow<LockedSoundOffer?> get() = lockedSounds.offer
@@ -238,6 +241,24 @@ class DefaultAppNavigator(
 
     override fun replyWithTake(request: ReplyTakeRequest) = replies.start(request)
 
+    override fun playInstrument(request: PlayInstrumentRequest) = instruments.play(request)
+
+    /**
+     * 1.0.3: a normal session start (the player's own sound) that runs [onRunning] once the
+     * session is up (iOS `pendingInstrument` with no sound). The action follows the rules of
+     * [trySharedSound]'s: it is dropped when the session does not start.
+     */
+    internal fun startSession(onRunning: () -> Unit) {
+        pendingOnRunning = onRunning
+        openingSharedSound = true
+        try {
+            startSession()
+        } finally {
+            openingSharedSound = false
+        }
+        if (!_startingSession.value && !services.engine.isRunning.value) pendingOnRunning = null
+    }
+
     override fun cancelReply() = replies.cancel()
 
     /** The unlock screen closed (`StoreEntryPoints.LockedSoundPaywallHost`; iOS `resumeUnlockedSound`). */
@@ -287,6 +308,8 @@ class DefaultAppNavigator(
     }
 
     override fun openLink(url: String): Boolean {
+        // 1.0.3: an instrument file first (iOS `openSocialLink` order), then invites, then posts.
+        if (LinkHooks.instrumentFile(url)) return true
         if (LinkHooks.inviteCapture(url)) return true
         val link = PerformanceLink.parse(url) ?: return false
         openPerformance(link)

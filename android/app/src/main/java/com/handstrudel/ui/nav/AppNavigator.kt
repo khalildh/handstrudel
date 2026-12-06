@@ -3,6 +3,7 @@ package com.handstrudel.ui.nav
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.handstrudel.engine.PlayInput
+import com.handstrudel.instruments.PlayInstrumentRequest
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.LearnToPlayRequest
 import com.handstrudel.social.model.PerformanceLink
@@ -67,6 +68,15 @@ interface AppNavigator {
      * opened. True when the URL was one of ours.
      */
     fun openLink(url: String): Boolean = false
+
+    // ---- 1.0.3 (docs/android-1.0.3-parity.md 3.4). With a default, so fakes keep compiling. ----
+
+    /**
+     * iOS `openInstrument`: play this instrument on stage. With a session running it plays at
+     * once; otherwise a session is opened (with the request's sound, if it has one) and the
+     * instrument plays when that session is running. Default: nothing.
+     */
+    fun playInstrument(request: PlayInstrumentRequest) = Unit
 
     // --------------------------------------------------------------------------------------
 
