@@ -381,6 +381,8 @@ private struct ListenOffView: View {
             Button(ListenText.close, action: close)
                 .buttonStyle(StudioActionStyle())
                 .frame(maxWidth: 320)
+                // The off root has no toolbar, so this is Listen's Close.
+                .accessibilityIdentifier("listen-close")
         }
         .padding(24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

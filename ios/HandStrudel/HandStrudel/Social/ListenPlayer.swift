@@ -32,6 +32,7 @@ protocol ListenPlaybackEngine: AnyObject {
     func release()
 }
 
+@MainActor
 extension ListenPlaybackEngine {
     func release() { stop() }
 }
