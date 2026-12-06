@@ -83,7 +83,10 @@ extension ScreenshotSuite {
             if let item = candidates.first(where: {
                 !$0.frame.isEmpty && !$0.frame.contains(CGPoint(x: openerFrame.midX, y: openerFrame.midY))
             }) {
-                item.tap()
+                // A coordinate tap: a toolbar menu's item has no valid activation point while the menu animates.
+                let frame = item.frame
+                app.coordinate(withNormalizedOffset: .zero)
+                    .withOffset(CGVector(dx: frame.midX, dy: frame.midY)).tap()
                 return true
             }
             Thread.sleep(forTimeInterval: 0.25)
