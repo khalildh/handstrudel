@@ -340,3 +340,14 @@ feature switched on (the fake provider is enough).
    (four rows) scroll and nothing is cut off.
 10. Not routed: a `handstrudel://ai-songs` link opened from a browser or another app (the
     manifest is unchanged in 1.0.2); only the push opens the library.
+11. Holding the sheet while it works: during "Preparing audio…" and "Uploading…", a swipe down
+    snaps the sheet back and Back acts as Cancel (the form returns, the sheet stays); during
+    "Starting…" neither does anything; on the form and the job page Back closes the sheet. The
+    editor behind never stops taking touches.
+12. Result playback: start a version, press Home, and nothing keeps playing; a phone call pauses
+    it and it resumes afterwards with the button still offering Pause; a version that cannot be
+    played shows "Couldn't load this version" and offers Play again.
+13. Save that fails (pick a cloud provider's folder while offline, or a full card): no empty
+    file is left where you chose, and the toast says it couldn't save.
+14. The library after a font-size or language change while it is closed does not open by
+    itself; while it is open, it stays open.
