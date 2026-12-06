@@ -916,8 +916,22 @@ Decoding rules for the clients:
   make an AI song", "I'm 18 or older. Send my takes to Suno"); `links` defaults to none and a
   link without `label` or `url` is dropped; `accepted_at` may be null. `allowance` decodes only
   with `limit`, `used`, `remaining` and `resets_at` all present.
-- `copy` keys fall back one by one (2.1); `save` and `share` default to false, `vocals` to
-  false, `requires_plus` to true, `poll_seconds` to 5 when missing.
+- `copy` keys fall back one by one (2.1): a key whose value is missing, null, not a string or
+  blank uses its default and the other keys keep the server's text. `save` and `share` default
+  to false, `vocals` to false, `requires_plus` to true, `poll_seconds` to 5 when missing.
+- `style` decodes when `presets` is an array; a preset without a string `id` and `label` is
+  dropped, and a missing `text_min` or `text_max` is 3 or 120. `active_job` needs only `id`;
+  its `created_at` may be missing.
+- Arrays decode item by item everywhere: one link, preset, version or job that does not
+  decode is dropped and its neighbours are kept; it never empties the array or fails the
+  answer.
+- Job objects (4.5), in every answer: only `id` is required. A missing `status` reads as
+  `failed` (as an unknown one does, 4.1), a missing `style` or `style.label` as "Your own",
+  `provider` as `suno`, `instrumental` as true; `created_at`, `finished_at` and `source` may be
+  missing. A version needs only an integer `n`. In a `create` answer, `upload` needs `url`
+  (else there is no upload); `method` defaults to `PUT`, a header that is not a string is left
+  out and `expires_at` may be missing (the link is then not treated as expired). In a `list`
+  answer `jobs` must be an array.
 - If the function meets an unexpected error it answers the four-key object with the caller's
   `signed_in`, never an error.
 
@@ -2984,8 +2998,8 @@ are injected fakes):
 | `advance_test.ts` | every row of 6.5, including: nothing is sent unless the gate says `go`; an unknown submit is never submitted again; `not_accepted` three times fails with nothing started; `no_credit` pauses (suno only); `continue` carries state; results copied one per step by result id, in any order on later polls; a copy failure retried then partial `ready`; provider failure after one stored version → `ready`; a write refused after deletion removes the object; a failed job's prefix is deleted; no step logs a link, the state or the style text |
 | `apns_test.ts` (extended) | the two messages: title, body, link, thread id; equal to the `push_ready` and `push_failed` fixtures |
 
-New `.github/workflows/functions-tests.yml`: on pushes to `main` and `release/**` and on pull
-requests, for paths `supabase/functions/**`; Node 22 (22.18 or newer, which runs `.ts` files
+New `.github/workflows/functions-tests.yml`: on pushes to `main`, `release/**` and `android/**`
+(so the merged Android tree is tested too) and on pull requests, for paths `supabase/functions/**`; Node 22 (22.18 or newer, which runs `.ts` files
 directly); one step:
 `node --import ./supabase/functions/_shared/node-deno-test-shim.mjs --test supabase/functions/_shared/ai-songs/*_test.ts supabase/functions/_shared/apns_test.ts`.
 (`r2_test.ts` needs Deno and is in no workflow today; that does not change.)
@@ -3144,6 +3158,11 @@ Edits (keep each as small as stated):
   `.inviteRewards(auth:)`, route `handstrudel://ai-songs` in `openSocialLink`, pass `onAISongs`
 - `HandStrudel/Views/StartOverlayView.swift`: the optional fourth shortcut
 - `HandStrudel/Social/PushNotifications.swift`: accept the link
+- `HandStrudel/Social/AuthManager.swift`: one published flag, `sessionKnown`, false at launch
+  and true from the first session event (the stored session restored or found missing; at
+  once when Supabase is not configured). Only `AISongPresentation.swift` reads it, so `status`
+  is fetched and the remembered library flag applied only after sign-in state is known at
+  launch (2.2), never for a signed-out moment that is really "not restored yet"
 - the existing push test file (the two kinds)
 - `HandStrudel.xcodeproj/project.pbxproj`: the project lists files by hand; each new source
   needs its four entries (build file, file reference, group child, sources phase) with unique
@@ -3231,7 +3250,9 @@ function, secret or Suno call was touched.
    with the Android push-token and diagnostics migrations. That merge also settled
    `.github/workflows/database-tests.yml`, which both sides had changed: the push trigger keeps
    `main`, `release/**` and `android/**`, and the AI songs concurrency path and step stay. Take
-   that version when the bases meet. From then on deploy functions **only from the merged
+   that version when the bases meet. `.github/workflows/functions-tests.yml` ("Function
+   Tests") also runs on pushes to `android/**`, so the edge-function tests (including the
+   Android push tests) have run on the merged Android tree; keep that trigger. From then on deploy functions **only from the merged
    tree**, so iOS and Android pushes both know the new kinds.
 4. **Deploy the backend while it is off.** Run `supabase migration list`; if migrations with
    earlier stamps are pending, apply with `supabase db push --include-all`. Deploy `ai-songs`,
@@ -3359,7 +3380,8 @@ On `release/1.0.2-songs`:
   the contract's push fixtures.
 - `.env.example`: `SUNO_API_KEY`, `AI_SONG_WORKER_SECRET`. `supabase/README.md`: deploy steps.
 - `.github/workflows/functions-tests.yml` ("Function Tests"): runs `_shared/ai-songs/*_test.ts`
-  and `_shared/apns_test.ts` under Node 22 through `_shared/node-deno-test-shim.mjs`. The
+  and `_shared/apns_test.ts` under Node 22 through `_shared/node-deno-test-shim.mjs`, on pushes
+  to `main`, `release/**` and `android/**` that touch `supabase/functions/**` or the workflow. The
   "Database Tests" workflow now also runs on `release/**` and runs the concurrency script.
 - `src/app/privacy/page.tsx`: the AI songs section of 9.3.
 
@@ -3500,6 +3522,13 @@ allowance keep counting, then the sweep removes them. Account deletion is automa
   display these. Only for a code the app does not know does it show the server's `error`
   string (2.15, first paragraph).
 - `style.ts` treats a `preset` of `null` the same as a missing one.
+- iOS edits `Social/AuthManager.swift`, which 12.2 first did not list: the published
+  `sessionKnown` flag, read only by `Social/AISongPresentation.swift`, so the app acts on AI
+  songs only once sign-in state is known at launch (2.2).
+- The client decoding rules of 4.2 were made explicit for incomplete parts (copy key by key,
+  arrays item by item, the job, style and upload defaults) after the two apps were found to
+  differ; iOS `AISongTests.testLenientPartsMatchAndroid` and Android
+  `AISongParityTest.lenientPartsDecodeItemByItem` check the same JSON.
 - `test-support.ts` is an extra file, used only by tests.
 - `ai_song_reserve`, `ai_song_get` and `ai_song_claim` return a few more fields than 5.5's
   reference (see the note there).

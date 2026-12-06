@@ -280,7 +280,7 @@ final class AISongFakeService: AISongService {
             var sourceID: Any = NSNull()
             if let id = activeJob.source.id { sourceID = id.uuidString.lowercased() }
             object["active_job"] = ["id": activeJob.id.uuidString.lowercased(), "source_id": sourceID,
-                                    "created_at": AISongDates.string(activeJob.createdAt)] as [String: Any]
+                                    "created_at": AISongDates.string(activeJob.createdAt ?? Date())] as [String: Any]
         } else {
             object["active_job"] = NSNull()
         }
