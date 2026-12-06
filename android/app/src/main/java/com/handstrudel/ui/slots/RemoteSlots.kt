@@ -11,7 +11,6 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +31,6 @@ import com.handstrudel.ui.remote.bannerVersion
 import com.handstrudel.ui.remote.findActivity
 import com.handstrudel.ui.remote.openPlayListing
 import com.handstrudel.ui.remote.showsBlocker
-import kotlinx.coroutines.launch
 
 /**
  * The place in the app root where remote config's update gate appears (1.0.3 #114, seam G of
@@ -50,13 +48,14 @@ object RemoteSlots {
     @Composable
     fun UpdateGate(showsBanner: Boolean) {
         val context = LocalContext.current
-        val scope = rememberCoroutineScope()
         val values by RemoteKeys.values.collectAsState()
         val prefs = remember(context) { SharedPrefsStore(context.applicationContext) }
         var dismissed by remember { mutableStateOf(prefs.getString(UpdateGateCopy.DISMISSED_VERSION_KEY)) }
 
-        // iOS `.task { await refresh() }`.
-        LaunchedEffect(Unit) { RemoteContent.refreshIfNeeded() }
+        // iOS `.task { await refresh() }`. The fetch runs in the process scope, not this
+        // composition's, so disposing the composition mid-fetch does not cancel it (iOS's fetch
+        // is an unstructured Task too).
+        LaunchedEffect(Unit) { RemoteContent.requestRefresh() }
 
         // iOS `.onChange(of: scenePhase)` to `.active`: every return to the foreground. The
         // observer is told the current state while it is being added; that is the first
@@ -65,7 +64,7 @@ object RemoteSlots {
         DisposableEffect(lifecycleOwner) {
             var attached = false
             val observer = LifecycleEventObserver { _, event ->
-                if (attached && event == Lifecycle.Event.ON_START) scope.launch { RemoteContent.refreshIfNeeded() }
+                if (attached && event == Lifecycle.Event.ON_START) RemoteContent.requestRefresh()
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             attached = true

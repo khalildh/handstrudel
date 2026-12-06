@@ -3,11 +3,21 @@ package com.handstrudel.remote
 import com.handstrudel.app.InMemoryPrefsStore
 import com.handstrudel.instruments.InstalledInstruments
 import com.handstrudel.instruments.InstrumentLibrary
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -65,6 +75,50 @@ class RemoteContentTest {
         assertTrue(RemoteKeys.current.feedEnabled)
         assertFalse(RemoteKeys.current.remoteInstrumentsEnabled)
         assertTrue("switched off: nothing downloaded is installed", InstalledInstruments.catalog.value.isEmpty())
+    }
+
+    /**
+     * The update gate's composition can be disposed mid-fetch (Activity finished or recreated).
+     * The fetch belongs to the process, not to the caller: it still applies, and the next
+     * composition's request is throttled because a fetch did happen, not because one was lost.
+     */
+    @Test fun aRefreshRequestOutlivesTheCallerThatMadeIt() = runBlocking {
+        val files = RemoteContentFiles(File(directory, RemoteContentFiles.DIRECTORY))
+        val started = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        var configFetches = 0
+        val fetcher = RemoteFetcher { name, _ ->
+            when (name) {
+                RemoteRpc.APP_CONFIG -> {
+                    configFetches++
+                    started.complete(Unit)
+                    gate.await()
+                    "[" + configRow(1, "feed.enabled", false) + "]"
+                }
+                else -> "[]"
+            }
+        }
+        val config = RemoteConfig(fetcher, files, InMemoryPrefsStore(), "1.0.3", publish = RemoteContent::onValues)
+        val catalog = InstrumentCatalog(fetcher, files, "1.0.3", publish = RemoteContent::onCatalog)
+        RemoteContent.install(config, catalog)
+        val processScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        RemoteContent.setScopeForTests(processScope)
+        try {
+            var request: Job? = null
+            // Stands in for the composition's LaunchedEffect.
+            val composition = launch { request = RemoteContent.requestRefresh(); awaitCancellation() }
+            started.await()
+            composition.cancelAndJoin()
+            gate.complete(Unit)
+            request!!.join()
+            assertFalse("applied although the caller was cancelled", RemoteKeys.current.feedEnabled)
+            assertNotNull(RemoteConfig.readCache(files, "1.0.3"))
+
+            RemoteContent.requestRefresh().join()
+            assertEquals("the completed fetch throttles the next request", 1, configFetches)
+        } finally {
+            processScope.cancel()
+        }
     }
 
     @Test fun beforeLaunchRefreshingDoesNothing() = runBlocking {

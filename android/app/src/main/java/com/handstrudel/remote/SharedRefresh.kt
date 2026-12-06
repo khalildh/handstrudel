@@ -1,5 +1,6 @@
 package com.handstrudel.remote
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 
 // Owner: remote. The fetch bookkeeping iOS `RemoteConfig` and `InstrumentCatalog` each keep
@@ -8,7 +9,7 @@ import kotlinx.coroutines.CompletableDeferred
 /**
  * One refresh at a time: a caller that arrives while a fetch runs waits for that fetch instead
  * of starting another (iOS `if let inFlight { return await inFlight.value }`). The attempt time
- * is set **before** fetching, so failed fetches are throttled too.
+ * is set **before** fetching, so failed fetches are throttled too; a cancelled fetch puts it back.
  */
 internal class SharedRefresh(private val clock: () -> Long) {
     private val lock = Any()
@@ -26,18 +27,27 @@ internal class SharedRefresh(private val clock: () -> Long) {
 
     /** Runs [fetch] unless one is in flight, in which case it waits for that one. */
     suspend fun run(fetch: suspend () -> Unit) {
+        var previousAttempt: Long? = null
+        var stamp = 0L
         val (job, owner) = synchronized(lock) {
             val running = inFlight
             if (running != null) {
                 running to false
             } else {
-                lastFetchAttempt = clock()
+                previousAttempt = lastFetchAttempt
+                stamp = clock()
+                lastFetchAttempt = stamp
                 CompletableDeferred<Unit>().also { inFlight = it } to true
             }
         }
         if (!owner) return job.await()
         try {
             fetch()
+        } catch (e: CancellationException) {
+            // A cancelled fetch applied nothing, so it must not throttle the next one for 15
+            // minutes (iOS's fetch is an unstructured Task the caller's cancellation never reaches).
+            synchronized(lock) { if (lastFetchAttempt == stamp) lastFetchAttempt = previousAttempt }
+            throw e
         } finally {
             synchronized(lock) { inFlight = null }
             job.complete(Unit)
