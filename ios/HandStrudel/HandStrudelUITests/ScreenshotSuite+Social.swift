@@ -207,28 +207,18 @@ extension ScreenshotSuite {
         shot("Source-Detail", settle: 2)
     }
 
-    /// A deep-linked performance (a form sheet in regular width), then its toolbar share as a popover.
+    /// A deep-linked performance (a form sheet in regular width).
+    ///
+    /// TODO(social): shoot its toolbar share popover too. While the navigation bar's Share menu is open over the
+    /// playing clip the app never reports its animations complete, so XCTest waits a minute before every tap and the
+    /// test overruns its allowance on some devices.
     func test49_PerformanceDetail() throws {
-        // While the navigation bar's Share menu is open over the playing clip the app never reports its animations
-        // complete, so XCTest waits its full minute before each of the two menu taps: the run's maximum, not 2 min.
-        executionTimeAllowance = 180
         try requireFixture()
         launch([feedLoop], environment: ["HANDSTRUDEL_TEST_OPEN_URL": "handstrudel://watch/30000000-0000-0000-0000-000000000001"],
                fixture: true)
         guard expect(element("performance-video"), "the linked performance", timeout: 15) else { return }
+        guard expect(app.navigationBars.buttons["Share video"].firstMatch, "the toolbar's share control") else { return }
         shot("Performance-Detail", settle: 2)
-        let share = app.navigationBars.buttons["Share video"].firstMatch
-        guard tap(share, "the toolbar's share control") else { return }
-        if app.buttons["Challenge a friend"].waitForExistence(timeout: 2) {
-            guard tapMenuItem("Share video", openedFrom: share) else {
-                shot("Performance-Detail-Share", settle: 0.5)
-                return
-            }
-        }
-        let appeared = expectShareSheet()
-        shot("Performance-Detail-Share", settle: 1)
-        guard appeared else { return }
-        dismissPopoverOrSheet()
     }
 
     /// Notification settings, reached from Account settings (the gear menu, or the list in regular width).
