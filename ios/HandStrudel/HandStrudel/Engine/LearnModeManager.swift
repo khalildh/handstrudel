@@ -1,14 +1,17 @@
+import CoreGraphics
 import Foundation
 
 enum LearnLaneLayout {
     static let top = 0.15
     static let bottom = 0.20
 
-    static func cameraLane(y: Double, noteCount: Int, videoAspect: Double, viewportAspect: Double) -> Int? {
+    /// The lane under a camera `y`, through the shared projection (docs/ipad-native.md, section 2.3).
+    static func cameraLane(y: Double, noteCount: Int, videoAspect: Double, viewportAspect: Double,
+                           top: Double = LearnLaneLayout.top, bottom: Double = LearnLaneLayout.bottom) -> Int? {
         guard y.isFinite, noteCount > 0, videoAspect.isFinite, videoAspect > 0,
-              viewportAspect.isFinite, viewportAspect > 0 else { return nil }
-        let visible = min(1, videoAspect / viewportAspect)
-        let screenY = (y - (1 - visible) / 2) / visible
+              viewportAspect.isFinite, viewportAspect > 0, top + bottom < 1 else { return nil }
+        let projection = StageProjection(videoAspect: CGFloat(videoAspect), stageAspect: CGFloat(viewportAspect))
+        let screenY = Double(projection.stage(fromCamera: CGPoint(x: 0.5, y: y)).y)
         guard screenY >= top, screenY <= 1 - bottom else { return nil }
         let row = min(noteCount - 1, Int((screenY - top) / (1 - top - bottom) * Double(noteCount)))
         return noteCount - 1 - row
