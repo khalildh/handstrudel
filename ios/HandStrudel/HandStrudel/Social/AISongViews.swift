@@ -1239,14 +1239,6 @@ struct AISongJobView: View {
                 }
             }
         }
-        .confirmationDialog("Delete this AI song?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete AI song", role: .destructive) { delete() }
-        } message: {
-            Text("Its versions are removed from HandStrudel. Copies you saved or shared stay where you put them. Deleting doesn't give back the AI song it used.")
-        }
-        .confirmationDialog("Remove this from your AI songs?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { delete() }
-        }
     }
 
     private var menu: some View {
@@ -1262,6 +1254,12 @@ struct AISongJobView: View {
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("ai-song-menu")
+        // On the button that asks, so on iPad the dialog's popover points at it.
+        .confirmationDialog("Delete this AI song?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete AI song", role: .destructive) { delete() }
+        } message: {
+            Text("Its versions are removed from HandStrudel. Copies you saved or shared stay where you put them. Deleting doesn't give back the AI song it used.")
+        }
     }
 
     // MARK: Waiting
@@ -1503,6 +1501,9 @@ struct AISongJobView: View {
                 .frame(minHeight: 44)
                 .disabled(working)
                 .accessibilityIdentifier("ai-song-remove")
+                .confirmationDialog("Remove this from your AI songs?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                    Button("Remove", role: .destructive) { delete() }
+                }
         }
     }
 
@@ -1745,6 +1746,11 @@ struct AISongPrivacyView: View {
                         .frame(minHeight: 44)
                         .disabled(working || center.account == nil)
                         .accessibilityIdentifier("ai-song-withdraw")
+                        .confirmationDialog("Withdraw permission?", isPresented: $confirm, titleVisibility: .visible) {
+                            Button("Withdraw permission", role: .destructive) { withdraw() }
+                        } message: {
+                            Text("You'll be asked again before your next AI song. An AI song that hasn't been sent yet is stopped. AI songs you already made stay in your library until you delete them. Audio already sent to Suno can't be recalled.")
+                        }
                 }
                 if let error {
                     Text(error).font(.subheadline).foregroundStyle(palette.ink)
@@ -1761,11 +1767,6 @@ struct AISongPrivacyView: View {
             ToolbarItem(placement: .confirmationAction) {
                 if let onClose { Button("Done", action: onClose) }
             }
-        }
-        .confirmationDialog("Withdraw permission?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Withdraw permission", role: .destructive) { withdraw() }
-        } message: {
-            Text("You'll be asked again before your next AI song. An AI song that hasn't been sent yet is stopped. AI songs you already made stay in your library until you delete them. Audio already sent to Suno can't be recalled.")
         }
     }
 

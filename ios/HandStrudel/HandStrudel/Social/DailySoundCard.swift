@@ -24,8 +24,10 @@ struct DailySoundCard: View {
         return DailySoundCard.thumbnailCount(rowWidth: takesRowWidth)
     }
 
+    /// One rule with Music home's columns (`HomeColumns.dailyThumbnailCount`), which counts from the card's
+    /// width: the row of takes is the card less its padding.
     static func thumbnailCount(rowWidth: CGFloat) -> Int {
-        min(6, max(4, Int((rowWidth + 8) / 66)))
+        HomeColumns.dailyThumbnailCount(cardWidth: rowWidth + 32, mode: .regular)
     }
 
     private enum PerformanceAction { case sound(SoundSetup), playAlong(Video) }

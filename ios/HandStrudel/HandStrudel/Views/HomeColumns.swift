@@ -69,8 +69,7 @@ struct HomeColumns: Equatable {
         return fit >= 2 ? 2 : 1
     }
 
-    // TODO(social): call this from `DailySoundCard` (it still shows `prefix(4)`) with the card's measured width,
-    // as section 3.1 and the seam of section 5.2 ask; home cannot edit `Social/`.
+    // `DailySoundCard.thumbnailCount(rowWidth:)` counts through this (docs/ipad-native.md, sections 3.1 and 5.2).
     /// The thumbnails "Today's sound" shows. Compact keeps today's four; a wider card shows up to six.
     static func dailyThumbnailCount(cardWidth: CGFloat, mode: LayoutMode) -> Int {
         guard mode != .compact, cardWidth.isFinite else { return 4 }
