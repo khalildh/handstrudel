@@ -39,6 +39,11 @@ import org.junit.runner.RunWith
  * No Firebase project is needed: nothing here talks to FCM.
  *
  * Run: ./gradlew :app:connectedDebugAndroidTest
+ *
+ * TODO(store): add `androidTestImplementation("androidx.compose.ui:ui-test-junit4")` and
+ * `debugImplementation("androidx.compose.ui:ui-test-manifest")` to `android/app/build.gradle.kts`,
+ * so the Notifications sheet (`ui/settings/NotificationSettingsScreen.kt`) can get a UI test
+ * here. Without a Compose test dependency it has none.
  */
 @RunWith(AndroidJUnit4::class)
 class PushNotificationsInstrumentedTest {
