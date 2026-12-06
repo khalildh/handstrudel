@@ -74,10 +74,26 @@ struct StoreView: View {
         }
     }
 
-    /// Regular width with room for both: the two plans side by side.
-    private var cardsSideBySide: Bool {
-        layout.isRegular && contentWidth >= 500
+    /// How the offer cards and the HandStrudel+ plan tiles are arranged in a content column this wide.
+    /// Pure, so it can be tested.
+    struct CardArrangement: Equatable {
+        /// Pro and HandStrudel+ side by side (regular width with at least 500 pt), else stacked.
+        var sideBySide: Bool
+        /// The monthly and yearly tiles stacked inside a side-by-side card narrower than 640 pt.
+        var stackedPlanTiles: Bool
+
+        static func make(contentWidth: CGFloat, isRegular: Bool) -> CardArrangement {
+            let sideBySide = isRegular && contentWidth >= 500
+            return CardArrangement(sideBySide: sideBySide, stackedPlanTiles: sideBySide && contentWidth < 640)
+        }
     }
+
+    private var arrangement: CardArrangement {
+        CardArrangement.make(contentWidth: contentWidth, isRegular: layout.isRegular)
+    }
+
+    /// Regular width with room for both: the two plans side by side.
+    private var cardsSideBySide: Bool { arrangement.sideBySide }
 
     /// Lead with what the player came for, or the plan they're on.
     @ViewBuilder
@@ -219,7 +235,7 @@ struct StoreView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("store-plus-pro-note")
                 }
-                let tiles = cardsSideBySide && contentWidth < 640
+                let tiles = arrangement.stackedPlanTiles
                     ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
                 tiles {
                     planTile(.yearly, product: yearly, badge: savings(monthly: monthly, yearly: yearly))

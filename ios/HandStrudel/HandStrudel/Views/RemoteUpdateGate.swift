@@ -21,10 +21,13 @@ private struct RemoteUpdatesModifier: ViewModifier {
         content
             .overlay(alignment: .top) {
                 if showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version {
+                    // Regular width: centred over the content area beside the navigation rail, as the draft
+                    // notice is (the banner is only shown while no session runs, so the rail is on screen).
                     UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
                         .frame(maxWidth: layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
+                        .padding(.leading, layout.isRegular ? LayoutMetrics.navRailWidth : 0)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }
