@@ -3,8 +3,10 @@ package com.handstrudel.engine.modes
 import com.handstrudel.engine.HandStrudelEngine
 import com.handstrudel.engine.HandsState
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.engine.instruments.WheelManagerPreparer
+import com.handstrudel.engine.instruments.WheelManagerRules
+import com.handstrudel.engine.instruments.WheelManagerSink
 import com.handstrudel.instruments.InstrumentSpec
-import com.handstrudel.instruments.InstrumentWheelGeometry
 import com.handstrudel.instruments.WheelRules
 import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
@@ -12,6 +14,7 @@ import com.handstrudel.models.NoteCaptureRole
 import com.handstrudel.models.PARAM_MAP
 import com.handstrudel.models.ScaleSelection
 import uniffi.handstrudel_core.ChordMelodyAction
+import uniffi.handstrudel_core.ChordMelodyModeManager
 import uniffi.handstrudel_core.ChordToneTables
 import uniffi.handstrudel_core.Layout
 
@@ -24,7 +27,7 @@ internal class ChordMelodyModeController : ModeController {
 
     override fun tick(engine: HandStrudelEngine) {
         val manager = engine.chordMelodyManager
-        prepareManager(engine)
+        val config = prepareManager(engine)
         val actions = manager.tick(
             engine.currentHands.core(), toneTables(engine), engine.quantizeOn,
             engine.quantize.boundaryCrossed(engine.nowSeconds()),
@@ -63,7 +66,7 @@ internal class ChordMelodyModeController : ModeController {
 
         // Melody-hand X → low-pass cutoff (timbre). The hand is chosen with the manager's swap
         // (iOS 1.0.3 `chordMelodyModeManager.swapHands`: the wheel instrument's chord side).
-        val melodyHand = if (engine.swapHandsOn) engine.currentHands.left else engine.currentHands.right
+        val melodyHand = if (config.swapHands) engine.currentHands.left else engine.currentHands.right
         val lpf = PARAM_MAP["lpf"]
         if (melodyHand != null && lpf != null) {
             val mapped = lpf.min + melodyHand.pinchX.coerceIn(0.0, 1.0) * (lpf.max - lpf.min)
@@ -80,46 +83,38 @@ internal class ChordMelodyModeController : ModeController {
         engine.evaluateDrumLoopsIfChanged("chordmelody")
     }
 
+    /** [WheelManagerSink] over the native manager (the only place the setters reach UniFFI). */
+    private class CoreManagerSink(val manager: ChordMelodyModeManager) : WheelManagerSink {
+        override fun setLayout(layout: WheelManagerRules.Layout) = manager.setLayout(coreLayout(layout))
+        override fun setGeometry(restRadius: Double, octaveBandRadius: Double) = manager.setGeometry(restRadius, octaveBandRadius)
+        override fun setMelodyOctaveBand(enabled: Boolean) = manager.setMelodyOctaveBand(enabled)
+        override fun setSwapHands(swap: Boolean) = manager.setSwapHands(swap)
+        override fun setAspects(videoAspect: Double, screenAspect: Double) = manager.setAspects(videoAspect, screenAspect)
+    }
+
     companion object {
-        private var preparedManager: Any? = null
-        private var preparedLayout: Any? = null
-        private var preparedSwap: Boolean? = null
-        private var preparedGeometry: InstrumentWheelGeometry? = null
-        private var preparedMelodyBand: Boolean? = null
-        private var preparedVideoAspect = Double.NaN
-        private var preparedScreenAspect = Double.NaN
+        private val preparer = WheelManagerPreparer()
+        private var sink: CoreManagerSink? = null
+
+        fun coreLayout(layout: WheelManagerRules.Layout): Layout = when (layout) {
+            WheelManagerRules.Layout.SCALE -> Layout.SCALE
+            WheelManagerRules.Layout.SPLIT -> Layout.SPLIT
+            WheelManagerRules.Layout.RADIAL -> Layout.RADIAL
+            WheelManagerRules.Layout.GRID -> Layout.GRID
+        }
 
         /**
          * iOS `configureWheelManager()`: push layout, wheel radii, note band, hand swap and
-         * aspects into the manager when they change. In Split and Scale modes the first four
-         * come from the playing instrument file (1.0.3). They are plain setters in Rust, and each
-         * Rust call costs a slow phone a noticeable slice of a frame.
+         * aspects into the manager when they change ([WheelManagerPreparer], unit-tested). In
+         * Split and Scale modes the first four come from the playing instrument file (1.0.3).
+         * Returns this tick's config, so the caller reads the swap from it instead of again.
          */
-        fun prepareManager(engine: HandStrudelEngine) {
+        fun prepareManager(engine: HandStrudelEngine): WheelManagerRules.Config {
             val manager = engine.chordMelodyManager
-            if (manager !== preparedManager) {
-                preparedManager = manager; preparedLayout = null; preparedSwap = null
-                preparedGeometry = null; preparedMelodyBand = null
-                preparedVideoAspect = Double.NaN; preparedScreenAspect = Double.NaN
-            }
+            val sink = sink?.takeIf { it.manager === manager } ?: CoreManagerSink(manager).also { sink = it }
             val config = engine.wheelManagerConfig
-            val layout = engine.layout
-            if (layout != preparedLayout) { manager.setLayout(layout); preparedLayout = layout }
-            val geometry = config.geometry
-            if (geometry != preparedGeometry) {
-                // The file's `radius` only drives drawing and touch; the hand radius stays the
-                // manager's for every wheel, as on iOS.
-                manager.setGeometry(geometry.restRadius, geometry.octaveBandRadius); preparedGeometry = geometry
-            }
-            val band = config.melodyOctaveBand
-            if (band != preparedMelodyBand) { manager.setMelodyOctaveBand(band); preparedMelodyBand = band }
-            val swap = config.swapHands
-            if (swap != preparedSwap) { manager.setSwapHands(swap); preparedSwap = swap }
-            val video = engine.handTracker.videoAspect
-            val screen = engine.screenAspect
-            if (video != preparedVideoAspect || screen != preparedScreenAspect) {
-                manager.setAspects(video, screen); preparedVideoAspect = video; preparedScreenAspect = screen
-            }
+            preparer.prepare(manager, sink, config, engine.handTracker.videoAspect, engine.screenAspect)
+            return config
         }
 
         /**
@@ -183,7 +178,7 @@ internal class ChordMelodyModeController : ModeController {
          */
         private fun melodyLaneCount(engine: HandStrudelEngine, degree: Int?, zoneDegrees: List<Int>): Int {
             val fallback = if (engine.layout == Layout.GRID) 0 else zoneDegrees.firstOrNull() ?: 0
-            return engine.wheelMelodyLanes(degree ?: fallback).size
+            return engine.wheelNoteLanes(degree ?: fallback).size
         }
 
         fun publishZones(engine: HandStrudelEngine) {

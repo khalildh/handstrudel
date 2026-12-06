@@ -19,6 +19,7 @@ import com.handstrudel.app.SharedPrefsStore
 import com.handstrudel.engine.audio.SoundFontEngine
 import com.handstrudel.engine.instruments.EngineInstrumentSink
 import com.handstrudel.engine.instruments.EngineInstruments
+import com.handstrudel.engine.instruments.WheelManagerCache
 import com.handstrudel.engine.instruments.WheelManagerRules
 import com.handstrudel.engine.loops.AudioLoopStore
 import com.handstrudel.engine.modes.ChordMelodyModeController
@@ -420,22 +421,33 @@ class HandStrudelEngine(context: Context) : StudioEngine {
         refreshChordVoicing()
     }
 
+    /** Memo of [toneRules] and [wheelManagerConfig], which the tick path reads several times a frame. */
+    private val wheelManagerCache = WheelManagerCache()
+
     /**
      * iOS `chordMelodyTones`' rules (1.0.3): in Split and Scale modes the playing instrument
      * file's (`wheelRules`), elsewhere the Split built-in's; always with the player's voicing.
      */
     internal val toneRules: WheelRules
-        get() = WheelManagerRules.toneRules(_mode.value, wheelRules, _chordVoicing.value)
+        get() = wheelManagerCache.toneRules(_mode.value, wheelInstrument, _chordVoicing.value)
 
     /** iOS `wheelChordTones(degree:)`: hand-tracked pads, accents, auto-strum and touch chords all use this. */
     override fun wheelChordTones(degree: Int): List<Int> = toneRules.chordTones(_key.value, _scale.value, degree)
 
     /**
-     * iOS `wheelMelodyLanes(degree:)`: the melody hand's notes. On the chord-tone wheels the voiced
-     * chord across three octaves; in Split and Scale modes the instrument file's `noteLanes`
-     * (1.0.3: one scale octave for the Scale wheel, as iOS `chordMelodyTones` gives the manager).
+     * iOS `wheelMelodyLanes(degree:)`: the voiced chord across three octaves (9 lanes, 12 with
+     * 7ths), deduplicated, in every mode. The Scale wheel's one scale octave is not this: it
+     * reaches the manager through [toneRules] (iOS `chordMelodyTones`), see [wheelNoteLanes].
      */
-    override fun wheelMelodyLanes(degree: Int): List<Int> = toneRules.noteLanes(_key.value, _scale.value, degree)
+    override fun wheelMelodyLanes(degree: Int): List<Int> =
+        com.handstrudel.models.wheelMelodyLanes(_key.value, _scale.value.intervals, degree, _chordVoicing.value)
+
+    /**
+     * The melody hand's lanes as the manager plays them (iOS `chordMelodyTones(...).melody`):
+     * the instrument file's `noteLanes` in Split and Scale modes (one scale octave on the Scale
+     * wheel), the voiced chord across three octaves elsewhere.
+     */
+    internal fun wheelNoteLanes(degree: Int): List<Int> = toneRules.noteLanes(_key.value, _scale.value, degree)
 
     /** iOS `wheelChordName(degree:)` (the suffix is the player's voicing's in every mode). */
     override fun wheelChordName(degree: Int): String = chordName(degree) + toneRules.chordNameSuffix
@@ -509,7 +521,7 @@ class HandStrudelEngine(context: Context) : StudioEngine {
      * instrument file.
      */
     internal val wheelManagerConfig: WheelManagerRules.Config
-        get() = WheelManagerRules.configure(_mode.value, wheelRules, _swapHands.value)
+        get() = wheelManagerCache.config(_mode.value, wheelInstrument, _swapHands.value)
 
     /** The current chord+melody layout (iOS sets `manager.layout` each tick). */
     internal val layout: CoreLayout
