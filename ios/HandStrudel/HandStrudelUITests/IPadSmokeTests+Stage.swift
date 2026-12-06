@@ -106,7 +106,7 @@ extension IPadSmokeTests {
     /// Closes a popover the way a user does, by tapping outside it: on the dismiss region iOS lays behind a
     /// popover, or else near the top centre of the window, which no stage popover covers.
     func dismissPopover() {
-        let region = app.otherElements["PopoverDismissRegion"]
+        let region = app.otherElements["PopoverDismissRegion"].firstMatch
         if region.exists {
             region.tap()
         } else {
@@ -150,6 +150,15 @@ extension IPadSmokeTests {
         return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
     }
 
+    /// Opens the first draft of the Private drafts list. The row's own hit point can fall outside the list in a
+    /// sheet, so the tap goes to the middle of its title.
+    func openFirstDraft(file: StaticString = #filePath, line: UInt = #line) {
+        let row = app.cells.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 8), "a draft in the list", file: file, line: line)
+        row.staticTexts.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(element("rename-private-draft").waitForExistence(timeout: 8), "the draft opens", file: file, line: line)
+    }
+
     /// Save to Photos waits for the take exactly as Post and Share do (`canExport`); Post is only shown when the
     /// social backend is configured.
     var exportButton: XCUIElement { app.buttons["Save to Photos"].firstMatch }
@@ -180,8 +189,8 @@ extension IPadSmokeTests {
     /// The review opens at once while the take is finishing; export waits, Rename does not. A reframe that fails
     /// twice leaves an ordinary draft holding the whole capture.
     func testFinishingTakeNeverBlocks() {
+        // Portrait: the whole iPad window is wider than 9:16, so its take is reframed too.
         startStage(["--uitest-fake-recorder", "--uitest-reframe=hold"])
-        rotate(.landscapeLeft)
         var stop = startFakeTake()
         Thread.sleep(forTimeInterval: 1)
         stop.tap()
@@ -202,20 +211,18 @@ extension IPadSmokeTests {
 
         // Fail twice: once when the take is complete, once when the draft is opened again.
         startStage(["--uitest-fake-recorder", "--uitest-reframe=fail"])
-        rotate(.landscapeLeft)
         stop = startFakeTake()
         Thread.sleep(forTimeInterval: 1)
         stop.tap()
         XCTAssertTrue(app.navigationBars["Review take"].waitForExistence(timeout: 30), "the review opens")
-        Thread.sleep(forTimeInterval: 2)
+        Thread.sleep(forTimeInterval: 1)
         app.navigationBars["Review take"].buttons["Done"].tap()
         tap("close-button")
         let drafts = element("private-drafts-button")
         XCTAssertTrue(drafts.waitForExistence(timeout: 10), "private-drafts-button")
         if !drafts.isHittable { app.swipeUp() }
         drafts.tap()
-        XCTAssertTrue(app.cells.firstMatch.waitForExistence(timeout: 8), "the draft in the list")
-        app.cells.firstMatch.tap()
+        openFirstDraft()
         XCTAssertTrue(element("finishing-take").waitForNonExistence(timeout: 30), "the draft does not stay locked")
         XCTAssertTrue(waitForEnabled(exportButton, true, timeout: 20), "export is enabled after the fallback")
         let readout = element("take-capture-readout")

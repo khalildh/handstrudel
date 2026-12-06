@@ -145,13 +145,30 @@ extension ScreenshotSuite {
     // MARK: - Recording and drafts (these leave drafts behind, so they come after the stage screens)
 
     /// A take running, with the take region and the watermark (`--uitest-fake-recorder`: ReplayKit does not record
-    /// in the simulator). Stopping it leaves a draft.
-    func test36_Recording() {
+    /// in the simulator). The take becomes a draft: then Private drafts, and the rename sheet of the draft.
+    /// One launch for the three, to keep the job inside its time limit.
+    func test36_RecordingAndDrafts() {
         launch(["--uitest-fake-recorder"])
         guard startSession(), let stop = startFakeTake() else { return }
         shot("Recording")
         stop.tap()
-        _ = app.navigationBars["Review take"].waitForExistence(timeout: 20)
+        let review = app.navigationBars["Review take"]
+        guard expect(review, "the review", timeout: 30) else { return }
+        review.buttons["Done"].tap()
+        guard tap(element("close-button"), "close-button") else { return }
+        let drafts = element("private-drafts-button")
+        guard expect(drafts, "private-drafts-button") else { return }
+        if !drafts.isHittable { app.swipeUp() }
+        drafts.tap()
+        guard expect(app.navigationBars["Private drafts"], "Private drafts") else { return }
+        let row = app.cells.firstMatch
+        guard expect(row, "a draft in the list") else { return }
+        shot("Drafts")
+        // The row's own hit point can fall outside the list in a sheet: tap the middle of its title.
+        row.staticTexts.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        guard tap(element("rename-private-draft"), "rename-private-draft") else { return }
+        guard expect(element("private-draft-name"), "the name field") else { return }
+        shot("Draft-Rename")
     }
 
     /// iPad only: the review opens at once while the take is still becoming a portrait video.
@@ -163,30 +180,8 @@ extension ScreenshotSuite {
         stop.tap()
         guard expect(element("finishing-take"), "Finishing take", timeout: 20) else { return }
         shot("Finishing-Take")
+        // Not waited for: the next launch finishes the take in the background.
         let release = element("uitest-release-reframe")
         if release.exists { release.tap() }
-        _ = element("finishing-take").waitForNonExistence(timeout: 60)
-    }
-
-    /// Private drafts with at least one take, then the rename sheet of one of them.
-    func test38_Drafts() {
-        if let fixtureDirectory {
-            // The sample take opens in the review; Done goes back to Music home with the draft kept.
-            launch(environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"])
-            if app.navigationBars["Review take"].waitForExistence(timeout: 12) { app.buttons["Done"].firstMatch.tap() }
-        } else {
-            launch()
-        }
-        let drafts = element("private-drafts-button")
-        guard expect(drafts, "private-drafts-button") else { return }
-        if !drafts.isHittable { app.swipeUp() }
-        drafts.tap()
-        guard expect(app.navigationBars["Private drafts"], "Private drafts") else { return }
-        guard expect(app.cells.firstMatch, "a draft in the list") else { return }
-        shot("Drafts")
-        app.cells.firstMatch.tap()
-        guard tap(element("rename-private-draft"), "rename-private-draft") else { return }
-        guard expect(element("private-draft-name"), "the name field") else { return }
-        shot("Draft-Rename")
     }
 }
