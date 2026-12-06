@@ -42,7 +42,7 @@ A review of the draft raised 30 issues (R-01 to R-30). What was decided for each
 
 **CI and screenshots**
 
-See the last paragraph of this section, updated after each integration push.
+At `545f1ca` (the merged head before the last polish) every job was green: Build & Test, the four screenshot passes (iPad smoke tests; 63 suite tests per pass with 0 failures, the window-size tests skip on iPhone and the 375 to 720 windows in landscape by design) and Publish screenshots, in about 70 minutes. `ci-screens/ipad-native` holds 229 images of 81 screens; every screen has an iPad image in both orientations except the window-size screens (`Stage-Scale-W*`, `W*-Music-Home`, iPad only, in the orientation they are defined for) and `Finishing-Take` (iPad only). iPhone against the baseline: no screen that is not moving changed ("iPhone screens that changed ... none"); the new screens have no baseline yet. The only merge fault CI found was a duplicate `dismissPopover()` in `IPadSmokeTests` (stage and home both added one), fixed by renaming home's. Integration also added `AI-Songs-Library` and `AI-Song` (test98) so the AI songs screens have iPad pictures. To make the new iPhone screens gating, replace `ci-screens/iphone-baseline` with a published commit of this branch (7.4) once the user has accepted them.
 
 **Checklist for a person with a real iPad, in order**
 

@@ -333,9 +333,11 @@ struct StartOverlayView: View {
     /// in the trailing column at the larger accessibility text sizes. The tiles of a row share one height.
     private var libraryTiles: some View {
         let width = columns.trailing ?? columns.leading ?? LayoutMetrics.homeTrailingColumn
-        let perRow = HomeColumns.libraryTilesPerRow(columnWidth: width,
-                                                    accessibilityText: dynamicTypeSize.isAccessibilitySize)
         let items = libraryItems
+        let fit = HomeColumns.libraryTilesPerRow(columnWidth: width,
+                                                 accessibilityText: dynamicTypeSize.isAccessibilitySize)
+        // Five tiles (with AI songs) read better as three over two than as four over one.
+        let perRow = items.count == 5 && fit == 4 ? 3 : fit
         let rows: [[LibraryItem]] = stride(from: 0, to: items.count, by: perRow).map { start in
             Array(items[start..<min(start + perRow, items.count)])
         }
