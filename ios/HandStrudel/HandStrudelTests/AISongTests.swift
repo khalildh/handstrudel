@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import XCTest
 @testable import HandStrudel
 
@@ -244,17 +245,127 @@ final class AISongTests: XCTestCase {
 
     // MARK: 2. The holder
 
-    private func makeDefaults() -> UserDefaults {
-        let name = "ai-song-tests-\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: name)!
-        defaults.removePersistentDomain(forName: name)
-        return defaults
+    /// The remembered-library store in memory: no `UserDefaults` suite (and no cfprefsd round
+    /// trips) per test.
+    private final class MemoryFlags: AISongFlagStore {
+        private var values: [String: Bool] = [:]
+        func bool(forKey defaultName: String) -> Bool { values[defaultName] ?? false }
+        func set(_ value: Bool, forKey defaultName: String) { values[defaultName] = value }
+    }
+
+    private func makeDefaults() -> AISongFlagStore { MemoryFlags() }
+
+    @MainActor
+    private func makeCenter(_ fake: AISongFakeService, defaults: AISongFlagStore? = nil,
+                            sleep: @escaping (Double) async -> Void = { _ in }) -> AISongCenter {
+        AISongCenter(service: fake, defaults: defaults ?? makeDefaults(),
+                     statusRequest: { AISongStatusRequest(build: 1, region: nil) }, sleep: sleep)
+    }
+
+    /// Lets the main actor run the tasks a call started, until `done` holds (or gives up).
+    @MainActor
+    private func settle(_ done: () -> Bool) async {
+        for _ in 0..<500 where !done() {
+            await Task.yield()
+        }
     }
 
     @MainActor
-    private func makeCenter(_ fake: AISongFakeService, defaults: UserDefaults? = nil) -> AISongCenter {
-        AISongCenter(service: fake, defaults: defaults ?? makeDefaults(),
-                     statusRequest: { AISongStatusRequest(build: 1, region: nil) }, sleep: { _ in })
+    func testRememberedLibraryIsStoredInUserDefaultsUnderTheAccountKey() {
+        let name = "ai-song-tests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let id = UUID()
+        defaults.set(true, forKey: AISongVisibility.rememberKey(id))
+        let center = makeCenter(AISongFakeService(), defaults: defaults)
+        center.pinAccount(AISongAccount(id: id, ready: true))
+        XCTAssertTrue(center.rememberedLibrary)
+    }
+
+    @MainActor
+    func testALinkOnAColdLaunchWaitsForTheAccount() async throws {
+        // The session is restored after the link arrives (docs/ai-songs.md 2.3 item 4).
+        let fake = AISongFakeService(consentAccepted: true, library: true)
+        fake.statusOverride = try status("status_signed_out_available")
+        // The 8 s wait never ends during this test.
+        let center = makeCenter(fake, sleep: { _ in try? await Task.sleep(nanoseconds: 60_000_000_000) })
+        XCTAssertFalse(center.accountKnown)
+        // A launch refresh asked as nobody, before the auth layer reported the stored session.
+        await center.refresh()
+        XCTAssertEqual(center.status?.library, false)
+
+        center.openFromLink()
+        XCTAssertFalse(center.libraryPresented, "a signed-out answer doesn't settle the link")
+        XCTAssertNil(center.linkAlert)
+
+        fake.statusOverride = nil
+        center.accountChanged(UUID(), ready: true, known: true)
+        XCTAssertNil(center.status)
+        XCTAssertFalse(center.libraryPresented)
+
+        await center.refresh()
+        XCTAssertTrue(center.libraryPresented, "the account's answer opens the library")
+        XCTAssertNil(center.linkAlert)
+    }
+
+    @MainActor
+    func testALinkWithoutAnAnswerShowsTheAlertAfterTheWait() async {
+        let fake = AISongFakeService(consentAccepted: true, library: true)
+        fake.failStatus = true
+        let center = makeCenter(fake)
+        center.accountChanged(UUID(), ready: true, known: true)
+        center.openFromLink()
+        await settle { center.linkAlert != nil }
+        XCTAssertEqual(center.linkAlert, AISongText.linkNoAnswer)
+        XCTAssertFalse(center.libraryPresented)
+    }
+
+    @MainActor
+    func testALinkOpensNothingWhenTheAccountHasNoLibrary() async {
+        let fake = AISongFakeService(consentAccepted: true, library: false)
+        let center = makeCenter(fake, sleep: { _ in try? await Task.sleep(nanoseconds: 60_000_000_000) })
+        center.pinAccount(AISongAccount(id: UUID(), ready: true))
+        await center.refresh()
+        center.openFromLink()
+        XCTAssertFalse(center.libraryPresented)
+        XCTAssertNil(center.linkAlert)
+    }
+
+    @MainActor
+    func testEditorOpenedAsksAtMostOncePerMinuteEvenWhenItFails() async {
+        let fake = AISongFakeService()
+        fake.failStatus = true
+        let center = makeCenter(fake)
+        center.pinAccount(AISongAccount(id: UUID(), ready: true))
+        center.editorOpened()
+        // One call and the three retries of 2.2.
+        await settle { fake.calls.count >= 4 }
+        XCTAssertEqual(fake.calls, ["status", "status", "status", "status"])
+        center.editorOpened()
+        center.editorOpened()
+        for _ in 0..<50 { await Task.yield() }
+        XCTAssertEqual(fake.calls.count, 4, "no new attempt within 60 s of the last one")
+    }
+
+    @MainActor
+    func testInstrumentHoldsAreCounted() {
+        let center = makeCenter(AISongFakeService())
+        var pauses = 0
+        var resumes = 0
+        center.pauseInstrument = { pauses += 1 }
+        center.resumeInstrument = { resumes += 1 }
+        // The library, then a job screen pushed from it (or the flow sheet's job screen).
+        center.holdInstrument()
+        center.holdInstrument()
+        XCTAssertEqual(pauses, 1)
+        center.releaseInstrument()
+        XCTAssertEqual(resumes, 0, "still showing an AI song screen")
+        center.releaseInstrument()
+        XCTAssertEqual(resumes, 1)
+        center.releaseInstrument()
+        XCTAssertEqual(resumes, 1, "an extra release does nothing")
+        center.holdInstrument()
+        XCTAssertEqual(pauses, 2)
     }
 
     @MainActor
@@ -334,16 +445,17 @@ final class AISongTests: XCTestCase {
     }
 
     @MainActor
-    func testEditorLatchesTheCreateRuleOnce() async {
-        // The draft button reads `showsCreate` once, in its initializer; a later answer doesn't
-        // change what an open editor shows. Here: the value the button would latch.
+    func testTheCreateRuleTheButtonLatchesFollowsTheLastAnswer() async {
+        // AISongDraftButton keeps `createRule` as its initial @State, which SwiftUI keeps for the
+        // life of the editor (a later init doesn't replace it); that part is SwiftUI's. Here: the
+        // rule the button reads, before and after the first answer.
         let fake = AISongFakeService(consentAccepted: true)
         let center = makeCenter(fake)
         center.pinAccount(AISongAccount(id: UUID(), ready: true))
-        let latched = center.showsCreate
+        XCTAssertFalse(AISongDraftButton.createRule(center), "nothing before the first answer")
+        XCTAssertEqual(fake.calls, [], "reading the rule asks nothing")
         await center.refresh()
-        XCTAssertFalse(latched)
-        XCTAssertTrue(center.showsCreate)
+        XCTAssertTrue(AISongDraftButton.createRule(center))
         XCTAssertEqual(fake.calls, ["status"])
     }
 
@@ -494,11 +606,60 @@ final class AISongTests: XCTestCase {
         }
         XCTAssertEqual(step, .consent)
         XCTAssertEqual(Set(fake.calls), ["status"], "only status before the agree button")
-        // "Not now": nothing else happens.
+
+        // The flow sheet on its consent page; "Not now" closes it and sends nothing.
+        let model = AISongFlowModel(draft: take, outputSeconds: 30, page: .consent, center: center)
         let before = fake.calls
-        XCTAssertEqual(fake.calls, before)
+        model.decline()
+        XCTAssertTrue(model.closeRequested)
+        for _ in 0..<20 { await Task.yield() }
+        XCTAssertEqual(fake.calls, before, "nothing at all after declining")
         XCTAssertFalse(fake.calls.contains("create"))
         XCTAssertFalse(fake.calls.contains("accept_terms"))
+    }
+
+    @MainActor
+    func testAgreeingRecordsConsentAndLeadsToTheCreatePage() async throws {
+        let fake = AISongFakeService(consentAccepted: false)
+        let center = makeCenter(fake)
+        center.pinAccount(AISongAccount(id: UUID(), ready: true))
+        await center.refresh()
+        let model = AISongFlowModel(draft: draft(), outputSeconds: 30, page: .consent, center: center)
+        try await model.acceptConsent(version: 1)
+        XCTAssertEqual(fake.calls, ["status", "accept_terms"])
+        await model.continueFlow()
+        XCTAssertEqual(model.page, .create)
+        XCTAssertFalse(model.closeRequested)
+        XCTAssertFalse(fake.calls.contains("create"), "agreeing sends no audio by itself")
+    }
+
+    @MainActor
+    func testTheFlowSheetFollowsTheRunnerAndAClosedSheetCancelsTheUpload() async throws {
+        let h = try Harness()
+        h.uploadDelay = 5
+        let center = makeCenter(h.fake)
+        let model = AISongFlowModel(draft: draft(), outputSeconds: 30, page: .create, center: center, runner: h.runner)
+        var changes = 0
+        let watcher = model.objectWillChange.sink { _ in changes += 1 }
+        defer { watcher.cancel() }
+        let runner = h.runner
+        let work = Task { await runner.run(h.request(), status: h.status) }
+        var waited = 0
+        while !h.fake.calls.contains("create") || runner.phase != .uploading {
+            try await Task.sleep(nanoseconds: 10_000_000)
+            waited += 1
+            if waited > 500 { break }
+        }
+        XCTAssertGreaterThan(changes, 0, "the sheet re-renders when the runner's phase changes")
+        XCTAssertTrue(model.runner.isRunning, "swipe-to-dismiss is blocked while this holds")
+        // A dismissal while uploading behaves like Cancel.
+        model.sheetDisappeared()
+        let outcome = await work.value
+        XCTAssertEqual(outcome, .cancelled)
+        XCTAssertFalse(model.isPresented)
+        XCTAssertEqual(h.deletes.count, 1)
+        XCTAssertTrue(h.fake.calls.contains("delete"))
+        XCTAssertFalse(h.fake.calls.contains("submit"))
     }
 
     // MARK: 6. Style rule (style_test.ts)
@@ -627,6 +788,9 @@ final class AISongTests: XCTestCase {
         var submitStatus: String?
         var uploadDelay: Double = 0
         var clock: [Date] = []
+        /// Runs inside the export, before `exportError` is thrown.
+        var duringExport: (() -> Void)?
+        var exportError: Error?
         let file: URL
         let sourceID = UUID()
 
@@ -638,6 +802,8 @@ final class AISongTests: XCTestCase {
         lazy var runner: AISongCreateRunner = AISongCreateRunner(AISongCreateRunner.Dependencies(
             export: { [unowned self] format in
                 exports += 1
+                duringExport?()
+                if let exportError { throw exportError }
                 return AISongExportedSource(url: file, format: format, bytes: 4_096, seconds: 8, ownsFile: false)
             },
             create: { [unowned self] request in
@@ -824,7 +990,92 @@ final class AISongTests: XCTestCase {
         XCTAssertFalse(h.fake.calls.contains("submit"))
     }
 
+    @MainActor
+    func testAnExportCutOffInTheBackgroundReadsInterrupted() async throws {
+        let h = try Harness()
+        h.exportError = AISongSourceError.unreadable
+        h.duringExport = { [unowned h] in h.runner.noteBackgrounded() }
+        let interrupted = await h.runner.run(h.request(), status: h.status)
+        XCTAssertEqual(interrupted, .error(AISongText.interrupted, code: nil))
+
+        // Without leaving the foreground the same failure means the take's audio is the problem.
+        h.duringExport = nil
+        let failed = await h.runner.run(h.request(), status: h.status)
+        XCTAssertEqual(failed, .error(AISongText.couldNotPrepare, code: nil))
+        XCTAssertEqual(h.fake.calls, [], "nothing was sent")
+    }
+
+    @MainActor
+    func testBackgroundAfterPreparingDoesNotReadInterrupted() async throws {
+        let h = try Harness()
+        h.createError = [.server(code: AISongCode.tryAgain, message: "", httpStatus: 503)]
+        // Backgrounded while idle: not an interrupted export.
+        h.runner.noteBackgrounded()
+        let outcome = await h.runner.run(h.request(), status: h.status)
+        guard case .error(let text, _) = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertNotEqual(text, AISongText.interrupted)
+    }
+
+    // MARK: 9b. Safeguards around the flow
+
+    func testAJamThatStartsBeforeCaptureMarksTheTake() throws {
+        // ContentView marks the active take whenever a jam becomes active, also while ReplayKit
+        // still waits for the screen-recording permission (isRecording is still false then).
+        XCTAssertNil(AISongEligibility.markedForJam(nil), "no take: nothing to mark")
+        let take = draft(jam: false)
+        let marked = AISongEligibility.markedForJam(take)
+        XCTAssertEqual(marked?.recordedInJam, true)
+        XCTAssertEqual(marked?.id, take.id)
+        XCTAssertNil(AISongEligibility.markedForJam(draft(jam: true)), "already marked")
+        let limits = AISongSourceLimits(format: .wav, contentType: "audio/wav", minSeconds: 6, maxSeconds: 60,
+                                        maxBytes: 12_582_912)
+        XCTAssertEqual(AISongEligibility.check(draft: try XCTUnwrap(marked), hasAudio: true, outputSeconds: 30,
+                                               limits: limits),
+                       .blocked(AISongText.jam))
+    }
+
+    @MainActor
+    func testReportNoteIsLimitedInCodePointsWithoutNUL() {
+        let emoji = String(repeating: "a", count: 299) + "👍🏽"
+        let limited = AISongReportView.limitedNote(emoji)
+        XCTAssertEqual(AISongStyleRule.codePoints(limited), 300, "the server counts code points")
+        // 300 characters of e + combining acute are 600 code points: cut to 300.
+        let combining = String(repeating: "e\u{301}", count: 300)
+        XCTAssertEqual(combining.count, 300)
+        XCTAssertEqual(AISongStyleRule.codePoints(AISongReportView.limitedNote(combining)), 300)
+        XCTAssertEqual(AISongReportView.limitedNote("a\u{0}b"), "ab")
+        XCTAssertEqual(AISongReportView.limitedNote("short note"), "short note")
+    }
+
+    func testDeletingRemovesTheDownloadedVersions() throws {
+        let id = UUID()
+        let version = AISongFiles.cacheFolder(jobID: id).appending(path: "v1.mp3")
+        try FileManager.default.createDirectory(at: version.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 1, count: 16).write(to: version)
+        AISongFiles.removeCache(jobID: id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: version.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: AISongFiles.cacheFolder(jobID: id).path))
+    }
+
     // MARK: 10. WAV export
+
+    func testWAVConversionStopsWhenCancelled() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "ai-song-wav-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let source = folder.appending(path: "take.m4a")
+        // 44.1 kHz copies chunk by chunk; 32 kHz goes through the resampler.
+        for rate in [44_100.0, 32_000.0] {
+            try AISongFakeService.writeTone(to: source, seconds: 2, aac: true, sampleRate: rate, channels: 1)
+            var checks = 0
+            XCTAssertThrowsError(try AISongSourceAudio.convertToWAV(
+                source: source, destination: folder.appending(path: "take.wav"),
+                isCancelled: { checks += 1; return checks > 1 })) { error in
+                XCTAssertTrue(error is CancellationError, "\(error)")
+            }
+            XCTAssertEqual(checks, 2, "stopped at the first chunk")
+        }
+    }
 
     private func wavHeader(_ url: URL) throws -> (format: UInt16, channels: UInt16, rate: UInt32, bits: UInt16, dataBytes: UInt32) {
         let bytes = [UInt8](try Data(contentsOf: url))
