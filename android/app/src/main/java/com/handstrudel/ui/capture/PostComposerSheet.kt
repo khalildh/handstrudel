@@ -84,7 +84,12 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
     val phase by uploader.phase.collectAsState()
     val userId by controller.auth.userId.collectAsState()
     val drafts by controller.drafts.drafts.collectAsState()
-    val submission = userId?.let { id -> drafts.firstOrNull { it.id == draft.id }?.postSubmission(id) }
+    val stored = drafts.firstOrNull { it.id == draft.id }
+    val submission = userId?.let { id -> stored?.postSubmission(id) }
+    // 1.0.2 (#104, iOS `noteTrack`): the notes as they line up with the clip being posted, read from the stored draft.
+    // Remembered per stored draft: building it trims, rescales and sorts up to 1200 captured notes, and this
+    // composable recomposes on every caption keystroke. A saved trim replaces the stored draft, which refreshes it.
+    val noteTrack = remember(stored) { stored?.postedNoteTrack }
     var caption by remember { mutableStateOf("") }
     var sharing by remember { mutableStateOf(PostSharingOptions()) }
     var commentsEnabled by remember { mutableStateOf(true) }
@@ -180,7 +185,7 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                         SwitchRow("Share playable preset", sharing.sharePlayablePreset, !locked, "post-share-preset") {
                             sharing = sharing.copy(sharePlayablePreset = it)
                         }
-                        Text(if (sharing.sharePlayablePreset) sound.presetDetails else "Your instrument settings won't be shared.",
+                        Text(sharing.presetCaption(sound, noteTrack),
                             fontSize = 12.sp, color = secondary)
                     }
                 }
@@ -215,6 +220,7 @@ internal fun PostComposerSheet(controller: CaptureControllerImpl, draft: Recordi
                             commentsEnabled = commentsEnabled,
                             backingEnabled = sharing.sharesBacking(hasAudio == true, credit),
                             replyTo = draft.replyTo.takeIf { postAsReply },
+                            noteTrack = sharing.sharedNotes(noteTrack, draft.soundSetup),
                             onLeave = onDismiss,
                         )
                     },

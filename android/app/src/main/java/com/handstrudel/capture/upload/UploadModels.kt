@@ -1,6 +1,7 @@
 package com.handstrudel.capture.upload
 
 import com.handstrudel.common.UuidSerializer
+import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.models.SoundSetupJson
 import kotlinx.serialization.KSerializer
@@ -42,6 +43,11 @@ data class VideoPostFields(
     @SerialName("source_video_id") @Serializable(with = UuidSerializer::class) val sourceVideoId: UUID? = null,
     /** 1.0.2 (#116): the post this one answers; null (omitted) for an ordinary post. */
     @SerialName("reply_to_id") @Serializable(with = UuidSerializer::class) val replyToId: UUID? = null,
+    /**
+     * 1.0.2 (#104): the notes behind "Learn to play"; null (omitted) unless the playable preset is
+     * shared. The server keeps it only when `sound_setup` is present.
+     */
+    @SerialName("note_track") val noteTrack: NoteTrack? = null,
 )
 
 /** Encodes a [SoundSetup] through [SoundSetupJson] so the server gets the iOS wire shape. */
@@ -139,6 +145,18 @@ sealed interface DraftPostUpdate {
 data class PostSharingOptions(val sharePlayablePreset: Boolean = true, val allowPlayAlong: Boolean = true) {
     fun sharedPreset(setup: SoundSetup?): SoundSetup? =
         if (sharePlayablePreset && setup != null && setup.isValid) setup else null
+
+    /** iOS `sharedNotes`: the notes behind "Learn to play" travel with the playable preset, never without it. */
+    fun sharedNotes(track: NoteTrack?, setup: SoundSetup?): NoteTrack? =
+        if (sharedPreset(setup) != null && track != null && track.isValid) track else null
+
+    /**
+     * iOS `PostComposerView`: the caption under "Share playable preset". [noteTrack] is the
+     * draft's posted note track, whether or not it ends up shared.
+     */
+    fun presetCaption(setup: SoundSetup, noteTrack: NoteTrack?): String =
+        if (sharePlayablePreset) setup.presetDetails + (if (noteTrack == null) "" else " · Learn to play")
+        else "Your instrument settings and notes won't be shared."
 
     fun sharesBacking(hasAudio: Boolean, backingCredit: Any?): Boolean =
         allowPlayAlong && canShareBacking(hasAudio, backingCredit)

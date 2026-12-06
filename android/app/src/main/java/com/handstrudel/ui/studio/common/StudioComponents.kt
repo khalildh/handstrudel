@@ -213,6 +213,15 @@ class PaywallHost internal constructor(val store: StoreGate) {
         return !store.isUnlocked(packId)
     }
 
+    /**
+     * iOS `!storeManager.isUnlocked(theme:)` (1.0.2): a hand theme is usable when it is free, its
+     * pack is unlocked, or the posting-streak loan covers it.
+     */
+    fun isThemeLocked(themeId: String, isPremium: Boolean, packId: String?): Boolean {
+        storeState // snapshot read
+        return !store.isThemeUnlocked(themeId, isPremium, packId)
+    }
+
     fun open(packId: String) {
         this.packId = packId
     }

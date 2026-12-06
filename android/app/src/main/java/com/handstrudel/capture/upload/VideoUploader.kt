@@ -6,6 +6,7 @@ import com.handstrudel.social.AccountChangedException
 import com.handstrudel.social.SupabaseFunctionsInvoker
 import com.handstrudel.social.model.BackingCredit
 import com.handstrudel.social.model.ReplyTarget
+import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.Video
 import kotlinx.coroutines.CancellationException
@@ -85,6 +86,8 @@ class VideoUploader(
         backingEnabled: Boolean,
         backingCredit: BackingCredit?,
         replyTo: ReplyTarget? = null,
+        /** 1.0.2 (#104): the posted clip's notes, already filtered by `PostSharingOptions.sharedNotes`. */
+        noteTrack: NoteTrack? = null,
         onScreeningStarted: () -> Unit = {},
     ): Boolean {
         if (isBusy) return false
@@ -119,7 +122,7 @@ class VideoUploader(
                 durationS = ready.durationSeconds, width = ready.width, height = ready.height,
                 soundSetup = soundSetup, commentsEnabled = if (commentsEnabled) null else false,
                 backingEnabled = if (backingEnabled) true else null, sourceVideoId = backingCredit?.videoId,
-                replyToId = replyTo?.videoId,
+                replyToId = replyTo?.videoId, noteTrack = noteTrack,
             )
             val pending = DraftPostSubmission.Pending(signed.id, fields)
             // Persist before submitting: even a lost HTTP response can mean the server accepted it.

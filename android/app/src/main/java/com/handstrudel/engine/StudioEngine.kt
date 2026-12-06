@@ -1,8 +1,11 @@
 package com.handstrudel.engine
 
 import android.webkit.WebView
+import com.handstrudel.engine.notes.PerformanceNoteCapture
 import com.handstrudel.models.ChordProgression
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.CustomScale
+import com.handstrudel.models.LearnSong
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.NamedSoundSetup
 import com.handstrudel.models.ScaleSelection
@@ -110,6 +113,22 @@ interface StudioEngine {
     val circleOfFifthsEnabled: StateFlow<Boolean> get() = FALSE_FLOW
     fun setCircleOfFifths(enabled: Boolean) {}
 
+    // ---- Chord voicing (1.0.2, #108) -------------------------------------------------
+    /**
+     * iOS `chordVoicing`: the voicing every wheel chord in the current mode uses (camera and
+     * touch, sound and labels). Each mode keeps its own pick; Scale defaults to 7ths, the
+     * others to triads. Triads in Learn.
+     */
+    val chordVoicing: StateFlow<ChordVoicing> get() = TRIAD_FLOW
+    /** iOS `chordVoicing` setter: the current mode's pick. Choosing the mode's default clears the override. No-op in Learn. */
+    fun setChordVoicing(voicing: ChordVoicing) {}
+    /** iOS `wheelChordTones(degree:)`: the notes of the wheel chord on [degree], voiced the player's way. */
+    fun wheelChordTones(degree: Int): List<Int> = emptyList()
+    /** iOS `wheelMelodyLanes(degree:)`: the voiced chord across three octaves (9 lanes, 12 with 7ths), deduplicated. */
+    fun wheelMelodyLanes(degree: Int): List<Int> = emptyList()
+    /** iOS `wheelChordName(degree:)`: a wheel wedge's chord name, with "⁷" when the voicing is 7ths. */
+    fun wheelChordName(degree: Int): String = ""
+
     /** Drums 1 (iOS `selectedDrumLoop`, `drumVolume`, `drumBPM`). */
     val drumTrack1: StateFlow<DrumTrackState>
     /** Drums 2 (iOS `selectedDrumLoop2`, `drumVolume2`, `drumBPM2`). */
@@ -157,6 +176,11 @@ interface StudioEngine {
     fun loadLearnSong(songId: String)
     /** iOS "Play again": reloads the same song instance (a generated practice song keeps its notes). */
     fun replayLearnSong() { learn.value.currentSongId?.let(::loadLearnSong) }
+    /**
+     * iOS `loadLearnSong(_:)` with a song that is not in the catalog (1.0.2, #104: a lesson
+     * built from a post's note track). The song sets key, scale and tempo like any other.
+     */
+    fun loadLearnSong(song: LearnSong) {}
     fun updateLearnViewport(widthPx: Float, heightPx: Float)
     fun tapLearnLane(lane: Int)
 
@@ -167,6 +191,11 @@ interface StudioEngine {
     fun splitTouchExit(touchId: String)
     fun scaleTouchEnterChord(touchId: String, wedge: Int, octave: Int)
     fun scaleTouchEnterMelody(touchId: String, lane: Int)
+    /**
+     * Scale note touch with the octave band (−1, 0, +1): iOS 1.0.2 `MelodySubzone.octave` (#106).
+     * The note is the lane's scale note shifted by `octave × 12`.
+     */
+    fun scaleTouchEnterMelody(touchId: String, lane: Int, octave: Int) = scaleTouchEnterMelody(touchId, lane)
     fun scaleTouchExit(touchId: String)
     fun radialTouchEnterChord(touchId: String, zone: Int)
     fun radialTouchEnterMelody(touchId: String, lane: Int)
@@ -210,6 +239,12 @@ interface StudioEngine {
     /** Engine tempo ×0.5 while recording at half speed. */
     fun setRecordingTempo(halfSpeed: Boolean)
     val supportsHalfSpeedRecording: Boolean
+    /**
+     * iOS `noteCapture` (1.0.2, #104): collects the notes played while a video take records.
+     * Capture calls `start()` when a take starts and `stop()` when it ends. The default is a
+     * capture nothing reports to, so a take simply has no notes.
+     */
+    val noteCapture: PerformanceNoteCapture get() = IDLE_NOTE_CAPTURE
     val isLoopRecording: StateFlow<Boolean>
     val loopCaptureBusy: StateFlow<Boolean>
     /** 0…1. */
@@ -268,6 +303,8 @@ interface StudioEngine {
         private val FALSE_FLOW: StateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false)
         private val ZERO_FLOW: StateFlow<Int> = kotlinx.coroutines.flow.MutableStateFlow(0)
         private val EMPTY_PARAMS_FLOW: StateFlow<Map<String, Double>> = kotlinx.coroutines.flow.MutableStateFlow(emptyMap())
+        private val TRIAD_FLOW: StateFlow<ChordVoicing> = kotlinx.coroutines.flow.MutableStateFlow(ChordVoicing.TRIAD)
+        private val IDLE_NOTE_CAPTURE = PerformanceNoteCapture()
     }
 }
 

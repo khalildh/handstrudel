@@ -81,6 +81,8 @@ class RecordingDrafts(private val directory: File, private val now: () -> Long =
     fun complete(draft: RecordingDraft) {
         val file = videoFile(draft.id)
         if (!file.isFile || file.length() <= 0) throw DraftException(DraftError.UNREADABLE)
+        // 1.0.2 (#104): notes are only known once capture ends; keep them with the take.
+        if (draft.capturedNotes != null) writeMetadata(draft)
         if (_drafts.value.none { it.id == draft.id }) _drafts.value = listOf(draft) + _drafts.value
     }
 

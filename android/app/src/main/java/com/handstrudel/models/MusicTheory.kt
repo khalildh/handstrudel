@@ -1,5 +1,8 @@
 package com.handstrudel.models
 
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
 /** iOS `MusicKey`. The enum names are the wire raw values (`"Db"`). */
 enum class MusicKey(val displayName: String, val semitone: Int) {
     C("C", 0), Db("Db", 1), D("D", 2), Eb("Eb", 3),
@@ -138,6 +141,48 @@ fun chordNotesWithSeventh(key: MusicKey, intervals: List<Int>, degree: Int): Lis
 
 fun chordNotesWithSeventh(key: MusicKey, scale: ScaleSelection, degree: Int): List<Int> =
     chordNotesWithSeventh(key, scale.intervals, degree)
+
+/**
+ * iOS `ChordVoicing` (1.0.2, #108): how the chord+melody wheels voice a chord. A player
+ * setting: each wheel has a default ([defaultFor]) which the player can override.
+ * [raw] is the wire and persistence value (`SoundSetup.chordVoicing`, `chordVoicingOverrides`).
+ */
+@Serializable
+enum class ChordVoicing(val raw: String) {
+    @SerialName("triad") TRIAD("triad"),
+    @SerialName("seventh") SEVENTH("seventh");
+
+    /** iOS `displayName`. */
+    val displayName: String get() = if (this == TRIAD) "Triads" else "7ths"
+
+    /** iOS `chordNameSuffix`: appended to wheel chord names so the player can see 7th voicing. */
+    val chordNameSuffix: String get() = if (this == SEVENTH) "⁷" else ""
+
+    /** iOS `notes(key:scale:degree:)`. */
+    fun notes(key: MusicKey, intervals: List<Int>, degree: Int): List<Int> = when (this) {
+        TRIAD -> chordNotes(key, intervals, degree)
+        SEVENTH -> chordNotesWithSeventh(key, intervals, degree)
+    }
+
+    fun notes(key: MusicKey, scale: ScaleSelection, degree: Int): List<Int> = notes(key, scale.intervals, degree)
+
+    companion object {
+        /** iOS `defaultFor(scaleWheel:)`: the Scale wheel plays 7ths; every other chord wheel plays triads. */
+        fun defaultFor(scaleWheel: Boolean): ChordVoicing = if (scaleWheel) SEVENTH else TRIAD
+
+        fun fromRaw(raw: String?): ChordVoicing? = entries.firstOrNull { it.raw == raw }
+    }
+}
+
+/**
+ * iOS `EngineController.wheelMelodyLanes(degree:)` as a pure function: the voiced chord across
+ * three octaves, so 7ths add the 7th to the melody too. Deduplicated because on six-note scales
+ * the 7th lands on the next octave's root.
+ */
+fun wheelMelodyLanes(key: MusicKey, intervals: List<Int>, degree: Int, voicing: ChordVoicing): List<Int> {
+    val tones = voicing.notes(key, intervals, degree)
+    return (0 until 3).flatMap { octave -> tones.map { it + octave * 12 } }.distinct().sorted()
+}
 
 /** Swift `scaleNotesOneOctave(key:scale:octave:)`. */
 fun scaleNotesOneOctave(key: MusicKey, intervals: List<Int>, octave: Int = 4): List<Int> {

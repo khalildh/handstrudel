@@ -73,12 +73,23 @@ data class ChordMelodyDisplay(
     val chordResting: Boolean = false,
     val melodyResting: Boolean = false,
     val touchedChordZones: Set<ChordSubzone> = emptySet(),
-    val touchedMelodyLanes: Set<Int> = emptySet(),
+    /**
+     * Melody lanes fingers are on, each with its octave band (iOS 1.0.2 `MelodySubzone`, #106).
+     * The octave is 0 outside Scale mode.
+     */
+    val touchedMelodyNotes: Set<MelodySubzone> = emptySet(),
     /** Scale layout: the melody hand's outer-band octave shift (−1, 0, +1). */
     val melodyOctaveShift: Int = 0,
-    /** Number of melody lanes the overlay should draw (9 for Split/Radial/Zones; the scale length for Scale). */
+    /**
+     * Number of melody lanes the overlay should draw: the voiced chord across three octaves for
+     * Split/Radial/Zones (9 with triads, 12 with 7ths, fewer when tones coincide); the scale
+     * length for Scale.
+     */
     val melodyLaneCount: Int = 9,
-)
+) {
+    /** The touched lanes whatever their octave band (layouts without bands). */
+    val touchedMelodyLanes: Set<Int> get() = touchedMelodyNotes.mapTo(LinkedHashSet()) { it.lane }
+}
 
 /** Grid and drum lane display state. */
 data class LaneDisplay(

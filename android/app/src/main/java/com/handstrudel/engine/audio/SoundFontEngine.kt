@@ -5,6 +5,8 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.handstrudel.engine.notes.PerformanceNoteCapture
+import com.handstrudel.models.NoteCaptureRole
 
 /**
  * Port of iOS `Engine/SoundFontEngine.swift` on TinySoundFont + the bundled
@@ -19,6 +21,9 @@ class SoundFontEngine(private val context: Context) {
     internal val output: NativeAudioOutput = NativeAudioOutput(nativeSampleRate(context))
 
     var onNoteStarted: (() -> Unit)? = null
+
+    /** iOS `noteCapture`: told about every note sounded, for a take's "Learn to play" notes (1.0.2, #104). */
+    var noteCapture: PerformanceNoteCapture? = null
 
     var isAvailable: Boolean = false
         private set
@@ -93,12 +98,14 @@ class SoundFontEngine(private val context: Context) {
         activeNotes[voice] = SamplerRouting.ActiveNote(note, channel)
         voiceVelocity[voice] = vel
         onNoteStarted?.invoke()
+        noteCapture?.noteOn(voice, note, PerformanceNoteCapture.role(voice))
     }
 
     fun noteOff(voice: String) {
         val sf = tsf.takeIf { isAvailable } ?: return
         val active = activeNotes.remove(voice) ?: return
         sf.noteOff(active.channel, active.midi)
+        noteCapture?.noteOff(voice)
     }
 
     /** Release and forget the voice's channel/velocity (touch and preview voices). */
@@ -112,6 +119,7 @@ class SoundFontEngine(private val context: Context) {
     fun hardStop(voice: String) {
         val sf = tsf.takeIf { isAvailable } ?: return
         val active = activeNotes.remove(voice) ?: return
+        noteCapture?.noteOff(voice)
         sf.noteOff(active.channel, active.midi)
         if (activeNotes.values.none { it.channel == active.channel }) sf.soundsOff(active.channel)
     }
@@ -126,12 +134,18 @@ class SoundFontEngine(private val context: Context) {
         val vel = voiceVelocity[voice] ?: SamplerRouting.clampVelocity(0.6)
         sf.noteOn(channel, note, vel / 127f)
         activeNotes[voice] = SamplerRouting.ActiveNote(note, channel)
+        noteCapture?.slide(voice, note)
     }
 
-    /** Fire-and-forget accent on the one-shot channel, released after [duration] s. */
-    fun oneShot(midi: Int, velocity: Double, duration: Double) {
+    /**
+     * Fire-and-forget accent on the one-shot channel, released after [duration] s.
+     * [capture] is how a recording take remembers it (iOS `capture role:`): chord accents and
+     * auto-strum pass [NoteCaptureRole.CHORD].
+     */
+    fun oneShot(midi: Int, velocity: Double, duration: Double, capture: NoteCaptureRole = NoteCaptureRole.MELODY) {
         val sf = tsf.takeIf { isAvailable } ?: return
         val note = SamplerRouting.clampMidi(midi)
+        noteCapture?.oneShot(note, duration, capture)
         val vel = SamplerRouting.clampVelocity(velocity)
         val strike = accentReleases.strike(note)
         if (strike.replacesEarlierStrike) sf.noteOff(SamplerRouting.ONE_SHOT_CHANNEL, note)

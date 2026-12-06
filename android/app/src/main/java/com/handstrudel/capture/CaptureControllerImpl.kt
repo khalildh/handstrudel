@@ -26,6 +26,7 @@ import com.handstrudel.capture.upload.UploadPlatform
 import com.handstrudel.capture.upload.VideoUploader
 import com.handstrudel.engine.StudioEngine
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.push.Push
 import com.handstrudel.social.AuthSession
@@ -113,6 +114,8 @@ class CaptureControllerImpl(
     // Recording
     private var recorder: ScreenRecorder? = null
     private var activeDraft: RecordingDraft? = null
+    /** 1.0.2 (#104): the notes played while the take records (iOS `engine.noteCapture` in `ContentView`). */
+    private val takeNotes = TakeNotes(engine)
     private var captureJob: Job? = null
     private var countInJob: Job? = null
     private var countInClick: AudioTrack? = null
@@ -433,6 +436,7 @@ class CaptureControllerImpl(
             recorder = started
             if (resumedActivities == 0) started.hideScreen()
             _state.update { it.copy(isBusy = false, isRecording = true) }
+            takeNotes.begin()
             analytics.record(AppAnalyticsEvent.RECORDING_STARTED)
             if (!isForeground) { stopRecording(); return@launch }
             if (draft.recordedAtHalfSpeed == true && !engine.supportsHalfSpeedRecording) { stopRecording(); return@launch }
@@ -462,10 +466,12 @@ class CaptureControllerImpl(
     }
 
     fun stopRecording(interrupted: Boolean = false) {
-        val draft = activeDraft ?: return
+        val recorded = activeDraft ?: return
         val active = recorder ?: return
         if (!recording || busy) return
         _state.update { it.copy(isBusy = true) }
+        // 1.0.2 (#104): the notes played during the take travel with its draft (iOS `stopRecording`).
+        val draft = takeNotes.harvest(recorded)
         captureJob?.cancel()
         engine.setRecordingTempo(false)
         scope.launch {
@@ -527,6 +533,8 @@ class CaptureControllerImpl(
         setBackingPlaying(false)
         recordingUsesMicrophone = false
         recorder = null
+        // iOS `finishRecordingUI`: a take that ends any other way drops its notes.
+        takeNotes.drop()
         activeDraft = null
         _state.update { it.copy(isRecording = false, isBusy = false) }
         _ui.update { it.copy(watermark = null) }
@@ -770,6 +778,8 @@ class CaptureControllerImpl(
         commentsEnabled: Boolean,
         backingEnabled: Boolean,
         replyTo: ReplyTarget? = null,
+        /** 1.0.2 (#104): the notes to post with the clip (iOS `sharing.sharedNotes(noteTrack, setup:)`). */
+        noteTrack: NoteTrack? = null,
         onLeave: () -> Unit,
     ) {
         val accountId = auth.userId.value ?: return
@@ -785,7 +795,7 @@ class CaptureControllerImpl(
             }
             val posted = uploader.post(
                 clip.file, draft.id, accountId, drafts, caption, draft.instrument, draft.mode, soundSetup,
-                commentsEnabled, backingEnabled, draft.backingCredit, replyTo,
+                commentsEnabled, backingEnabled, draft.backingCredit, replyTo, noteTrack,
             ) {
                 if (auth.userId.value == accountId) {
                     leaveComposer()

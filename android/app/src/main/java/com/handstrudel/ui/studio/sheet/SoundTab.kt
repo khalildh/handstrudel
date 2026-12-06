@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.handstrudel.app.LocalAppServices
+import com.handstrudel.models.ChordVoicing
 import com.handstrudel.models.MusicKey
 import com.handstrudel.models.WAVEFORMS
 import com.handstrudel.ui.studio.common.PaywallHost
@@ -109,6 +110,7 @@ internal fun SoundTab(paywall: PaywallHost, onOpenPresets: () -> Unit) {
     val key by engine.selectedKey.collectAsState()
     val scale by engine.selectedScale.collectAsState()
     val progression by engine.chordMelodyProgression.collectAsState()
+    val chordVoicing by engine.chordVoicing.collectAsState()
     val chordMode by engine.chordMode.collectAsState()
     val circleOfFifths by engine.circleOfFifthsEnabled.collectAsState()
     val recordingLocked by services.capture.isRecordingLocked.collectAsState()
@@ -147,6 +149,8 @@ internal fun SoundTab(paywall: PaywallHost, onOpenPresets: () -> Unit) {
             if (chordFamily) {
                 StudioSettingsDivider()
                 StudioSettingRow("Chords", StudioIcons.MusicNoteList, value = progression.name) { showProgressionPicker = true }
+                StudioSettingsDivider()
+                ChordVoicingMenu(selection = chordVoicing, onSelect = { engine.setChordVoicing(it) })
             }
         }
         // iOS `harmonyToggles` (HStack, wrapping when it doesn't fit).
@@ -198,6 +202,42 @@ internal fun SoundTab(paywall: PaywallHost, onOpenPresets: () -> Unit) {
             onSelect = { engine.setProgression(it) },
             onDismiss = { showProgressionPicker = false },
         )
+    }
+}
+
+/**
+ * iOS `chordVoicingMenu` (1.0.2, #108): triads or 7ths for the wheel's chords. Each mode keeps
+ * its own pick; Scale defaults to 7ths, the others to triads. A "Chord voicing" row opening a
+ * menu of the two voicings with a checkmark on the current one.
+ */
+@Composable
+internal fun ChordVoicingMenu(selection: ChordVoicing, onSelect: (ChordVoicing) -> Unit) {
+    val palette = LocalStudioPalette.current
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        StudioSettingRow(
+            "Chord voicing", StudioIcons.PianoKeysInverse, value = selection.displayName,
+            modifier = Modifier.testTag("chord-voicing-picker"),
+            trailing = Icons.Filled.UnfoldMore,
+        ) { expanded = true }
+        DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, modifier = Modifier.align(Alignment.TopEnd)) {
+            ChordVoicing.entries.forEach { voicing ->
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (voicing == selection) Icon(Icons.Filled.Check, null, tint = palette.accent, modifier = Modifier.size(16.dp))
+                            else Spacer(Modifier.width(16.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text(voicing.displayName)
+                        }
+                    },
+                    onClick = { onSelect(voicing); expanded = false },
+                    modifier = Modifier
+                        .testTag("chord-voicing-${voicing.raw}")
+                        .semantics { selected = voicing == selection },
+                )
+            }
+        }
     }
 }
 

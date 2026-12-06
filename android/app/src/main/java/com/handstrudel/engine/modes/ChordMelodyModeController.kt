@@ -3,12 +3,16 @@ package com.handstrudel.engine.modes
 import com.handstrudel.engine.HandStrudelEngine
 import com.handstrudel.engine.HandsState
 import com.handstrudel.engine.StudioMode
+import com.handstrudel.models.ChordVoicing
+import com.handstrudel.models.MusicKey
+import com.handstrudel.models.NoteCaptureRole
 import com.handstrudel.models.PARAM_MAP
-import com.handstrudel.models.chordNotes
-import com.handstrudel.models.chordNotesWithSeventh
+import com.handstrudel.models.ScaleSelection
 import com.handstrudel.models.scaleNotesOneOctave
+import com.handstrudel.models.wheelMelodyLanes
 import uniffi.handstrudel_core.ChordMelodyAction
 import uniffi.handstrudel_core.ChordToneTables
+import uniffi.handstrudel_core.Layout
 
 /**
  * Port of iOS `ChordMelodyModeController` (Strudel-voiced chord+melody: Chord+Melody
@@ -37,7 +41,9 @@ internal class ChordMelodyModeController : ModeController {
                 }
                 is ChordMelodyAction.PadOff -> for (i in 0 until 4) strudel.noteOff("pad$i")
                 is ChordMelodyAction.ChordAccent -> {
-                    for (midi in action.midiNotes) strudel.playNote(midi, engine.waveform, action.velocity * 0.5, 0.5)
+                    for (midi in action.midiNotes) {
+                        strudel.playNote(midi, engine.waveform, action.velocity * 0.5, 0.5, capture = NoteCaptureRole.CHORD)
+                    }
                     engine.haptics.noteTrigger()
                 }
                 is ChordMelodyAction.MelodyOn -> {
@@ -67,7 +73,7 @@ internal class ChordMelodyModeController : ModeController {
         val chordMidi = manager.currentChordMidi()
         if (engine.autoStrum && chordMidi.isNotEmpty() && engine.currentBeat.value != lastBeat) {
             lastBeat = engine.currentBeat.value
-            for (midi in chordMidi) strudel.playNote(midi, engine.waveform, 0.25, 0.4)
+            for (midi in chordMidi) strudel.playNote(midi, engine.waveform, 0.25, 0.4, capture = NoteCaptureRole.CHORD)
         }
         engine.evaluateDrumLoopsIfChanged("chordmelody")
     }
@@ -101,33 +107,30 @@ internal class ChordMelodyModeController : ModeController {
         }
 
         /**
-         * iOS chordTones/melodyTones closures as tables per degree: triads (7ths in
-         * Scale) and the melody snap targets (triad × 3 octaves, or one scale octave).
+         * iOS chordTones/melodyTones closures as tables per degree: the wheel chord in the
+         * player's voicing (`wheelChordTones`) and the melody snap targets (`wheelMelodyLanes`:
+         * the voiced chord × 3 octaves, or one scale octave in Scale mode).
          */
-        private var tablesKey: Any? = null
+        private data class TablesKey(val key: MusicKey, val scale: ScaleSelection, val scaleMode: Boolean, val voicing: ChordVoicing)
+
+        private var tablesKey: TablesKey? = null
         private var tables: ChordToneTables? = null
 
-        /** [buildToneTables], rebuilt only when the key, scale or mode changes (ticks every frame). */
+        /** [buildToneTables], rebuilt only when the key, scale, mode or chord voicing changes (ticks every frame). */
         fun toneTables(engine: HandStrudelEngine): ChordToneTables {
-            val key = Triple(engine.key, engine.scale, engine.mode.value == StudioMode.SCALE)
+            val key = TablesKey(engine.key, engine.scale, engine.mode.value == StudioMode.SCALE, engine.voicing)
             if (key == tablesKey) tables?.let { return it }
-            return buildToneTables(engine).also { tablesKey = key; tables = it }
+            return buildToneTables(key).also { tablesKey = key; tables = it }
         }
 
-        private fun buildToneTables(engine: HandStrudelEngine): ChordToneTables {
-            val scaleMode = engine.mode.value == StudioMode.SCALE
+        private fun buildToneTables(k: TablesKey): ChordToneTables {
             // Progressions use degrees 0–6; chordNotes wraps them for shorter scales (iOS closures do too).
-            val degrees = 0 until maxOf(7, engine.scale.intervals.size)
-            val chord = degrees.map { d ->
-                if (scaleMode) chordNotesWithSeventh(engine.key, engine.scale, d) else chordNotes(engine.key, engine.scale, d)
-            }
-            val melody = if (scaleMode) {
-                val octave = scaleNotesOneOctave(engine.key, engine.scale)
+            val degrees = 0 until maxOf(7, k.scale.intervals.size)
+            val chord = degrees.map { d -> k.voicing.notes(k.key, k.scale, d) }
+            val melody = if (k.scaleMode) {
+                val octave = scaleNotesOneOctave(k.key, k.scale)
                 degrees.map { octave }
-            } else degrees.map { d ->
-                val triad = chordNotes(engine.key, engine.scale, d)
-                (0 until 3).flatMap { oct -> triad.map { it + oct * 12 } }.sorted()
-            }
+            } else degrees.map { d -> wheelMelodyLanes(k.key, k.scale.intervals, d, k.voicing) }
             return ChordToneTables(chord, melody)
         }
 
@@ -157,6 +160,15 @@ internal class ChordMelodyModeController : ModeController {
 
         private const val IDLE_PUBLISH_NANOS = 50_000_000L
 
+        /**
+         * How many melody lanes the chord-tone overlays draw. The degree falls back the way the
+         * iOS overlays do: Zones uses degree 0; the wheels use the first zone's degree.
+         */
+        private fun melodyLaneCount(engine: HandStrudelEngine, degree: Int?, zoneDegrees: List<Int>): Int {
+            val fallback = if (engine.layout == Layout.GRID) 0 else zoneDegrees.firstOrNull() ?: 0
+            return engine.wheelMelodyLanes(degree ?: fallback).size
+        }
+
         fun publishZones(engine: HandStrudelEngine) {
             val manager = engine.chordMelodyManager
             val zones = manager.currentZones(engine.currentHands.core())
@@ -174,7 +186,10 @@ internal class ChordMelodyModeController : ModeController {
                     isMelodyHandPinching = manager.isMelodyHandPinching(),
                     chordResting = zones.chordResting,
                     melodyResting = zones.melodyResting,
-                    melodyLaneCount = if (scaleMode) engine.scale.intervals.size else 9,
+                    // Scale: one lane per scale note. The chord-tone wheels: the voiced chord × 3 octaves
+                    // (iOS `wheelMelodyLanes(degree:).count`: 9 with triads, 12 with 7ths).
+                    melodyLaneCount = if (scaleMode) engine.scale.intervals.size
+                    else melodyLaneCount(engine, degree ?: d.currentDegree, manager.zoneDegrees()),
                 )
                 if (degree != null) next = next.copy(currentDegree = degree, currentChordName = engine.chordName(degree))
                 else if (zones.chordZoneIndex != null && d.currentDegree == null) {

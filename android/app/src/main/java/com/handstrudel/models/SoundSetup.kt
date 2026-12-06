@@ -20,6 +20,7 @@ import java.util.UUID
  * * `progression` id or `"custom"`, `customDegrees` 0-based, omitted when null
  * * `mode` raw (see [SoundSetupMode]), `bpm` 20–400, `useSoundFont`, `autoStrum`
  * * `padVolume` 0–0.6, `gridOctave` 1–6, `gridRange` 1–3
+ * * `chordVoicing` `"triad"` / `"seventh"`, omitted when null (1.0.2)
  *
  * Encode/decode only through [SoundSetupJson] so whole doubles print as `120`
  * (like Swift) and null `customDegrees` is omitted.
@@ -40,6 +41,11 @@ data class SoundSetup(
     @Serializable(with = SwiftDoubleSerializer::class) val padVolume: Double,
     val gridOctave: Int,
     val gridRange: Int,
+    /**
+     * iOS 1.0.2 `chordVoicing`: the player's chord voicing, only when it differs from the mode's
+     * default. Missing (older presets and posts) = the mode's default. Omitted from JSON when null.
+     */
+    val chordVoicing: ChordVoicing? = null,
 ) {
     val resolvedInstrument: SoundFontInstrument? get() = SOUNDFONT_INSTRUMENTS.firstOrNull { it.id == instrument }
     val resolvedWaveform: Waveform? get() = WAVEFORMS.firstOrNull { it.id == waveform }
@@ -69,6 +75,7 @@ data class SoundSetup(
                     else -> p.name
                 }
             }
+            chordVoicing?.let { parts += it.displayName }
             return parts.joinToString(" · ")
         }
 

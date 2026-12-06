@@ -3,6 +3,7 @@ package com.handstrudel.capture.drafts
 import com.handstrudel.capture.upload.DraftPostSubmission
 import com.handstrudel.capture.upload.SoundSetupFieldSerializer
 import com.handstrudel.common.UuidSerializer
+import com.handstrudel.models.NoteTrack
 import com.handstrudel.models.SoundSetup
 import com.handstrudel.social.model.BackingCredit
 import com.handstrudel.social.model.ReplyTarget
@@ -31,9 +32,18 @@ data class RecordingDraft(
     val postSubmissions: Map<String, DraftPostSubmission>? = null,
     /** 1.0.2 (#116): the post this take answers, kept so the reply link survives until posting (iOS `replyTo`). */
     val replyTo: ReplyTarget? = null,
+    /**
+     * 1.0.2 (#104): notes played during the take, in seconds since capture started (before trim
+     * or speed changes). iOS `capturedNotes`; omitted from draft.json when null.
+     */
+    val capturedNotes: List<NoteTrack.Note>? = null,
 ) {
     val displayTitle: String get() = title ?: instrument ?: "Performance"
     val outputScale: Double get() = if (recordedAtHalfSpeed == true) 0.5 else 1.0
+
+    /** iOS `postedNoteTrack`: the notes as they line up with the clip that gets posted. */
+    val postedNoteTrack: NoteTrack?
+        get() = capturedNotes?.let { NoteTrack.posted(it, trimStart, trimEnd, outputScale) }
 
     fun postSubmission(accountId: UUID): DraftPostSubmission? = postSubmissions?.get(accountId.toString())
 

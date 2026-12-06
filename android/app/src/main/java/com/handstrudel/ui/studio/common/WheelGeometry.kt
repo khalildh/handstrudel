@@ -27,7 +27,8 @@ object WheelGeometry {
 
     sealed interface Zone {
         data class Chord(val sub: ChordSubzone) : Zone
-        data class Melody(val lane: Int) : Zone
+        /** iOS `MelodySubzone`: [octave] is Scale mode's outer band (−1, 0, +1); 0 in every other layout. */
+        data class Melody(val lane: Int, val octave: Int = 0) : Zone
     }
 
     fun chordSide(swapHands: Boolean) = if (swapHands) Side.RIGHT else Side.LEFT
@@ -70,10 +71,14 @@ object WheelGeometry {
         return wrap(90.0 - atan2(dy, dx) * 180.0 / Math.PI) to r
     }
 
-    /** iOS `SplitTouchUIView.zoneForTouch`. Null inside the rest hole or with no geometry. */
+    /**
+     * iOS `SplitTouchUIView.zone(at:)`. Null inside the rest hole or with no geometry.
+     * [melodyOctaveBand] (Scale mode only, iOS 1.0.2 #106): the notes side has the same outer
+     * up/down band as the chords, so a touch there reports octave ±1.
+     */
     fun splitZoneForPoint(
         x: Float, y: Float, width: Float, height: Float,
-        zoneCount: Int, melodyCount: Int, swapHands: Boolean,
+        zoneCount: Int, melodyCount: Int, swapHands: Boolean, melodyOctaveBand: Boolean = false,
     ): Zone? {
         val outerR = splitOuterRadius(width, height)
         if (outerR <= 0f) return null
@@ -84,11 +89,22 @@ object WheelGeometry {
         splitWedgeIndex(cs, deg, zoneCount)?.let { wedge ->
             return Zone.Chord(ChordSubzone(wedge, splitOctaveShift(cs, deg, radius, wedge, zoneCount)))
         }
-        splitWedgeIndex(melodySide(swapHands), deg, melodyCount)?.let { wedge ->
-            return Zone.Melody(melodyCount - 1 - wedge)
+        val ms = melodySide(swapHands)
+        splitWedgeIndex(ms, deg, melodyCount)?.let { wedge ->
+            // Inverted so the top of the arc is the highest pitch.
+            val octave = if (melodyOctaveBand) splitOctaveShift(ms, deg, radius, wedge, melodyCount) else 0
+            return Zone.Melody(melodyCount - 1 - wedge, octave)
         }
         return null
     }
+
+    /**
+     * iOS `scaleMelodyWedge` `active(octave)`: a Scale note band (0 = base, ±1 = the outer
+     * halves) lights for the melody hand's octave or for any touch in that band.
+     */
+    fun melodyBandActive(
+        lane: Int, octave: Int, handLane: Int?, handResting: Boolean, handOctaveShift: Int, touched: Set<Zone.Melody>,
+    ): Boolean = (handLane == lane && !handResting && handOctaveShift == octave) || Zone.Melody(lane, octave) in touched
 
     /** iOS overlay `chordCenterAngle`: chord wedge i, top of the arc → bottom. */
     fun chordCenterAngle(index: Int, count: Int, swapHands: Boolean): Double {
