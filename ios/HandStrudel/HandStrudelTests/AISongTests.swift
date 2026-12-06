@@ -401,6 +401,7 @@ final class AISongTests: XCTestCase {
         XCTAssertEqual(again.recordedInJam, true)
     }
 
+    @MainActor
     func testCaptureContextIsKeptWithTheTake() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "ai-song-drafts-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
