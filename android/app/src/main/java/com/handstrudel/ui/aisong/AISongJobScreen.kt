@@ -250,6 +250,8 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
     var position by remember { mutableStateOf(0.0) }
     var length by remember { mutableStateOf<Double?>(null) }
     val loading = remember { mutableStateMapOf<Int, Boolean>() }
+    // The embed players (Suno versions) take part in "one version at a time" too (15.11).
+    val embeds = remember { EmbedPlayers() }
     // `playing` follows what the player will do, not only what it is doing: a transient focus
     // loss (a call) suspends playback but keeps playWhenReady, and the player resumes by itself,
     // so the button keeps offering Pause; anything that stops it for good clears it.
@@ -376,7 +378,8 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
                 } else if (version.playsInEmbed) {
                     // Suno's player inside the app (4.5, 15.10): no file, so no Save, and Share
                     // sends the song's public page.
-                    EmbedVersion(job, version, copy, share = status?.share == true, onShare = { text ->
+                    EmbedVersion(job, version, copy, embeds, onTouched = { player.pause(); playing = null },
+                        share = status?.share == true, onShare = { text ->
                         val send = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, text)
@@ -395,6 +398,7 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
                                         player.pause(); playing = null
                                     } else {
                                         act(version) { file ->
+                                            embeds.pauseOthers()
                                             player.setMediaItem(MediaItem.fromUri(Uri.fromFile(file)))
                                             player.prepare()
                                             player.play()
@@ -486,7 +490,15 @@ private fun ResultContent(job: AISongJob, onClose: () -> Unit, onChanged: (AISon
  * Suno's player, the "Plays from Suno" note where Save would be, and Share with the song's page.
  */
 @Composable
-private fun EmbedVersion(job: AISongJob, version: AISongVersion, copy: AISongCopy, share: Boolean, onShare: (String) -> Unit) {
+private fun EmbedVersion(
+    job: AISongJob,
+    version: AISongVersion,
+    copy: AISongCopy,
+    embeds: EmbedPlayers,
+    onTouched: () -> Unit,
+    share: Boolean,
+    onShare: (String) -> Unit,
+) {
     val palette = LocalStudioPalette.current
     val embedUrl = version.embedUrl ?: return
     if (version.coverImageUrl != null || version.title != null || version.style != null) {
@@ -513,7 +525,7 @@ private fun EmbedVersion(job: AISongJob, version: AISongVersion, copy: AISongCop
             }
         }
     }
-    SunoEmbedPlayer(embedUrl, version.n)
+    SunoEmbedPlayer(embedUrl, version.n, embeds, onTouched)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SecondaryText(AISongText.PLAYS_FROM_SUNO, Modifier.weight(1f).testTag("ai-song-version-${version.n}-plays-from-suno"))
         val songUrl = version.songUrl

@@ -67,7 +67,26 @@ object AISongEmbed {
         return if (uri.scheme?.lowercase(Locale.ROOT) == "https" && !uri.host.isNullOrEmpty()) Navigation.ALLOW else Navigation.BLOCK
     }
 
-    /** Pauses every audio and video element of the player's page (the app leaving it, or closing). */
+    /** How the player shows an HTTP error on the embed page itself. */
+    enum class HttpFailure {
+        /** Worth trying again: the card says to check the connection and offers Try again. */
+        RETRY,
+
+        /** The clip is not there for us (private, deleted or unpublished): shown as unavailable, no retry. */
+        GONE,
+    }
+
+    /**
+     * The main-frame HTTP status [status] as the player shows it, or null when it is not an error.
+     * 408 and 429 (and every 5xx) may pass, so they can be retried; any other 4xx is final.
+     */
+    fun httpFailure(status: Int): HttpFailure? = when {
+        status < 400 -> null
+        status in 400..499 && status != 408 && status != 429 -> HttpFailure.GONE
+        else -> HttpFailure.RETRY
+    }
+
+    /** Pauses every audio and video element of the player's page (the app leaving it, another player starting, or closing). */
     const val PAUSE_SCRIPT =
         "(function(){try{document.querySelectorAll('audio,video').forEach(function(m){try{m.pause()}catch(e){}})}catch(e){}})();"
 

@@ -3808,11 +3808,19 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
 - **Not done here**: the iOS embed player (WKWebView, navigation locked to the embed, FINDINGS
   "Client playback"; Android's is 15.11) and the consent and copy wording for public songs.
+- **Rollout gate**: iOS 1.0.3 does not decode `playback` yet. It reads an embed version as an
+  audio version with `url` null, so Play, Save and Share fail with "Couldn't load this version".
+  Neither `provider = 'suno'` nor `fake-embed` may be enabled in production (or on any server
+  that iOS builds talk to) until an iOS build that decodes `playback` (15.11) has shipped, with
+  iOS `AISongTests` cases that mirror Android's `AISongEmbedTest.playbackDecodesLeniently` and
+  `onlyTheExactEmbedLinkIsTrusted` against the fixture `get_response_ready_embed`.
 
 ### 15.11 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
 
 What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
 
+- **Rollout**: Android is ready for embed versions; iOS is not (15.10 "Rollout gate"). The
+  server must not hand out embed versions in production before iOS decodes them.
 - **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
   `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
   else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
@@ -3838,15 +3846,27 @@ What Android does with `versions[].playback` (4.5). iOS is to follow the same ru
   (`AISongEmbed.navigation`): the main frame may only reload the same clip's embed (a fragment
   is allowed); everything else, a tapped Suno logo or song link included, is blocked and
   nothing opens outside the app; frames inside the embed may load `https` only. While loading:
-  a spinner and "Loading the player…"; a main-frame error, HTTP error ≥ 400, TLS error or a dead
-  renderer: "Couldn't load the player. Check your connection and try again." and **Try again**
-  (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView. On `ON_STOP` the page's
+  a spinner and "Loading the player…"; a main-frame error, HTTP 408, 429 or ≥ 500, TLS error or
+  a dead renderer: "Couldn't load the player. Check your connection and try again." and **Try
+  again** (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView; any other HTTP 4xx
+  on the embed page (the clip is private, deleted or unpublished on Suno's side,
+  `AISongEmbed.httpFailure`): "This version can't be played in this version of HandStrudel."
+  without Try again (`ai-song-version-<n>-embed-gone`). Until the page has loaded, the loading
+  or failure overlay takes every touch and the WebView is hidden from TalkBack; the TalkBack
+  name is set once, on the card's player box, not on the WebView. **One thing plays at a time**
+  (as 2.11 for audio): touching one embed player pauses the media of every other embed player on
+  the screen (the pause script only; they stay loaded) and the native audio player, and starting
+  the native player pauses every embed player. This needs no JavaScript interface: the WebView's
+  touch listener sees the touch and never consumes it. A player started by TalkBack (no touch)
+  does not stop the others. On `ON_STOP` the page's
   media is paused (a script pauses every `audio`/`video`) and the WebView paused; on `ON_START`
   it is resumed (without playing). Leaving the composition (screen closed, delete) pauses,
   stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
   would stop the instrument's WebView.
 - **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
-  decoding, link checks, navigation policy, share text). The app has no Compose UI test setup
+  decoding, link checks, navigation policy, HTTP errors, share text). iOS must mirror the
+  decoding and link cases in `AISongTests` before embed versions reach iOS users (15.10
+  "Rollout gate"). The app has no Compose UI test setup
   (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)

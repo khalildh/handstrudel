@@ -13,8 +13,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Embed versions (docs/ai-songs.md 4.5, 15.10): decoding `playback` and the Suno fields, the
- * trusted links, and the player's navigation policy.
+ * Embed versions (docs/ai-songs.md 4.5, 15.10, 15.11): decoding `playback` and the Suno fields,
+ * the trusted links, and the player's navigation policy.
+ *
+ * Parity: iOS has no embed decoder yet. When it gets one, iOS `AISongTests` must mirror
+ * [playbackDecodesLeniently] and [onlyTheExactEmbedLinkIsTrusted] against the same
+ * `contract-v1.json` fixture `get_response_ready_embed` (as [AISongParityTest] mirrors
+ * `testEdgeCaseFallbacksMatchAndroid`); until then the server must not hand out embed versions
+ * in production (docs 15.10, 15.11 "Rollout").
  */
 class AISongEmbedTest {
     private val clip = "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b"
@@ -194,5 +200,12 @@ class AISongEmbedTest {
         assertEquals("Suno player for version 2", AISongText.embedDescription(2))
         assertEquals("Plays from Suno", AISongText.PLAYS_FROM_SUNO)
         assertTrue(AISongEmbed.PAUSE_SCRIPT.contains("pause()"))
+    }
+
+    /** A 4xx on the embed page means the clip is not there: no Try again. 408, 429 and 5xx can be retried. */
+    @Test fun httpErrorsOnTheEmbedPage() {
+        for (ok in listOf(200, 204, 301, 304, 399)) assertNull(AISongEmbed.httpFailure(ok))
+        for (gone in listOf(400, 401, 403, 404, 410, 451, 499)) assertEquals(AISongEmbed.HttpFailure.GONE, AISongEmbed.httpFailure(gone))
+        for (retry in listOf(408, 429, 500, 502, 503, 504, 599)) assertEquals(AISongEmbed.HttpFailure.RETRY, AISongEmbed.httpFailure(retry))
     }
 }
