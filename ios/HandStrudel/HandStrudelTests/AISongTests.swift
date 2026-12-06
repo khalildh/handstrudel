@@ -898,6 +898,9 @@ final class AISongTests: XCTestCase {
         XCTAssertNil(upload.upload?.expiresAt)
         let noURL = try AISongDates.decoder().decode(AISongCreateResponse.self, from: Data(#"{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"method":"PUT"}}"#.utf8))
         XCTAssertNil(noURL.upload)
+        // A header that is not a string, or is blank, is left out; the string headers are kept.
+        let mixed = try AISongDates.decoder().decode(AISongCreateResponse.self, from: Data(#"{"job":{"id":"0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11","status":"awaiting_upload"},"upload":{"url":"https://handstrudel.com/upload","headers":{"Content-Type":"audio/wav","Content-Length":5,"X-Flag":true,"X-Null":null,"X-Blank":"  ","X-Object":{"a":"b"},"If-None-Match":"*"}}}"#.utf8))
+        XCTAssertEqual(mixed.upload?.headers, ["Content-Type": "audio/wav", "If-None-Match": "*"])
     }
 
     func testFakeProviderStrings() {
