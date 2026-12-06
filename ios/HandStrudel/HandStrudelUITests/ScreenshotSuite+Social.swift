@@ -30,6 +30,14 @@ extension ScreenshotSuite {
         return nil
     }
 
+    /// Prints the feed probe and the navigation bars on screen, for reading a failed run's log.
+    func logFeedState(_ moment: String) {
+        let probe = element("feed-layout-probe")
+        let value = probe.exists ? (probe.value as? String ?? "?") : "no probe"
+        let bars = app.navigationBars.allElementsBoundByIndex.map(\.identifier)
+        print("SOCIAL-FEED-STATE \(moment): \(value) bars=\(bars)")
+    }
+
     func onScreen(_ identifier: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement? {
         onScreen(app.descendants(matching: .any).matching(identifier: identifier), identifier, file: file, line: line)
     }
@@ -40,9 +48,12 @@ extension ScreenshotSuite {
         launch(fixture: true)
         guard openFixtureFeed() else { return }
         guard let sound = onScreen("feed-sound-options") else { return }
+        logFeedState("before the tap")
         sound.tap()
-        guard expect(app.navigationBars["Sound"], "the sound page") else { return }
+        let opened = app.navigationBars["Sound"].waitForExistence(timeout: 8)
+        logFeedState("after opening the sound page")
         shot("Feed-Sound", settle: 1.5)
+        XCTAssertTrue(opened, "the sound page did not appear")
     }
 
     /// The creator's profile from the clip's @name: a column beside the clip in wide windows, a sheet otherwise.
@@ -52,9 +63,12 @@ extension ScreenshotSuite {
         guard openFixtureFeed() else { return }
         let names = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "@"))
         guard let name = onScreen(names, "the creator's name") else { return }
+        logFeedState("before the tap")
         name.tap()
-        guard expect(app.navigationBars["Creator"], "the creator profile", timeout: 10) else { return }
+        let opened = app.navigationBars["Creator"].waitForExistence(timeout: 10)
+        logFeedState("after opening the creator")
         shot("Feed-Creator", settle: 1.5)
+        XCTAssertTrue(opened, "the creator profile did not appear")
     }
 
     /// The share sheet: a popover on the rail's Share button in regular width, today's sheet on iPhone.
