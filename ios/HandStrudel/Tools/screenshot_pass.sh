@@ -61,6 +61,11 @@ PORT="$port" FIXTURE_CLIP="$fixtures/phone-clip.mp4" FIXTURE_THUMBNAIL="$fixture
   FIXTURE_ENGAGEMENT=1 FIXTURE_REPLIES=1 FIXTURE_SOUND_PAGES=1 FIXTURE_ACCOUNT_CLIPS=1 \
   node "$GITHUB_WORKSPACE/scripts/notification-ui-fixture.mjs" > "$work/fixture.log" 2>&1 &
 fixture_pid=$!
+# "Today's sound" (Daily-Sound-Card) has its own stand-in server.
+daily_port="$((port + 1))"
+PORT="$daily_port" FIXTURE_THUMBNAIL="$fixtures/phone-thumb.jpg" \
+  node "$GITHUB_WORKSPACE/scripts/daily-sound-ui-fixture.mjs" > "$work/daily-fixture.log" 2>&1 &
+daily_pid=$!
 sleep 1
 
 # A screenshot test is one launch and a few taps. A smoke test may launch twice and turn the device many times.
@@ -76,6 +81,7 @@ TEST_RUNNER_HANDSTRUDEL_SHOT_ORIENTATION="$orientation" \
 TEST_RUNNER_HANDSTRUDEL_SCREENSHOT_DIR="$work/direct" \
 TEST_RUNNER_HANDSTRUDEL_FIXTURE_URL="http://127.0.0.1:$port" \
 TEST_RUNNER_HANDSTRUDEL_FIXTURE_DIR="$fixtures" \
+TEST_RUNNER_HANDSTRUDEL_DAILY_FIXTURE_URL="http://127.0.0.1:$daily_port" \
 TEST_RUNNER_HANDSTRUDEL_DISABLE_REVENUECAT=1 \
 xcodebuild test-without-building \
   -project "$PROJECT" \
@@ -90,7 +96,7 @@ xcodebuild test-without-building \
   -resultBundlePath "$work/result.xcresult" \
   CODE_SIGNING_ALLOWED=NO || status=$?
 
-kill "$fixture_pid" 2>/dev/null || true
+kill "$fixture_pid" "$daily_pid" 2>/dev/null || true
 echo "--- fixture log (last lines) ---"
 tail -n 20 "$work/fixture.log" || true
 

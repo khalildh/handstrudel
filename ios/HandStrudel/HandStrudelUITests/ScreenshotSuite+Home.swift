@@ -157,7 +157,7 @@ extension ScreenshotSuite {
 
     /// "Today's sound" on Music home: in the trailing column in wide, above the carousel elsewhere.
     /// Needs `node scripts/daily-sound-ui-fixture.mjs` and HANDSTRUDEL_DAILY_FIXTURE_URL (passed to the runner
-    /// as TEST_RUNNER_HANDSTRUDEL_DAILY_FIXTURE_URL); the screenshot pass does not start that server yet.
+    /// as TEST_RUNNER_HANDSTRUDEL_DAILY_FIXTURE_URL); Tools/screenshot_pass.sh starts that server on the next port.
     func test97_DailySoundCard() throws {
         guard let endpoint = ProcessInfo.processInfo.environment["HANDSTRUDEL_DAILY_FIXTURE_URL"] else {
             throw XCTSkip("Needs scripts/daily-sound-ui-fixture.mjs (HANDSTRUDEL_DAILY_FIXTURE_URL).")
