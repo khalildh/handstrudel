@@ -70,14 +70,26 @@ again at the next launch) and Android diagnostics rows are rejected and dropped.
   Never at launch. Account → Notifications has "Turn on notifications" for someone who has not
   been asked, and "Open Settings" once notifications are off. Android 12 and earlier have no
   prompt; notifications are on unless the user switched them off.
+
+  "Asked" is remembered only once the user answered the prompt, as on iOS. A prompt that could
+  not be shown (the app was closed during the 0.8 s, or another permission prompt was open)
+  does not count, so the next post or follow asks. The answer is kept in
+  `no_backup/push-state.json`, which Android's backup and device transfer leave out: a
+  reinstall or a new phone starts without the permission and is asked again.
 * **Token.** Registered with `register_device_token(p_token, 'production', 'android')` for the
   signed-in account whenever notifications are on: at sign-in, at each launch with a restored
   session, after the permission is granted, and when FCM replaces the token. FCM has no
   sandbox, so the environment is always `production`, debug builds included.
 * **Sign-out** deletes this device's row from `device_tokens` before the session ends.
 * **Showing.** Messages are data-only, so the app builds the notification itself, in one
-  channel, **Activity** (`activity`). Likes on one post replace each other (the server's
-  `collapse` value is the notification tag). Notifications of one kind are grouped.
+  channel, **Activity** (`activity`). The channel is high importance: a sound and a banner at
+  the top of the screen, which is what iOS shows for every push, with the app open too. It is
+  created when push starts, so it is listed in the system settings before the first push.
+  Android lets only the user change a channel's importance once it exists, so a later release
+  cannot raise or lower it for existing installs. Likes on one post replace each other (the
+  server's `collapse` value is the notification tag). Notifications of one kind are grouped.
+  The server sets no FCM collapse key: FCM keeps only four of those per offline device and
+  drops the rest, and the tag already does the replacing.
 * **Tap.** Opens the link the server sent (`handstrudel://watch/<id>`, `comments/<id>` …)
   through the same routing as any deep link, or just the app when there is no link. The tap is
   counted as `notification_opened` with the push kind, when Usage Analytics is on.
@@ -102,6 +114,10 @@ for the app, readable with the service role only), the table iOS uses.
 Every row also has the app version and build that crashed, the Android version
 (`Android 14 (API 34)`), the device model (`Google Pixel 8`) and a one-line `summary`. Rows
 never carry an exception **message** (it can contain user text), an account id or a device id.
+The system's ANR trace names files by their path on the device; the per-install directory
+(`/data/app/~~<random>/com.handstrudel.app-<random>/`), the Android user number and an
+adopted-storage volume id are removed from those paths, because they are the same in every
+report of one install and would link its reports to each other.
 A row is capped at 48 000 bytes; `truncated` says when frames were cut. At most 50 rows wait
 on the device. They are uploaded at the next launch; a failed upload is retried at the launch
 after that.
@@ -166,8 +182,10 @@ Nothing in this list could be checked without a device and a Firebase project.
    prompt appears on Android 13+. Allow it. `public.device_tokens` has a row with
    `platform = 'android'`.
 2. Have a second account like, comment on and play along with the post: a notification
-   arrives for each, with the app in the foreground, in the background, and after a reboot.
-   Two likes on one post within the hour leave one notification.
+   arrives for each, as a banner with a sound, with the app in the foreground, in the
+   background, and after a reboot. Two likes on one post within the hour leave one
+   notification. Settings → Apps → HandStrudel → Notifications lists **Activity** before the
+   first push arrives.
 3. Tap a comment notification: the post opens with its comments. Tap a like: the post opens.
 4. Account → Notifications: switch one type off, repeat the action, nothing arrives. Turn
    notifications off in system settings: the sheet shows "Notifications are off for
@@ -175,6 +193,19 @@ Nothing in this list could be checked without a device and a Firebase project.
 5. Sign out: the `device_tokens` row is gone, and a like sends nothing to this device.
 6. Android 10–12: no prompt; pushes arrive after sign-in.
 7. A build without the four values: no prompt, no Notifications row, no token.
-8. The three `adb` commands of section 4, with Usage Analytics on and then off.
+8. The three `adb` commands of section 4, with Usage Analytics on and then off. In the `anr`
+   row, no `at …` line contains `~~` or `/data/user/`.
 9. A release (minified) build: provoke or wait for a crash, then check that `retrace` with
    that build's `mapping.txt` gives readable frames.
+10. Android 13+, fresh install: publish a first post and swipe the app away from Recents
+    within the 0.8 s, before the prompt. Open it again and follow someone: the prompt appears
+    now. (Also worth a look, and not predictable from the code: pressing Home instead. If the
+    system refuses to show the prompt over the home screen it reports a refusal, which the app
+    cannot tell from the user's own "Don't allow".)
+11. Android 13+: allow the prompt, uninstall, install again with the Google backup restored
+    (or move to another phone), sign in and publish or follow: the prompt appears again, and
+    Account → Notifications offers "Turn on notifications" before that.
+12. `./gradlew :app:connectedDebugAndroidTest` with a device or emulator attached (no Firebase
+    project needed). `PushNotificationsInstrumentedTest` checks the tap intent, the channel,
+    what is posted to the system and the preferences file diagnostics read the opt-in from.
+    It has been compiled and never run.
