@@ -35,6 +35,18 @@ data class ListenCloseSignals(val sheet: Any?, val destination: Any?, val engine
 data class ListenLikeChange(val liked: Boolean, val count: Int)
 
 /**
+ * What Listen changed that the host's own lists should reflect when it closes (iOS
+ * `ListenCloseChanges`): likes, posts reported and creators blocked.
+ */
+data class ListenCloseChanges(
+    val likes: Map<UUID, ListenLikeChange> = emptyMap(),
+    val reported: Set<UUID> = emptySet(),
+    val blocked: Set<UUID> = emptySet(),
+) {
+    val isEmpty: Boolean get() = likes.isEmpty() && reported.isEmpty() && blocked.isEmpty()
+}
+
+/**
  * The one Listen per process (spec 3.6): the open state and which host renders it, Listen's
  * navigation stack, the play queue and its engine, and the lists that were loaded. Main thread
  * only, like the rest of the UI state.
@@ -58,6 +70,8 @@ object ListenController {
     val off: StateFlow<Boolean> = _off.asStateFlow()
 
     private val likes = LinkedHashMap<UUID, ListenLikeChange>()
+    private val reported = LinkedHashSet<UUID>()
+    private val blocked = LinkedHashSet<UUID>()
     private val lists = HashMap<ListenSource, ListenListModel>()
 
     /** Set by the host before [open]; null in tests that only check navigation. */
@@ -153,11 +167,15 @@ object ListenController {
         _queue.value = _queue.value.copy(tracks = _queue.value.tracks.map { if (it.id == id) it.copy(likedByMe = liked, likeCount = count) else it })
     }
 
-    /** The likes made in Listen since the last call (the host applies them on close). */
-    fun takeLikeChanges(): Map<UUID, ListenLikeChange> = LinkedHashMap(likes).also { likes.clear() }
+    /** Likes, reports and blocks made in Listen since the last call (the host applies them on close). */
+    fun takeCloseChanges(): ListenCloseChanges =
+        ListenCloseChanges(LinkedHashMap(likes), LinkedHashSet(reported), LinkedHashSet(blocked)).also {
+            likes.clear(); reported.clear(); blocked.clear()
+        }
 
     /** Report: the post leaves every loaded list and the queue. */
     fun removeTrack(id: UUID) {
+        reported += id
         lists.values.forEach { it.remove { t -> t.id == id } }
         dispatch { it.reported(id) }
     }
@@ -170,6 +188,7 @@ object ListenController {
 
     /** Block: the creator's tracks leave every loaded list and the queue. */
     fun removeCreator(creator: UUID) {
+        blocked += creator
         lists.values.forEach { it.remove { t -> t.userId == creator } }
         dispatch { it.blocked(creator) }
     }
@@ -206,7 +225,7 @@ object ListenController {
     /** Tests only. */
     internal fun resetForTests() {
         close()
-        likes.clear()
+        likes.clear(); reported.clear(); blocked.clear()
         service = null
         engineFactory = null
         pageSize = 20

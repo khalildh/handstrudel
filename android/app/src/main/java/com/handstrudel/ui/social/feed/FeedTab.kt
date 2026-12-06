@@ -293,7 +293,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
         refreshBadge()
     }
     LaunchedEffect(engagementTarget) { engagementTarget?.let { model.refreshEngagement(it) } }
-    LaunchedEffect(listenOpen) { if (!listenOpen) model.applyListenLikes(com.handstrudel.social.listen.ListenController.takeLikeChanges()) }
+    LaunchedEffect(listenOpen) { if (!listenOpen) model.applyListenChanges(com.handstrudel.social.listen.ListenController.takeCloseChanges()) }
     LaunchedEffect(userId, isActive && resumed) {
         challenge = null
         if (!isActive || !resumed) return@LaunchedEffect
@@ -467,7 +467,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                     delete = { deleting = selectedVideo },
                     report = { requireSignIn { reporting = selectedVideo } },
                     block = { act { model.block(selectedVideo.userId, it); show("Blocked @${selectedVideo.username ?: "user"}") } },
-                    listen = ListenSlots.postAction(selectedVideo.userId == userId) { listenPost = selectedVideo.id },
+                    listen = ListenSlots.postAction(selectedVideo.userId == userId && selectedVideo.hidden != true) { listenPost = selectedVideo.id },
                 ),
                 modifier = Modifier.align(Alignment.BottomEnd)
                     .padding(end = 15.dp, bottom = navigationHeight + FeedProgressStripHeight + 3.dp),

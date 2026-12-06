@@ -66,12 +66,19 @@ class FeedModel(
         videos.value = videos.value.map { if (it.id == id) transform(it) else it }
     }
 
-    /** Likes made in Listen (docs/listen.md 3.6), applied to the loaded items when it closes. */
-    fun applyListenLikes(changes: Map<UUID, com.handstrudel.social.listen.ListenLikeChange>) {
-        if (changes.isEmpty()) return
-        videos.value = videos.value.map { video ->
-            changes[video.id]?.let { video.copy(likedByMe = it.liked, likeCount = it.count) } ?: video
+    /**
+     * What Listen changed (docs/listen.md 3.4, 3.6), applied when it closes: likes, and posts
+     * reported or creators blocked there leave the feed as the feed's own Report and Block do.
+     */
+    fun applyListenChanges(changes: com.handstrudel.social.listen.ListenCloseChanges) {
+        if (changes.isEmpty) return
+        if (changes.likes.isNotEmpty()) {
+            videos.value = videos.value.map { video ->
+                changes.likes[video.id]?.let { video.copy(likedByMe = it.liked, likeCount = it.count) } ?: video
+            }
         }
+        if (changes.reported.isNotEmpty()) remove { it.id in changes.reported }
+        changes.blocked.forEach(::removeBlockedAuthor)
     }
 
     fun recordViewCount(count: Int, videoId: UUID) {

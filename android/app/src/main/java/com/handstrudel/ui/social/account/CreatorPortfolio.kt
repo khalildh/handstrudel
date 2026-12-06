@@ -201,7 +201,8 @@ fun CreatorPortfolio(
                             Tile(video, onClick = { open(video) }, onLongClick = if (delete != null) ({ menu = true }) else null)
                             if (delete != null) {
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                                    if (listen != null) {
+                                    // A hidden post can never be a track (docs/listen.md 3.2).
+                                    if (listen != null && video.hidden != true) {
                                         DropdownMenuItem(text = { Text(com.handstrudel.social.listen.ListenStrings.POST_MENU_ITEM) },
                                             onClick = { menu = false; listen(video) },
                                             modifier = Modifier.testTag(com.handstrudel.social.listen.ListenTags.POST_ITEM))

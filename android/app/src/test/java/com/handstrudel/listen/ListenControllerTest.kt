@@ -140,10 +140,10 @@ class ListenControllerTest {
         assertTrue(list.tracks.value[0].likedByMe)
         assertEquals(13, list.tracks.value[0].likeCount)
         ListenController.close()
-        val changes = ListenController.takeLikeChanges()
+        val changes = ListenController.takeCloseChanges().likes
         assertEquals(true, changes[sample[0].id]?.liked)
         assertEquals(13, changes[sample[0].id]?.count)
-        assertTrue(ListenController.takeLikeChanges().isEmpty())
+        assertTrue(ListenController.takeCloseChanges().isEmpty)
     }
 
     @Test fun blockAndReportLeaveListsAndQueue() = runBlocking {
@@ -165,6 +165,12 @@ class ListenControllerTest {
         assertTrue(latest.tracks.value.isEmpty())
         assertTrue(ListenController.queue.value.tracks.isEmpty())
         assertFalse(ListenController.queue.value.playing)
+
+        // The host's feed drops them too when Listen closes.
+        ListenController.close()
+        val changes = ListenController.takeCloseChanges()
+        assertEquals(setOf(sample[1].id), changes.reported)
+        assertEquals(setOf(creator), changes.blocked)
     }
 
     @Test fun listenOffStopsAndShowsUnavailable() = runBlocking {
