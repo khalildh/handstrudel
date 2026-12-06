@@ -1,0 +1,20 @@
+{
+  "description": "Remote config keys apps understand. Types: bool, number, string, string_array, version (a string in the versions.json format). Apps ignore unknown keys and wrongly typed values, keeping the default. null means no value.",
+  "keys": {
+    "feed.enabled": { "type": "bool", "default": true, "doc": "Kill switch for the social feed tab." },
+    "feed.page_size": { "type": "number", "default": 10, "min": 5, "max": 30, "doc": "Posts per page for Latest, Following, profile and play-along lists (Discover is fixed at 24). Read once per launch." },
+    "store.pro_title": { "type": "string", "default": "Pro", "max_length": 40, "doc": "Store headline for Pro." },
+    "store.pro_features": { "type": "string_array", "default": ["128 instruments", "Every scale, from modes to exotic", "Every chord progression", "Every preset and drum pack"], "max_items": 6, "max_length": 80, "doc": "Pro feature bullets." },
+    "store.pro_note": { "type": "string", "default": "", "max_length": 80, "doc": "Optional line under the Pro bullets. Hidden when empty. Never a price." },
+    "update.minimum_version": { "type": "version", "default": null, "doc": "Older versions are blocked with an App Store button." },
+    "update.recommended_version": { "type": "version", "default": null, "doc": "Older versions see a dismissible update banner." },
+    "update.message": { "type": "string", "default": "", "max_length": 200, "doc": "Optional text on the update banner and blocker." },
+    "update.app_store_url": { "type": "string", "default": "https://apps.apple.com/app/id6764415289", "doc": "Update button target. Must start with https://apps.apple.com/." },
+    "instruments.remote_enabled": { "type": "bool", "default": true, "doc": "Show downloaded instruments and fetch the catalog." },
+    "instruments.surfaces_enabled": { "type": "bool", "default": false, "doc": "Show the Instrument picker (every surface: wheels, grids, keys, pads, arcs, orbs) in release builds. Debug builds always show it." },
+    "ai_instruments.enabled": { "type": "bool", "default": false, "doc": "Show \"Make an instrument\" (AI generation) on the wheel. DEBUG builds can force it on." },
+    "ai_instruments.daily_limit_free": { "type": "number", "default": 5, "min": 0, "max": 1000, "doc": "AI instrument generations per UTC day for free players. Read by the generate-instrument function; 0 turns generation off." },
+    "ai_instruments.daily_limit_pro": { "type": "number", "default": 25, "min": 0, "max": 1000, "doc": "Daily AI generations with Pro." },
+    "ai_instruments.daily_limit_plus": { "type": "number", "default": 50, "min": 0, "max": 1000, "doc": "Daily AI generations with HandStrudel+." }
+  }
+}

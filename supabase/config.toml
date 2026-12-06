@@ -449,3 +449,6 @@ verify_jwt = false
 
 [functions.moderation-media]
 verify_jwt = false
+
+[functions.generate-instrument]
+verify_jwt = false

@@ -8,6 +8,7 @@ import RevenueCat
 /// pack id — so the sheet closes itself once the item is unlocked.
 struct StoreView: View {
     @ObservedObject var storeManager: StoreManager
+    @ObservedObject private var remoteConfig = RemoteConfig.shared
     var highlight: StoreManager.Offer? = nil
     var headline: String? = nil
     var detail: String? = nil
@@ -135,13 +136,18 @@ struct StoreView: View {
     private var proCard: some View {
         let product = product(StoreManager.pro)
         return OfferCard(featured: highlight == .pro, accessibilityID: "store-pro") {
-            cardHeader(title: "Pro", tag: "One-time", price: product?.localizedPriceString)
-            features([
-                ("pianokeys", "128 instruments"),
-                ("music.quarternote.3", "Every scale, from modes to exotic"),
-                ("arrow.triangle.2.circlepath", "Every chord progression"),
-                ("square.stack.3d.up", "Every preset and drum pack"),
-            ])
+            // Title, bullets and the optional note are remote-config copy
+            // (`store.pro_*`); the defaults are the copy this build ships with.
+            // Prices always come from StoreKit.
+            cardHeader(title: remoteConfig.proTitle, tag: "One-time", price: product?.localizedPriceString)
+            features(Array(zip(Self.proFeatureIcons(count: remoteConfig.proFeatures.count), remoteConfig.proFeatures)))
+            if let note = remoteConfig.proNote {
+                Text(verbatim: note)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(palette.accent)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("store-pro-note")
+            }
             if storeManager.ownsPro {
                 status("You own Pro", id: "store-pro-owned")
             } else if storeManager.hasProAccess {
@@ -288,6 +294,13 @@ struct StoreView: View {
                     .monospacedDigit()
             }
         }
+    }
+
+    /// Icons for the Pro bullets, by position. Remote copy can add bullets
+    /// (up to 6), which get a plain checkmark.
+    private static func proFeatureIcons(count: Int) -> [String] {
+        let icons = ["pianokeys", "music.quarternote.3", "arrow.triangle.2.circlepath", "square.stack.3d.up"]
+        return (0..<count).map { $0 < icons.count ? icons[$0] : "checkmark" }
     }
 
     private func features(_ items: [(String, String)]) -> some View {

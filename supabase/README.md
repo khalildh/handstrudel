@@ -26,6 +26,8 @@ Legacy clips and profile photos keep using `media.handstrudel.com`.
 - `migrations/20261121040000_daily_sound_streaks.sql`: the daily sound, its takes, posting streaks with a weekly freeze, streak badges and the 7-day hand theme loan. See [Daily sound](#daily-sound).
 - `migrations/20261121030000_invite_rewards.sql`: personal invite codes, one redemption per new account, the reward queue (`invite_reward_grants`) filled by a trigger on an invited account's first screened post, and private abuse signals in the `invite_internal` schema. See [Invite rewards](#invite-rewards).
 - `functions/grant-invite-rewards`: grants queued rewards through RevenueCat. `publish-upload` also tries right after publishing.
+- `migrations/20261123010000_ai_instruments.sql`: "Make your own instrument": the private generation log, with daily quotas read live from remote config (`ai_instruments.daily_limit_*`). Saved instruments live in `my_instruments` (post_instruments migration). See [docs/ai-instruments.md](../docs/ai-instruments.md).
+- `functions/generate-instrument`: signed-in prompt → instrument file through Claude (`ANTHROPIC_API_KEY`), with validation, one repair retry, fallback to the nearest built-in, moderation and quotas. Its logic lives in `functions/_shared/instrument-ai/` and is tested offline with `npm run test:instrument-ai`.
 - `tests/database/feed.test.sql`: pgTAP tests for RLS and triggers. Run them with `supabase test db`.
 - `tests/database/comments.test.sql`: pgTAP tests for comment permissions, thread visibility, and moderation.
 - `functions/sign-upload` and `functions/publish-upload`: reserve a private R2 upload and publish only after Sightengine clears the video and thumbnail. Set up the private bucket, secrets, and cutover using the [video upload release checklist](../docs/video-upload-release.md).
@@ -44,7 +46,7 @@ To use the local stack, set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `MEDIA_BASE_URL
 
 ## Production setup (one time)
 1. Create the Supabase project, then `supabase link --project-ref <ref>` and `supabase db push`.
-2. Set function secrets with `supabase secrets set --env-file functions/.env`, then deploy with `supabase functions deploy sign-upload publish-upload delete-video delete-account profile-avatar grant-invite-rewards`.
+2. Set function secrets with `supabase secrets set --env-file functions/.env`, then deploy with `supabase functions deploy sign-upload publish-upload delete-video delete-account profile-avatar grant-invite-rewards generate-instrument`.
 3. Auth providers:
    - **Apple:** add the bundle ID `com.handstrudel.app` as a client ID (native sign-in needs no Services ID or key).
    - **Email:** enable it, and change the "Magic Link" email template to include `{{ .Token }}`, so users get a 6-digit code for the in-app code entry.

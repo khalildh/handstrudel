@@ -57,6 +57,7 @@ struct ContentView: View {
     @StateObject private var storeManager = StoreManager()
     @StateObject private var auth = AuthManager()
     @StateObject private var drafts = RecordingDrafts()
+    @ObservedObject private var remoteConfig = RemoteConfig.shared
     @State private var recorderEvents = RecorderEvents()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.requestReview) private var requestReview
@@ -78,6 +79,10 @@ struct ContentView: View {
     /// A post opened from a "Challenge a friend" link, shown with the reply recorder ready.
     @State private var linkedChallenge: Video?
     @State private var learnLoad: Task<Void, Never>?
+    /// A post's instrument to play once the session opened for it is running.
+    @State private var pendingInstrument: PlayInstrumentRequest?
+    @State private var showInstruments = false
+    @State private var instrumentsNotice: String?
     /// A posted Pro sound the viewer tapped without Pro; shows the unlock screen.
     @State private var lockedSound: LockedSoundOffer?
     @State private var lastLockedSound: LockedSoundOffer?
@@ -97,6 +102,7 @@ struct ContentView: View {
     @AppStorage("hasSeenOnboarding") private var hasSeenOnboarding = false
     @AppStorage("studioPlayInput") private var preferredInput: StudioPlayInput = .air
     @State private var showSheet = false
+    @State private var showMakeInstrument = false
     @State private var isRecording = false
     @State private var recordingUsesMicrophone = false
     @State private var recorderBusy = false
@@ -132,6 +138,9 @@ struct ContentView: View {
     @State private var splitTouchChordStack: [SplitTouchChord] = []
     // Song mode removed
 
+    /// The feed tab, unless remote config has switched it off (`feed.enabled`).
+    private var feedAvailable: Bool { SocialConfig.isConfigured && remoteConfig.feedEnabled }
+
     private var canShowReview: Bool {
         reviewReadyThisSession && scenePhase == .active && destination == .music
             && !engine.isRunning && !startingSession && !showDrafts && !showLoops && !showSetups && reviewingDraft == nil
@@ -145,7 +154,7 @@ struct ContentView: View {
         ZStack {
             (engine.isRunning || feedFullscreen ? Color.black : palette.background).ignoresSafeArea()
 
-            if SocialConfig.isConfigured {
+            if feedAvailable {
                 FeedView(auth: auth, isActive: destination == .feed && !engine.isRunning, isFullscreen: $feedFullscreen,
                          onMakeMusic: { destination = .music }, onTrySound: trySharedSound,
                          onPlayAlong: prepareBacking, onVideoAvailabilityChanged: { feedHasVideo = $0 },
@@ -155,7 +164,7 @@ struct ContentView: View {
                     .accessibilityHidden(destination != .feed || engine.isRunning)
             }
 
-            if !engine.isRunning && (destination != .feed || !SocialConfig.isConfigured) {
+            if !engine.isRunning && (destination != .feed || !feedAvailable) {
                 destinations
             }
 
@@ -167,7 +176,7 @@ struct ContentView: View {
                             let midi = notes.isEmpty ? 60 : notes[notes.count / 2]
                             OnboardingView(hasSeenOnboarding: $hasSeenOnboarding,
                                            noteName: pitchClassName(midi), melodyLaneCount: notes.count,
-                                           swapHands: engine.chordMelodySwapHands,
+                                           swapHands: engine.wheelSwapHands,
                                            cameraEnabled: engine.playInput == .air, tracker: engine.handTracker) {
                                 playFirstNote(midi)
                             }
@@ -380,6 +389,10 @@ struct ContentView: View {
                     pendingLearn = nil
                     beginLearnToPlay(learn)
                 }
+                if let instrument = pendingInstrument {
+                    pendingInstrument = nil
+                    playInstrument(instrument)
+                }
             } else {
                 replyTarget = nil
                 learnLoad?.cancel()
@@ -443,6 +456,22 @@ struct ContentView: View {
             guard engine.isRunning else { return }
             toggleAudioLoop()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .playPostInstrument)) { notification in
+            guard let request = notification.object as? PlayInstrumentRequest else { return }
+            openInstrument(request)
+        }
+        .sheet(isPresented: $showInstruments, onDismiss: { instrumentsNotice = nil }) {
+            MyInstrumentsView(notice: instrumentsNotice)
+        }
+        .task(id: auth.userId) {
+            MyInstrumentsStore.shared.setAccount(auth.userId)
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["HANDSTRUDEL_TEST_OPEN_FILE"] {
+                openSocialLink(URL(fileURLWithPath: path))
+            }
+            #endif
+            await MyInstrumentsStore.shared.sync()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .learnToPlayPost)) { notification in
             guard let request = notification.object as? LearnToPlayRequest else { return }
             pendingLearn = request
@@ -466,6 +495,7 @@ struct ContentView: View {
             storeManager.streakThemeLoan = loan
             if !storeManager.isUnlocked(theme: engine.selectedHandTheme) { engine.selectedHandTheme = HAND_THEMES[0] }
         }
+        .remoteUpdates(showsBanner: !engine.isRunning)
     }
 
     private var destinations: some View {
@@ -475,6 +505,9 @@ struct ContentView: View {
                 case .feed:
                     if !SocialConfig.isConfigured {
                         socialUnavailable("Feed", icon: "play.rectangle")
+                    } else if !feedAvailable {
+                        socialUnavailable("Feed", icon: "play.rectangle",
+                                          detail: "The feed is taking a short break. Your music, drafts and account still work.")
                     }
                 case .music:
                     StartOverlayView(
@@ -488,7 +521,8 @@ struct ContentView: View {
                         onSetups: { showSetups = true },
                         dailyCard: SocialConfig.isConfigured ? AnyView(DailySoundCard(
                             store: .shared, auth: auth, onPlay: trySharedSound, onPlayAlong: prepareBacking,
-                            onSignIn: { destination = .account })) : nil
+                            onSignIn: { destination = .account })) : nil,
+                        onInstruments: { showInstruments = true }
                     )
                 case .account:
                     if SocialConfig.isConfigured {
@@ -501,7 +535,7 @@ struct ContentView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if destination != .feed || !SocialConfig.isConfigured { destinationTabs() }
+            if destination != .feed || !feedAvailable { destinationTabs() }
         }
         .tint(palette.accent)
     }
@@ -563,11 +597,14 @@ struct ContentView: View {
         .accessibilityLabel("Main navigation")
     }
 
-    private func socialUnavailable(_ title: String, icon: String) -> some View {
+    private func socialUnavailable(_ title: String, icon: String,
+                                   detail: String = "This section is unavailable in this build.") -> some View {
         VStack(spacing: 12) {
             Label(title, systemImage: icon).font(.title2.bold())
-            Text("This section is unavailable in this build.").foregroundStyle(.secondary)
+            Text(detail).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 32)
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("\(title.lowercased())-unavailable")
     }
 
     private func startSession(setup: SoundSetup? = nil, useCurrentSoundAsFallback: Bool = false) {
@@ -608,6 +645,7 @@ struct ContentView: View {
         guard !offer.setup.isLocked(unlocked: storeManager.isUnlocked) else {
             pendingLearn = nil
             pendingReply = nil
+            pendingInstrument = nil
             return
         }
         AppAnalytics.shared.record(.lockedSoundUnlocked)
@@ -654,6 +692,7 @@ struct ContentView: View {
         guard !engine.isRunning, !startingSession else {
             pendingLearn = nil
             pendingReply = nil
+            pendingInstrument = nil
             soundError = "Close your current session, then open this sound again."
             return
         }
@@ -728,9 +767,45 @@ struct ContentView: View {
     }
 
     private func openSocialLink(_ url: URL) {
+        if InstrumentDocument.isInstrumentFile(url) { return openInstrumentFile(url) }
         if InviteManager.shared.capture(url, signedInAndReady: auth.isSignedIn && !auth.needsProfileSetup) { return }
         guard let link = PerformanceLink(url: url) else { return }
         openPerformance(link)
+    }
+
+    /// "Play this instrument" / "Play this exactly" from a post, or Play in My instruments.
+    private func openInstrument(_ request: PlayInstrumentRequest) {
+        showInstruments = false
+        linkedPerformance = nil
+        dismissAllSheets {
+            guard !engine.isRunning else { return playInstrument(request) }
+            pendingInstrument = request
+            if let sound = request.sound { trySharedSound(sound) } else { startSession() }
+        }
+    }
+
+    /// The instrument changes only the layout; the sound changes only for "Play this exactly".
+    private func playInstrument(_ request: PlayInstrumentRequest) {
+        let sound = request.sound.flatMap { engine.applySoundSetup($0, store: storeManager) ? $0 : nil }
+        if request.sound != nil && sound == nil {
+            soundError = "This setup is unavailable or requires a sound pack you don't own."
+        }
+        engine.playInstrument(request.document, sourceVideoID: request.sourceVideoID)
+        if let sound { engine.routeWheelSound(useSoundFont: sound.useSoundFont) }
+    }
+
+    /// A `.handstrudel-instrument` file opened from Files, AirDrop or Messages.
+    private func openInstrumentFile(_ url: URL) {
+        do {
+            let item = try MyInstrumentsStore.shared.importFile(at: url)
+            instrumentsNotice = "Added \(item.name) to My instruments."
+            Task { await MyInstrumentsStore.shared.sync() }
+        } catch {
+            instrumentsNotice = error.localizedDescription
+        }
+        guard !engine.isRunning else { return soundError = instrumentsNotice }
+        destination = .music
+        showInstruments = true
     }
 
     private func viewDraftPost(_ id: UUID) {
@@ -879,38 +954,32 @@ struct ContentView: View {
         !engine.gridModeEnabled && !engine.drumModeEnabled
             && !engine.learnModeEnabled && !engine.chordMelodyModeEnabled
             && !engine.radialChordMelodyModeEnabled && !engine.splitChordMelodyModeEnabled && !engine.scaleChordMelodyModeEnabled
-            && !engine.soundFontModeEnabled
+            && !engine.soundFontModeEnabled && engine.surfaceInstrument == nil
     }
 
     // MARK: - Split / Scale overlay data helpers
 
-    /// Lettered chord names per zone, with a "⁷" suffix when the player's
-    /// voicing is 7ths (Scale mode's default).
-    private func splitChordNames(zoneDegrees: [Int]) -> [String] {
-        zoneDegrees.map { engine.wheelChordName(degree: $0) }
+    /// Lettered chord names per zone, with a "⁷" suffix in Scale mode to
+    /// signal the 7th-chord voicing.
+    private func splitChordNames(zoneDegrees: [Int], rules: WheelRules) -> [String] {
+        zoneDegrees.map {
+            chordDisplayName(key: engine.selectedKey, scale: engine.selectedScale, degree: $0) + rules.chordNameSuffix
+        }
     }
 
-    /// MIDI notes the melody side maps to. Split: the voiced chord × 3 octaves
-    /// (9 notes for triads, 12 for 7ths). Scale: one octave of the full diatonic scale (7).
-    private func splitMelodyMidis(melodyDegree: Int, scaleMode: Bool) -> [Int] {
-        if scaleMode {
-            return scaleNotesOneOctave(key: engine.selectedKey, scale: engine.selectedScale)
-        }
-        return engine.wheelMelodyLanes(degree: melodyDegree)
+    /// MIDI notes the melody side maps to. Split: triad × 3 octaves (9 notes,
+    /// chord-tone snap). Scale: one octave of the full diatonic scale (7).
+    private func splitMelodyMidis(melodyDegree: Int, rules: WheelRules) -> [Int] {
+        rules.noteLanes(key: engine.selectedKey, scale: engine.selectedScale, chordDegree: melodyDegree)
     }
 
     /// Lane indices that are chord tones of the active chord (Scale mode only).
     /// The overlay colors these with the chord accent so the player can see
     /// safe targets — Split returns an empty set since every lane is already
     /// a chord tone.
-    private func splitChordToneLanes(melodyMidis: [Int], melodyDegree: Int, scaleMode: Bool,
-                                     voicing: ChordVoicing) -> Set<Int> {
-        guard scaleMode else { return [] }
-        let chord = voicing.notes(key: engine.selectedKey, scale: engine.selectedScale, degree: melodyDegree)
-        let toneClasses = Set(chord.map { $0 % 12 })
-        return Set(melodyMidis.enumerated().compactMap { idx, midi in
-            toneClasses.contains(midi % 12) ? idx : nil
-        })
+    private func splitChordToneLanes(melodyMidis: [Int], melodyDegree: Int, rules: WheelRules) -> Set<Int> {
+        rules.chordToneLanes(key: engine.selectedKey, scale: engine.selectedScale,
+                             chordDegree: melodyDegree, lanes: melodyMidis)
     }
 
     // MARK: - Split mode touch handlers
@@ -982,13 +1051,14 @@ struct ContentView: View {
     /// them under `parentVoice` so the matching `splitTouchExit` can stop them.
     private func splitTouchEnter(parentVoice: String, zone: SplitTouchZone) {
         guard engine.isRunning, !engine.isPaused, scenePhase == .active else { return }
-        let scaleMode = engine.scaleChordMelodyModeEnabled
+        let rules = engine.wheelRules
         let native = splitUsesSoundFont && engine.soundFontEngine.startIfNeeded(program: engine.selectedSoundFontInstrument.program)
         switch zone {
         case .chord(let sub):
             let degree = engine.chordMelodyModeManager.degreeForZone(sub.wedge)
-            // The player's voicing: 7ths in Scale mode by default, else triads.
-            let absoluteTones = engine.wheelChordTones(degree: degree).map { $0 + sub.octave * 12 }
+            // Voicing comes from the music, not the instrument (the Scale wheel plays 7ths).
+            let voicing = rules.chordTones(key: engine.selectedKey, scale: engine.selectedScale, degree: degree)
+            let absoluteTones = voicing.map { $0 + sub.octave * 12 }
             engine.holdJamVoice(parentVoice, pitches: absoluteTones, velocity: 0.7, native: native)
             var subs: [String] = []
             for (i, note) in absoluteTones.enumerated() {
@@ -1007,19 +1077,13 @@ struct ContentView: View {
             syncSplitTouchChordToManager()
         case .melody(let note):
             let lane = note.lane
-            let lanes: [Int]
-            if scaleMode {
-                // Scale mode: one octave of the diatonic scale.
-                lanes = scaleNotesOneOctave(key: engine.selectedKey, scale: engine.selectedScale)
-            } else {
-                let degree = splitMelodySnapDegree
-                lanes = engine.wheelMelodyLanes(degree: degree)
-            }
+            let lanes = rules.noteLanes(key: engine.selectedKey, scale: engine.selectedScale,
+                                        chordDegree: splitMelodySnapDegree)
             guard !lanes.isEmpty else { return }
             let safe = max(0, min(lanes.count - 1, lane))
-            // Scale mode's outer band shifts the note an octave, like the chord
-            // side and the hand-tracked melody. Other layouts always report 0.
-            let midi = lanes[safe] + (scaleMode ? note.octave * 12 : 0)
+            // With a note octave band the rim shifts the note an octave, like
+            // the chord side and the hand-tracked melody.
+            let midi = lanes[safe] + (rules.notesOctaveBand ? note.octave * 12 : 0)
             let sv = "\(parentVoice)-m"
             splitNoteOn(voice: sv, midi: midi, velocity: 0.75, native: native)
             engine.holdJamVoice(parentVoice, pitches: [midi], velocity: 0.75, native: native)
@@ -1156,7 +1220,7 @@ struct ContentView: View {
             // outer ring, melody on the inner ring, rest in the middle).
             if engine.radialChordMelodyModeEnabled {
                 let zoneDegrees = engine.chordMelodyModeManager.zoneDegrees
-                let chordNames = splitChordNames(zoneDegrees: zoneDegrees)
+                let chordNames = zoneDegrees.map { engine.wheelChordName(degree: $0) }
                 let melodyDegree = engine.chordMelodyCurrentDegree ?? zoneDegrees.first ?? 0
                 let melodyMidis = engine.wheelMelodyLanes(degree: melodyDegree)
                 let melodyNames = melodyMidis.map { pitchClassName($0) }
@@ -1181,16 +1245,15 @@ struct ContentView: View {
             // takes the same shape either way; what differs is the melody
             // labels + the count.
             if engine.splitChordMelodyModeEnabled || engine.scaleChordMelodyModeEnabled {
-                let scaleMode = engine.scaleChordMelodyModeEnabled
+                let rules = engine.wheelRules
+                let swapHands = engine.wheelSwapHands
                 let zoneDegrees = engine.chordMelodyModeManager.zoneDegrees
-                let voicing = engine.chordVoicing
-                let chordNames = splitChordNames(zoneDegrees: zoneDegrees)
+                let chordNames = splitChordNames(zoneDegrees: zoneDegrees, rules: rules)
                 let melodyDegree = engine.chordMelodyCurrentDegree ?? zoneDegrees.first ?? 0
-                let melodyMidis = splitMelodyMidis(melodyDegree: melodyDegree, scaleMode: scaleMode)
+                let melodyMidis = splitMelodyMidis(melodyDegree: melodyDegree, rules: rules)
                 let melodyNames = melodyMidis.map { pitchClassName($0) }
                 let melodyCount = melodyMidis.count
-                let chordToneLanes = splitChordToneLanes(melodyMidis: melodyMidis, melodyDegree: melodyDegree,
-                                                         scaleMode: scaleMode, voicing: voicing)
+                let chordToneLanes = splitChordToneLanes(melodyMidis: melodyMidis, melodyDegree: melodyDegree, rules: rules)
                 SplitChordMelodyOverlayView(
                     zoneDegrees: zoneDegrees,
                     chordNames: chordNames,
@@ -1203,12 +1266,13 @@ struct ContentView: View {
                     melodyLane: engine.chordMelodyMelodyLane,
                     melodyHandPinching: engine.chordMelodyModeManager.isMelodyHandPinching,
                     melodyResting: engine.chordMelodyModeManager.melodyResting,
-                    swapHands: engine.chordMelodySwapHands,
+                    swapHands: swapHands,
                     touchedChordSubzones: splitTouchChordZones,
                     touchedMelodyNotes: splitTouchMelodyNotes,
                     chordToneLanes: chordToneLanes,
                     melodyOctaveShift: engine.chordMelodyModeManager.currentMelodyOctaveShift,
-                    scaleLayout: scaleMode
+                    scaleLayout: rules.notesOctaveBand,
+                    geometry: rules.geometry
                 )
                 .ignoresSafeArea()
                 .accessibilityHidden(true)
@@ -1219,11 +1283,12 @@ struct ContentView: View {
                 SplitTouchOverlay(
                     zoneCount: max(1, zoneDegrees.count),
                     melodyCount: melodyCount,
-                    swapHands: engine.chordMelodySwapHands,
+                    swapHands: swapHands,
                     enabled: !engine.isPaused && scenePhase == .active,
                     chordLabels: chordNames,
                     melodyLabels: melodyMidis.map { midiNoteName($0) },
-                    melodyOctaveBand: scaleMode,
+                    melodyOctaveBand: rules.notesOctaveBand,
+                    geometry: rules.geometry,
                     onZoneEnter: { voice, zone in splitTouchEnter(parentVoice: voice, zone: zone) },
                     onZoneExit: { voice in splitTouchExit(parentVoice: voice) },
                     touchedChordSubzones: $splitTouchChordZones,
@@ -1231,6 +1296,16 @@ struct ContentView: View {
                 )
                 .ignoresSafeArea()
             }
+
+            // Format 2 instruments (grid, keys, pads, orbs, …) on the generic renderer.
+            if engine.surfaceInstrument != nil {
+                InstrumentSurfaceView(player: engine.instrumentSurface,
+                                      enabled: !engine.isPaused && scenePhase == .active)
+                    .ignoresSafeArea()
+            }
+            #if DEBUG
+            EngineNoteLogProbe()
+            #endif
 
             // Learn mode overlay (Guitar Hero scrolling notes)
             if engine.learnModeEnabled {
@@ -1306,7 +1381,7 @@ struct ContentView: View {
                 }
 
                 // Floating code pill — hide in grid/drum/learn/chord/soundfont mode
-                if !engine.gridModeEnabled && !engine.drumModeEnabled && !engine.learnModeEnabled && !engine.chordMelodyModeEnabled && !engine.radialChordMelodyModeEnabled && !engine.splitChordMelodyModeEnabled && !engine.scaleChordMelodyModeEnabled && !engine.soundFontModeEnabled {
+                if !engine.gridModeEnabled && !engine.drumModeEnabled && !engine.learnModeEnabled && !engine.chordMelodyModeEnabled && !engine.radialChordMelodyModeEnabled && !engine.splitChordMelodyModeEnabled && !engine.scaleChordMelodyModeEnabled && !engine.soundFontModeEnabled && engine.surfaceInstrument == nil {
                     codePill
                         .padding(.horizontal, 20)
                         .padding(.top, 2)
@@ -1315,7 +1390,7 @@ struct ContentView: View {
                 Spacer()
 
                 // Note badge — hide in grid/drum/learn/chord/soundfont mode
-                if !engine.gridModeEnabled && !engine.drumModeEnabled && !engine.learnModeEnabled && !engine.chordMelodyModeEnabled && !engine.radialChordMelodyModeEnabled && !engine.splitChordMelodyModeEnabled && !engine.scaleChordMelodyModeEnabled && !engine.soundFontModeEnabled {
+                if !engine.gridModeEnabled && !engine.drumModeEnabled && !engine.learnModeEnabled && !engine.chordMelodyModeEnabled && !engine.radialChordMelodyModeEnabled && !engine.splitChordMelodyModeEnabled && !engine.scaleChordMelodyModeEnabled && !engine.soundFontModeEnabled && engine.surfaceInstrument == nil {
                     noteBadge
 
                     beatRing
@@ -1336,10 +1411,17 @@ struct ContentView: View {
                         .padding(.bottom, 4)
                 }
 
-                // Bottom controls
-                bottomControls
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 16)
+                // Bottom controls, or the "Make an instrument" panel in their place
+                if showMakeInstrument && canMakeInstrument {
+                    MakeInstrumentPanel(engine: engine, store: storeManager) { showMakeInstrument = false }
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                } else {
+                    bottomControls
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 16)
+                }
 
                 // Filter name toast
                 if showFilterName {
@@ -1461,6 +1543,14 @@ struct ContentView: View {
 
     // MARK: - Top Bar
 
+    /// "Make an instrument" shows on the Scale and Split wheels when the
+    /// remote flag (or a DEBUG override) turns it on, outside recording.
+    private var canMakeInstrument: Bool {
+        remoteConfig.aiInstrumentsEnabled
+            && (engine.scaleChordMelodyModeEnabled || engine.splitChordMelodyModeEnabled)
+            && !isRecording && !recorderBusy && recordCountdown == 0
+    }
+
     private var topBar: some View {
         HStack {
             // Beat dots
@@ -1490,6 +1580,19 @@ struct ContentView: View {
             .accessibilityHidden(true)
 
             Spacer(minLength: 8)
+
+            StageInstrumentChip(engine: engine)
+            if canMakeInstrument {
+                Button { showMakeInstrument.toggle() } label: {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: 44)
+                        .background(showMakeInstrument ? palette.mediaAccent.opacity(0.6) : .black.opacity(0.4), in: Circle())
+                }
+                .accessibilityLabel("Make an instrument")
+                .accessibilityIdentifier("make-instrument-button")
+            }
 
             Button { showSetups = true } label: {
                 Image(systemName: "square.stack")
@@ -2372,7 +2475,8 @@ struct ContentView: View {
         do {
             let sound = engine.currentSoundSetup
             draft = try drafts.begin(instrument: sound?.instrumentName, mode: currentModeName, soundSetup: sound,
-                                     backingCredit: backing?.credit, replyTo: replyTarget, halfSpeed: recordAtHalfSpeed)
+                                     backingCredit: backing?.credit, replyTo: replyTarget, halfSpeed: recordAtHalfSpeed,
+                                     playedInstrument: engine.instrumentForPosting)
         } catch {
             recordingError = "Couldn’t create a private draft. \(error.localizedDescription)"
             return

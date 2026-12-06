@@ -267,6 +267,103 @@ struct ControlSheet: View {
         upgradeSheet(storeManager: storeManager, packId: packId)
     }
 
+    /// Play any bundled instrument file (`shared/instruments/library/`) or
+    /// downloaded one (`InstrumentCatalog`), grouped by surface. Debug builds
+    /// always; release builds only when `instruments.surfaces_enabled` is on.
+    private var instrumentFilesVisible: Bool {
+        #if DEBUG
+        return true
+        #else
+        return RemoteConfig.shared.instrumentSurfacesEnabled
+        #endif
+    }
+
+    private var showsInstrumentFilePicker: Bool {
+        instrumentFilesVisible
+            && (currentMode == .splitChordMelody || currentMode == .scaleChordMelody || engine.surfaceInstrument != nil)
+    }
+
+    private static let surfaceOrder = ["split_wheel", "radial", "grid", "keys", "strips", "pads", "arc", "orbs"]
+
+    private static func surfaceTitle(_ type: String) -> String {
+        switch type {
+        case "split_wheel": return "Wheels"
+        case "radial": return "Radial"
+        case "grid": return "Grids"
+        case "keys": return "Keys"
+        case "strips": return "Strips"
+        case "pads": return "Pads"
+        case "arc": return "Arcs"
+        case "orbs": return "Orbs"
+        default: return type
+        }
+    }
+
+    private var instrumentFilePicker: some View {
+        HStack {
+            Text("Instrument file")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundColor(.primary.opacity(0.8))
+            Spacer()
+            Menu {
+                let all = InstrumentCatalog.shared.all
+                let types = Self.surfaceOrder.filter { type in all.contains { $0.surfaceType == type } }
+                ForEach(types, id: \.self) { type in
+                    Section(Self.surfaceTitle(type)) {
+                        ForEach(all.filter { $0.surfaceType == type }, id: \.id) { instrument in
+                            Button {
+                                engine.playInstrument(instrument)
+                            } label: {
+                                if instrument.id == engine.wheelInstrument.id {
+                                    Label(instrument.name, systemImage: "checkmark")
+                                } else {
+                                    Text(instrument.name)
+                                }
+                            }
+                            .accessibilityIdentifier("instrument-file-\(instrument.id)")
+                        }
+                    }
+                }
+                let mine = MyInstrumentsStore.shared.items
+                if !mine.isEmpty {
+                    Section("My instruments") {
+                        ForEach(mine) { item in
+                            Button {
+                                engine.playInstrument(item.document, sourceVideoID: item.sourceVideoID)
+                            } label: {
+                                if item.document.spec.id == engine.wheelInstrument.id {
+                                    Label(item.name, systemImage: "checkmark")
+                                } else if item.document.isAIGenerated {
+                                    Label("\(item.name) (Made with AI)", systemImage: "sparkles")
+                                } else {
+                                    Text(item.name)
+                                }
+                            }
+                            .accessibilityIdentifier("instrument-file-\(item.document.spec.id)")
+                        }
+                    }
+                }
+            } label: {
+                Text(engine.wheelInstrument.name)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+            .accessibilityIdentifier("instrument-file-picker")
+        }
+    }
+
+    #if DEBUG
+    /// Forces "Make an instrument" on in Debug builds, whatever remote config says.
+    private var forceAIInstrumentsToggle: some View {
+        Toggle(isOn: Binding(get: { UserDefaults.standard.bool(forKey: "forceAIInstruments") },
+                             set: { UserDefaults.standard.set($0, forKey: "forceAIInstruments"); RemoteConfig.shared.objectWillChange.send() })) {
+            Text("Make an instrument (AI)")
+                .font(.system(size: 11, weight: .medium, design: .rounded))
+                .foregroundColor(.primary.opacity(0.8))
+        }
+        .accessibilityIdentifier("force-ai-instruments")
+    }
+    #endif
+
     // MARK: - Mode
 
     private enum AppMode: String { case melodic, flow, hybrid, lead, grid, drums, learn, chordMelody, radialChordMelody, splitChordMelody, scaleChordMelody, soundFont }
@@ -314,7 +411,7 @@ struct ControlSheet: View {
              .soundFont, .grid:
             return true
         default:
-            return false
+            return engine.surfaceInstrument != nil
         }
     }
 
@@ -346,6 +443,12 @@ struct ControlSheet: View {
 
     private var modeSection: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if showsInstrumentFilePicker && engine.surfaceInstrument != nil {
+                Text("Plays in your key, scale, chords and sound.")
+                    .font(.footnote)
+                    .foregroundStyle(palette.muted)
+                instrumentFilePicker
+            }
             if currentMode == .chordMelody || currentMode == .radialChordMelody || currentMode == .splitChordMelody || currentMode == .scaleChordMelody {
                 quantizeRow
                 VStack(alignment: .leading, spacing: 10) {
@@ -368,6 +471,13 @@ struct ControlSheet: View {
                             .foregroundColor(.primary.opacity(0.8))
                     }
                     .tint(palette.accent)
+
+                    if showsInstrumentFilePicker {
+                        instrumentFilePicker
+                    }
+                    #if DEBUG
+                    forceAIInstrumentsToggle
+                    #endif
 
                     Toggle(isOn: $engine.chordMelodyAutoStrum) {
                         Text("Auto-strum (re-articulate on each beat)")

@@ -223,6 +223,13 @@ final class EngineController: ObservableObject {
     /// Route Scale mode through the native SoundFont sampler.
     @Published var scaleUseSoundFont: Bool = true
     @Published var chordMelodySwapHands = false  // left=chords by default; toggle for lefties
+    /// An instrument file other than the built-in wheels that the Scale/Split
+    /// wheel is playing. Nil plays the built-in wheel for the current mode.
+    /// Cleared by every mode switch.
+    @Published private(set) var customInstrument: InstrumentSpec?
+    /// The file behind `customInstrument` and the post it came from, when it was opened from a
+    /// post, My instruments or a file. Posted with takes so viewers can play the same instrument.
+    @Published private(set) var customInstrumentSource: PostedInstrument?
     @Published var chordMelodyPadVolume: Double = 0.6   // sustained chord pad gain (100% of the 0…0.6 slider range)
     let chordMelodyModeManager = ChordMelodyModeManager()
     @Published var chordMelodyCurrentDegree: Int? = nil
@@ -586,9 +593,14 @@ final class EngineController: ObservableObject {
     private let chordMelodyMode = ChordMelodyModeController()
     private let learnMode = LearnModeController()
     private let soundFontMode = SoundFontModeController()
+    private let instrumentSurfaceMode = InstrumentSurfaceModeController()
+    /// Plays format 2 instruments (`InstrumentLayout`) from touch and hands.
+    let instrumentSurface = InstrumentSurfacePlayer()
+    private lazy var instrumentSink = EngineInstrumentSink(engine: self)
 
     private var activeMode: ModeController {
         if learnModeEnabled { return learnMode }
+        if customInstrument?.isSurfaceInstrument == true { return instrumentSurfaceMode }
         if soundFontModeEnabled { return soundFontMode }
         // Radial mode normally goes through the WebView-synth chord-melody
         // controller, but flipping the per-mode toggle routes it through the
@@ -759,27 +771,12 @@ final class EngineController: ObservableObject {
         // idempotent, so this covers both the mode-switch and restore paths.
         soundFontEngine.startIfNeeded(program: selectedSoundFontInstrument.program)
 
-        chordMelodyModeManager.layout = scaleChordMelodyModeEnabled ? .scale
-            : splitChordMelodyModeEnabled ? .split
-            : radialChordMelodyModeEnabled ? .radial
-            : .grid
-        chordMelodyModeManager.swapHands = chordMelodySwapHands
-        chordMelodyModeManager.videoAspect = handTracker.videoWidth / handTracker.videoHeight
-        let bounds = UIScreen.main.bounds
-        chordMelodyModeManager.screenAspect = bounds.width / bounds.height
-
+        configureWheelManager()
         let elapsed = startTime.map { Date().timeIntervalSince($0) } ?? 0
-        let scaleMode = scaleChordMelodyModeEnabled
-        let chordTones: (Int) -> [Int] = { [weak self] degree in
-            self?.wheelChordTones(degree: degree) ?? []
-        }
-        let melodyTones: (Int) -> [Int] = { [weak self] degree in
-            guard let self else { return [] }
-            if scaleMode {
-                return scaleNotesOneOctave(key: self.selectedKey, scale: self.selectedScale)
-            }
-            return self.wheelMelodyLanes(degree: degree)
-        }
+        let key = selectedKey, scale = selectedScale
+        let tones = chordMelodyTones(key: key, scale: scale)
+        let chordTones = tones.chord
+        let melodyTones = tones.melody
 
         // SoundFont mode intentionally runs free-time — passing quantize here
         // makes the pad/melody/accent strikes wait for grid boundaries, which
@@ -1371,6 +1368,7 @@ final class EngineController: ObservableObject {
         strudelBridge.noteOff(hand: "touch2")
         strudelBridge.noteOff(hand: "lead")
         leadVoiceMidi = nil
+        instrumentSurface.releaseAll()
         strudelBridge.stop()
         soundFontEngine.allNotesOff()
         for peer in Array(remoteJamVoices.keys) { playJamVoices([:], peer: peer) }
@@ -1395,6 +1393,80 @@ final class EngineController: ObservableObject {
         jamSession.replayRemoteVoices()
     }
 
+    /// The Scale/Split wheel's behaviour, from its instrument file.
+    var wheelInstrument: InstrumentSpec {
+        if let customInstrument { return customInstrument }
+        return scaleChordMelodyModeEnabled ? InstrumentLibrary.scaleWheel : InstrumentLibrary.splitWheel
+    }
+
+    /// The instrument's rules with the player's chord voicing for the current
+    /// mode: voicing is a music setting, so the file never decides it.
+    var wheelRules: WheelRules {
+        var rules = wheelInstrument.rules
+        rules.voicing = chordVoicing
+        return rules
+    }
+
+    /// The format 2 instrument on screen, if one is playing instead of a mode's own UI.
+    var surfaceInstrument: InstrumentSpec? { customInstrument?.isSurfaceInstrument == true ? customInstrument : nil }
+
+    /// The player's music that instrument zones resolve against.
+    var instrumentMusicContext: InstrumentMusicContext {
+        InstrumentMusicContext(key: selectedKey, scale: selectedScale, progression: chordMelodyProgression.degrees)
+    }
+
+    /// Chord hand on the right: the instrument's side, mirrored by the player's
+    /// swap-hands setting. Equals `chordMelodySwapHands` for built-in wheels.
+    var wheelSwapHands: Bool { wheelRules.swapHands(playerSwap: chordMelodySwapHands) }
+
+    /// Play an instrument file on the wheel. The instrument only changes the
+    /// wheel's layout and behaviour; key, scale, progression and sound stay as
+    /// the player set them, and the wheel adapts to them.
+    func playInstrument(_ instrument: InstrumentSpec) {
+        if instrument.isSurfaceInstrument {
+            // Any other surface plays on the generic renderer, over the base
+            // (melodic) mode's state, with the player's music.
+            switchMode(grid: false, drums: false, learn: false)
+            customInstrument = instrument
+            instrumentSurface.sink = instrumentSink
+            instrumentSurface.context = instrumentMusicContext
+            instrumentSurface.load(instrument)
+            #if DEBUG
+            EngineNoteLog.clear()
+            #endif
+            return
+        }
+        let mode = instrument.baseMode
+        switchMode(grid: false, drums: false, learn: false,
+                   splitChordMelody: mode == .splitchordmelody, scaleChordMelody: mode == .scalechordmelody)
+        customInstrument = instrument.isBuiltIn ? nil : instrument
+    }
+
+    /// Play a validated instrument file, remembering the document (with fields this version
+    /// doesn't read, such as the AI marker) and the post it came from for credit.
+    /// Like `playInstrument(_:)`, it keeps the player's sound.
+    func playInstrument(_ document: InstrumentDocument, sourceVideoID: UUID?) {
+        playInstrument(document.spec)
+        customInstrumentSource = customInstrument == nil ? nil
+            : PostedInstrument(document: document, sourceVideoID: sourceVideoID)
+    }
+
+    /// Route the wheel the instrument runs on through the SoundFont sampler or the synth, as a
+    /// posted sound asks ("Play this exactly").
+    func routeWheelSound(useSoundFont: Bool) {
+        if scaleChordMelodyModeEnabled { scaleUseSoundFont = useSoundFont }
+        if splitChordMelodyModeEnabled { splitUseSoundFont = useSoundFont }
+    }
+
+    /// The instrument a take records with. Bundled and downloaded catalog instruments ship with
+    /// the app, so they're not posted; files from posts, My instruments or generation are.
+    var instrumentForPosting: PostedInstrument? {
+        guard let customInstrument else { return nil }
+        if let source = customInstrumentSource, source.document.spec == customInstrument { return source }
+        if InstrumentCatalog.shared.all.contains(customInstrument) { return nil }
+        return PostedInstrument(document: InstrumentDocument(spec: customInstrument), sourceVideoID: nil)
+    }
+
     /// Call when switching modes to stop lingering sounds
     func switchMode(grid: Bool, drums: Bool, learn: Bool, chordMelody: Bool = false,
                     lead: Bool = false, hybrid: Bool = false, flow: Bool = false,
@@ -1402,6 +1474,9 @@ final class EngineController: ObservableObject {
                     splitChordMelody: Bool = false,
                     scaleChordMelody: Bool = false) {
         silenceAll()
+        customInstrument = nil
+        instrumentSurface.load(nil)
+        customInstrumentSource = nil
         gridModeEnabled = grid
         drumModeEnabled = drums
         learnModeEnabled = learn
@@ -1556,4 +1631,40 @@ private class DisplayLinkTarget: NSObject {
     let callback: () -> Void
     init(callback: @escaping () -> Void) { self.callback = callback }
     @objc func handleDisplayLink() { callback() }
+}
+
+// MARK: - Wheel instruments
+
+extension EngineController {
+    /// Point the shared chord+melody manager at the current mode, and — for
+    /// the Split/Scale wheel — at the playing instrument file.
+    func configureWheelManager() {
+        let manager = chordMelodyModeManager
+        if splitChordMelodyModeEnabled || scaleChordMelodyModeEnabled {
+            let rules = wheelRules
+            manager.layout = rules.noteSource == .scaleOneOctave || rules.notesOctaveBand ? .scale : .split
+            manager.geometry = rules.geometry
+            manager.melodyOctaveBand = rules.notesOctaveBand
+            manager.swapHands = rules.swapHands(playerSwap: chordMelodySwapHands)
+        } else {
+            manager.layout = radialChordMelodyModeEnabled ? .radial : .grid
+            manager.geometry = .standard
+            manager.melodyOctaveBand = true
+            manager.swapHands = chordMelodySwapHands
+        }
+        manager.videoAspect = handTracker.videoWidth / handTracker.videoHeight
+        let bounds = UIScreen.main.bounds
+        manager.screenAspect = bounds.width / bounds.height
+    }
+
+    /// Chord voicing and note lanes for the hand-tracked chord+melody modes.
+    /// The wheel takes its lanes from its instrument; the older layouts fan
+    /// three octaves of chord tones. Voicing is always the player's setting.
+    func chordMelodyTones(key: MusicKey, scale: Scale) -> (chord: (Int) -> [Int], melody: (Int) -> [Int]) {
+        var rules = splitChordMelodyModeEnabled || scaleChordMelodyModeEnabled
+            ? wheelRules : InstrumentLibrary.splitWheel.rules
+        rules.voicing = chordVoicing
+        return ({ rules.chordTones(key: key, scale: scale, degree: $0) },
+                { rules.noteLanes(key: key, scale: scale, chordDegree: $0) })
+    }
 }
