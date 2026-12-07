@@ -12,7 +12,9 @@
 // splitOctaveShift. If those constants change, update GEOM below.
 
 export const GEOM = {
+  // The radial wheel's rim; the Split and Scale wheels use their geometry radius (1.0) for air hands too.
   radialRadiusFraction: 0.92,
+  wheelRadiusFraction: 1.0,
   splitDeadzone: 0.36,
   octaveBand: 0.8,
   baseRadius: 0.62, // comfortably inside the base-octave band
@@ -21,7 +23,8 @@ export const GEOM = {
 
 /** Wheel polar → screen-space point (0..1, top-left origin). */
 function polarToScreen(angleDeg, radius, screenAspect) {
-  const R = Math.min(0.5 * screenAspect, 0.5) * GEOM.radialRadiusFraction;
+  // The choreography plays the Scale wheel, so it uses the Split/Scale rim.
+  const R = Math.min(0.5 * screenAspect, 0.5) * GEOM.wheelRadiusFraction;
   const a = (angleDeg * Math.PI) / 180;
   const dx = radius * R * Math.sin(a);
   const dyUp = radius * R * Math.cos(a);

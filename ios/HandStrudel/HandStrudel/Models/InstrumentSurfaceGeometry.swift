@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// The area one zone covers on screen. Angles are radians clockwise from
 /// straight up.
@@ -156,6 +157,40 @@ struct InstrumentSurfaceGeometry {
     let rect: CGRect
 
     var surface: InstrumentLayout.Surface { layout.surface }
+
+    /// Narrowest and widest play area in regular width (docs/ipad-native.md, section 2.4).
+    static let regularAspectRange: ClosedRange<CGFloat> = 0.60...1.50
+
+    /// The play area inside a stage canvas of `canvas` points, shared by the touch layer and hand tracking.
+    /// With the bars over the canvas (every iPhone) it leaves room for the top bar, its status line and the
+    /// bottom controls, as it always has; with the bars beside the canvas, or rails, 16 pt on every side.
+    /// In regular width the result is then shrunk, centred, until its aspect is within `regularAspectRange`.
+    static func playRect(canvas: CGSize, safeTop: CGFloat, safeBottom: CGFloat,
+                         barsOverCanvas: Bool, regular: Bool = false) -> CGRect {
+        let bounds = CGRect(origin: .zero, size: canvas)
+        var rect = barsOverCanvas
+            ? CGRect(x: 14, y: safeTop + 96, width: bounds.width - 28, height: bounds.height - safeTop - 96 - safeBottom - 140)
+            : bounds.insetBy(dx: 16, dy: 16)
+        rect.size.width = max(0, rect.width)
+        rect.size.height = max(0, rect.height)
+        guard regular, rect.width > 0, rect.height > 0 else { return rect }
+        let aspect = rect.width / rect.height
+        if aspect > regularAspectRange.upperBound {
+            let width = (rect.height * regularAspectRange.upperBound).rounded(.down)
+            rect = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: rect.height)
+        } else if aspect < regularAspectRange.lowerBound {
+            let height = (rect.width / regularAspectRange.lowerBound).rounded(.down)
+            rect = CGRect(x: rect.minX, y: rect.midY - height / 2, width: rect.width, height: height)
+        }
+        return rect
+    }
+
+    /// The seam as docs/ipad-native.md (sections 2.4 and 5.2) names it. `regular` adds the aspect limit of
+    /// regular width; it is false on iPhone.
+    static func playRect(canvas: CGSize, safeArea: EdgeInsets, barsOverCanvas: Bool, regular: Bool = false) -> CGRect {
+        playRect(canvas: canvas, safeTop: safeArea.top, safeBottom: safeArea.bottom,
+                 barsOverCanvas: barsOverCanvas, regular: regular)
+    }
 
     func shapes(time: Double = 0) -> [ZoneShape] {
         layout.zones.indices.map { shape(of: $0, time: time) }

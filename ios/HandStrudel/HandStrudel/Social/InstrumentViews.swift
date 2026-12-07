@@ -37,6 +37,7 @@ struct PostInstrumentChip: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .hoverHighlight(Capsule())
         .accessibilityLabel("Instrument: \(summary.name)\(summary.aiGenerated ? ", made with AI" : "")")
         .accessibilityValue(summary.credit(poster: video.username) ?? "")
         .accessibilityIdentifier("post-instrument-chip")
@@ -53,6 +54,8 @@ struct PostInstrumentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let video: Video
     let summary: PostInstrumentSummary
+    /// Set when the feed's inspector column hosts this: Done collapses the column.
+    var onClose: (() -> Void)? = nil
     @ObservedObject private var store = MyInstrumentsStore.shared
     @State private var chain: [InstrumentChainLink] = []
     @State private var working = false
@@ -85,7 +88,7 @@ struct PostInstrumentSheet: View {
             .background(palette.background.ignoresSafeArea())
             .navigationTitle("Instrument")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { if let onClose { onClose() } else { dismiss() } } } }
             .sheet(item: $remixing) { item in
                 InstrumentEditorView(itemID: item.id, title: "Remix")
             }
@@ -93,6 +96,7 @@ struct PostInstrumentSheet: View {
         .tint(palette.accent)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+        .preference(key: FeedCoveredKey.self, value: onClose != nil && remixing != nil)
         .task(id: video.id) {
             chain = (try? await FeedService.instrumentChain(for: video.id)) ?? []
         }
@@ -220,6 +224,10 @@ struct MyInstrumentsView: View {
     @State private var exported: ExportedInstrument?
     @State private var failure: String?
     @State private var confirmDelete: MyInstrument?
+    @Environment(\.layoutContext) private var layout
+    /// Regular width: the exported file's share sheet, as a popover on the row it came from.
+    @State private var shareRequest: ShareRequest?
+    @State private var sharingItem: MyInstrument.ID?
 
     struct ExportedInstrument: Identifiable {
         let url: URL
@@ -250,7 +258,9 @@ struct MyInstrumentsView: View {
             .navigationTitle("My instruments")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                }
                 ToolbarItem(placement: .primaryAction) {
                     Button("Import", systemImage: "square.and.arrow.down") { importing = true }
                         .accessibilityIdentifier("import-instrument")
@@ -264,13 +274,11 @@ struct MyInstrumentsView: View {
             }
             .sheet(item: $editing) { item in InstrumentEditorView(itemID: item.id, title: "Edit instrument") }
             .sheet(item: $exported) { file in ShareSheet(activityItems: [file.url]).ignoresSafeArea() }
-            .confirmationDialog("Delete this instrument?", isPresented: Binding(get: { confirmDelete != nil },
+            // Compact: today's action sheet. Regular width: the same dialog as a popover on the row (row(_:)).
+            .confirmationDialog("Delete this instrument?", isPresented: Binding(get: { confirmDelete != nil && !layout.isRegular },
                                                                                  set: { if !$0 { confirmDelete = nil } }),
                                 titleVisibility: .visible, presenting: confirmDelete) { item in
-                Button("Delete \(item.name)", role: .destructive) {
-                    store.delete(item.id)
-                    Task { await store.sync() }
-                }
+                deleteButton(item)
             }
         }
         .tint(palette.accent)
@@ -308,8 +316,30 @@ struct MyInstrumentsView: View {
             } label: {
                 Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
             }
+            .hoverHighlight(Circle())
             .accessibilityLabel("More for \(item.name)")
             .accessibilityIdentifier("my-instrument-menu")
+            // Regular width: the export's share sheet and the delete dialog point at this row's menu. They sit on
+            // the row itself because List rows are separate cells, which an anchor preference cannot leave.
+            .confirmationDialog("Delete this instrument?", isPresented: Binding(
+                get: { layout.isRegular && confirmDelete?.id == item.id },
+                set: { if !$0 { confirmDelete = nil } }), titleVisibility: .visible) {
+                deleteButton(item)
+            }
+            .sharePresenter(Binding(
+                get: { sharingItem == item.id ? shareRequest : nil },
+                set: { if $0 == nil { shareRequest = nil; sharingItem = nil } }))
+        }
+        .regularContextMenu {
+            Button("Export file", systemImage: "square.and.arrow.up") { export(item) }
+            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete = item }
+        }
+    }
+
+    private func deleteButton(_ item: MyInstrument) -> some View {
+        Button("Delete \(item.name)", role: .destructive) {
+            store.delete(item.id)
+            Task { await store.sync() }
         }
     }
 
@@ -329,7 +359,12 @@ struct MyInstrumentsView: View {
                 try? FileManager.default.copyItem(at: url, to: copy)
             }
             #endif
-            exported = ExportedInstrument(url: url)
+            if layout.isRegular {
+                sharingItem = item.id
+                shareRequest = ShareRequest(items: [url])
+            } else {
+                exported = ExportedInstrument(url: url)
+            }
         } catch {
             failure = error.localizedDescription
         }
@@ -439,20 +474,35 @@ struct InstrumentEditorView: View {
 /// Which instrument file the wheel is playing, with its credit, shown on the stage.
 struct StageInstrumentChip: View {
     @ObservedObject var engine: EngineController
+    /// Only the icon, in a 44 pt circle: for the condensed top bar and the stage rails (docs/ipad-native.md,
+    /// section 2.5). The default is the chip with the instrument's name.
+    var iconOnly = false
 
     var body: some View {
         if let instrument = engine.customInstrument {
-            Label(instrument.name, systemImage: "circle.circle")
-                .font(.caption.weight(.semibold))
-                .lineLimit(1)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .foregroundStyle(.white)
-                .background(.black.opacity(0.5), in: Capsule())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Instrument: \(instrument.name)")
-                .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
-                .accessibilityIdentifier("stage-instrument")
+            if iconOnly {
+                Image(systemName: "circle.circle")
+                    .font(.body.weight(.semibold))
+                    .frame(width: 44, height: 44)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.5), in: Circle())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Instrument: \(instrument.name)")
+                    .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
+                    .accessibilityIdentifier("stage-instrument")
+            } else {
+                Label(instrument.name, systemImage: "circle.circle")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.5), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Instrument: \(instrument.name)")
+                    .accessibilityValue("Sound: \(engine.selectedSoundFontInstrument.name)")
+                    .accessibilityIdentifier("stage-instrument")
+            }
         }
     }
 }
@@ -461,7 +511,8 @@ struct StageInstrumentChip: View {
 /// from a post's instrument, whichever screen it was tapped on).
 @MainActor
 func dismissAllSheets(then action: @escaping () -> Void) {
-    let root = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
+    let root = UIApplication.shared.activeKeyWindow?.rootViewController
+        ?? UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow?.rootViewController }.first
     guard let root, root.presentedViewController != nil else { action(); return }
     var done = false
     let finish = {

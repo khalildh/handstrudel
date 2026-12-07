@@ -6,11 +6,15 @@ struct ControlSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutContext) private var layout
     @ObservedObject var engine: EngineController
     @ObservedObject var storeManager: StoreManager
     @Binding var playInput: StudioPlayInput
     @Binding var hideSkeletonWhenRecording: Bool
     @Binding var recordPerformanceMicrophone: Bool
+    /// Set when the panel is shown inline beside the stage (iPad, regular width): Done and "start lesson"
+    /// close the panel through it instead of dismissing a sheet (docs/ipad-native.md, section 2.6).
+    var onClose: (() -> Void)? = nil
     @State private var showStore = false
     @State private var showLearnPicker = false
     @State private var startLessonOnDismiss = false
@@ -23,6 +27,9 @@ struct ControlSheet: View {
     @State private var showInstrumentPicker = false
     @State private var showProgressionPicker = false
     @State private var exportedAudioURL: URL?
+    /// Regular width: the exported loop's share popover, pointing at the row's export button.
+    @State private var audioShareRequest: ShareRequest?
+    @State private var audioShareLoop: UUID?
     @State private var customProgressionText = ""
     @State private var section: SettingsSection = .sound
     /// Keep secondary modes out of the way until the player requests them.
@@ -57,42 +64,72 @@ struct ControlSheet: View {
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
-        .sheet(isPresented: $showStore) {
-            StoreView(storeManager: storeManager)
-        }
-        .sheet(isPresented: $showSetups) {
-            SoundSetupsView(engine: engine, store: storeManager) { setup in
-                engine.applySoundSetup(setup, store: storeManager)
-                showSetups = false
+        // The pickers are attached here, outside the page's foreground style, as their sheets were in 1.0.3:
+        // attached to their rows they inherited `palette.ink`, which turned Done white. Regular width: popovers
+        // pointing at the row (anchoredPresentation), on the raised surface so they stand out from the stage.
+        .anchoredPresentation(to: SettingsAnchor.presets) { anchor in
+            anchor.adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                SoundSetupsView(engine: engine, store: storeManager) { setup in
+                    engine.applySoundSetup(setup, store: storeManager)
+                    showSetups = false
+                }
+                .pickerPopoverSurface(palette, when: layout.isRegular)
             }
         }
-        .sheet(isPresented: $showScalePicker) {
-            ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+        .anchoredPresentation(to: SettingsAnchor.instrument) { anchor in
+            anchor.adaptivePopover(isPresented: $showInstrumentPicker, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: pickerArrowEdge) {
+                InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
+                    .sheetDetents([.large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
         }
-        .sheet(isPresented: $showInstrumentPicker) {
-            InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
+        .anchoredPresentation(to: SettingsAnchor.scale) { anchor in
+            anchor.adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
+                    .sheetDetents([.medium, .large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
         }
-        .sheet(isPresented: $showProgressionPicker) {
-            ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
+        .anchoredPresentation(to: SettingsAnchor.progression) { anchor in
+            anchor.adaptivePopover(isPresented: $showProgressionPicker, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: pickerArrowEdge) {
+                ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
+                    .sheetDetents([.large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
+        }
+        .sheet(isPresented: $showStore) {
+            StoreView(storeManager: storeManager)
+                .regularSheetSizing(.page, when: layout.isRegular)
+                .onAppear(perform: pauseForInlineSheet)
+                .onDisappear(perform: resumeAfterInlineSheet)
         }
         .sheet(isPresented: $showLearnPicker, onDismiss: {
-            if startLessonOnDismiss { startLessonOnDismiss = false; dismiss() }
+            if startLessonOnDismiss { startLessonOnDismiss = false; close() }
         }) {
             LearnSongPicker { song in
                 engine.loadLearnSong(song)
                 startLessonOnDismiss = true
                 showLearnPicker = false
             }
+            .onAppear(perform: pauseForInlineSheet)
+            .onDisappear(perform: resumeAfterInlineSheet)
         }
         .sheet(isPresented: $showAudioExport) {
             if let url = exportedAudioURL {
                 ShareSheet(activityItems: [url]).onDisappear { try? FileManager.default.removeItem(at: url) }
+            }
+        }
+        .anchoredPresentation(to: audioShareLoop) { source in
+            source.sharePresenter($audioShareRequest)
+        }
+        .onChange(of: audioShareRequest?.id) { id in
+            // The share popover closed: the exported file is no longer needed.
+            if id == nil, let url = exportedAudioURL, audioShareLoop != nil {
+                try? FileManager.default.removeItem(at: url)
+                exportedAudioURL = nil
+                audioShareLoop = nil
             }
         }
         .alert("Audio export", isPresented: Binding(
@@ -102,8 +139,7 @@ struct ControlSheet: View {
         } message: { Text(audioExportError ?? "") }
         .sheet(item: $paywallPackId) { packId in
             paywallSheet(for: packId)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
+                .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.medium, .large])
         }
         .task {
             if storeManager.products.isEmpty {
@@ -113,6 +149,29 @@ struct ControlSheet: View {
     }
 
     // MARK: - Helpers
+
+    /// Where the pickers' popovers point. The inline panel sits on the trailing edge of the window, so they
+    /// open to its left, over the stage (the arrow is on the popover's trailing edge). In a sheet that fills
+    /// the window there is no room beside a row, so they open below it.
+    private var pickerArrowEdge: Edge { onClose != nil ? .trailing : .top }
+
+    /// The rows the pickers' popovers point at.
+    private enum SettingsAnchor: Hashable { case presets, instrument, scale, progression }
+
+    /// Done, and starting a lesson: close the inline panel, or dismiss the sheet.
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    /// The sheet presentation of this view pauses the engine for its whole life (the stage owns that). The
+    /// inline panel keeps the stage live, so a full-screen sheet opened from it pauses and resumes on its own.
+    private func pauseForInlineSheet() {
+        if onClose != nil { engine.pause() }
+    }
+
+    private func resumeAfterInlineSheet() {
+        if onClose != nil { engine.resume() }
+    }
 
     private var settingsPage: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -130,6 +189,8 @@ struct ControlSheet: View {
                 StudioSettingsPanel {
                     Button { showSetups = true } label: { StudioSettingRow("Presets", icon: "square.stack") }
                         .buttonStyle(.plain)
+                        .accessibilityIdentifier("settings-presets")
+                        .popoverAnchorSource(SettingsAnchor.presets)
                 }
             case .play:
                 settingsPanel {
@@ -236,7 +297,8 @@ struct ControlSheet: View {
                     .frame(minWidth: 44, minHeight: 44)
             }
             .accessibilityLabel("Store")
-            Button("Done") { dismiss() }
+            Button("Done", action: close)
+                .keyboardShortcut(.cancelAction)
                 .fontWeight(.semibold)
                 .frame(minWidth: 44, minHeight: 44)
                 .accessibilityIdentifier("music-settings-done")
@@ -811,6 +873,7 @@ struct ControlSheet: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-instrument-picker")
+                        .popoverAnchorSource(SettingsAnchor.instrument)
                         StudioSettingsDivider()
                     }
                     StudioKeyMenu(selection: Binding(get: { engine.selectedKey }, set: {
@@ -823,12 +886,14 @@ struct ControlSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("scale-picker")
+                    .popoverAnchorSource(SettingsAnchor.scale)
                     if isChordMelodyFamily {
                         StudioSettingsDivider()
                         Button { showProgressionPicker = true } label: {
                             StudioSettingRow("Chords", value: engine.chordMelodyProgression.name, icon: "music.note.list")
                         }
                         .buttonStyle(.plain)
+                        .popoverAnchorSource(SettingsAnchor.progression)
                         StudioSettingsDivider()
                         chordVoicingMenu
                     }
@@ -1353,7 +1418,12 @@ struct ControlSheet: View {
                             do {
                                 if loop.hasCapturedAudio == true { exportedAudioURL = try AudioExporter.shareCaptured(loop) }
                                 else { exportedAudioURL = try await AudioExporter.exportLoop(loop) }
-                                showAudioExport = true
+                                if layout.isRegular, let url = exportedAudioURL {
+                                    audioShareLoop = loop.id
+                                    audioShareRequest = ShareRequest(items: [url])
+                                } else {
+                                    showAudioExport = true
+                                }
                             } catch {
                                 audioExportError = "Couldn't export this loop. The original is still saved."
                             }
@@ -1365,6 +1435,7 @@ struct ControlSheet: View {
                     }
                     .accessibilityLabel(loop.hasCapturedAudio == true ? "Export WAV" : "Export approximate M4A")
                     .disabled(exportingLoop)
+                    .popoverAnchorSource(loop.id)
 
                     // Delete
                     Button(action: { engine.deleteLoop(loop.id) }) {
@@ -1469,289 +1540,15 @@ struct ControlSheet: View {
     }
 }
 
-struct LoopShelfView: View {
-    @Environment(\.studioPalette) private var palette
-    @Environment(\.dismiss) private var dismiss
-    @ObservedObject var engine: EngineController
-    @State private var renameTarget: RecordedLoop?
-    @State private var nextName = ""
-    @State private var deleteTarget: RecordedLoop?
-    @State private var exportURL: URL?
-    @State private var isExporting = false
-    @State private var message: String?
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) {
-                    Label("PRIVATE AUDIO LIBRARY", systemImage: "waveform")
-                        .font(.caption.monospaced().weight(.semibold)).foregroundStyle(palette.accent)
-                    Text("Loop shelf").font(.system(.largeTitle, design: .serif)).accessibilityAddTraits(.isHeader)
-                    Text(engine.isRunning ? "Layer loops with the live instrument." : "Preview captured audio without opening the wheel.")
-                        .font(.subheadline).foregroundStyle(palette.muted)
-                    Picker("New recording length", selection: Binding(get: { engine.loopRecordingBars }, set: engine.setLoopRecordingBars)) {
-                        ForEach(LoopRecorder.barOptions, id: \.self) { bars in
-                            Text(bars == 1 ? "1 bar" : "\(bars) bars").tag(bars)
-                        }
-                    }
-                    .accessibilityIdentifier("loop-recording-length")
-                    if engine.savedLoops.isEmpty {
-                        Label("No loops yet", systemImage: "repeat").font(.headline)
-                        Text("Tap the repeat button on the wheel to capture app audio.")
-                            .font(.subheadline).foregroundStyle(palette.muted)
-                    }
-                    ForEach(engine.savedLoops) { loop in loopRow(loop) }
-                    if isExporting { ProgressView("Preparing audio") }
-                }
-                .padding(20)
-                .frame(maxWidth: 540)
-                .frame(maxWidth: .infinity, alignment: .center)
-            }
-            .background(palette.background.ignoresSafeArea())
-            .foregroundStyle(palette.ink)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+private extension View {
+    /// Detents and a drag indicator for the compact sheet; nothing for the popover of regular width, where
+    /// detents mean nothing.
+    @ViewBuilder
+    func sheetDetents(_ detents: Set<PresentationDetent>, when sheet: Bool) -> some View {
+        if sheet {
+            presentationDetents(detents).presentationDragIndicator(.visible)
+        } else {
+            self
         }
-        .tint(palette.accent)
-        .onDisappear {
-            engine.persistLoops()
-            if !engine.isRunning { engine.stopAllLoops() }
-        }
-        .sheet(item: $exportURL) { url in
-            ShareSheet(activityItems: [url])
-                .onDisappear { try? FileManager.default.removeItem(at: url) }
-        }
-        .alert("Rename loop", isPresented: Binding(get: { renameTarget != nil }, set: { if !$0 { renameTarget = nil } }),
-               presenting: renameTarget) { loop in
-            TextField("Loop name", text: $nextName)
-            Button("Save") { _ = engine.renameLoop(loop.id, to: nextName) }
-                .disabled(RecordedLoop.cleanName(nextName).isEmpty)
-            Button("Cancel", role: .cancel) {}
-        }
-        .confirmationDialog("Delete this loop?", isPresented: Binding(get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }),
-                            titleVisibility: .visible, presenting: deleteTarget) { loop in
-            Button("Delete loop", role: .destructive) { engine.deleteLoop(loop.id) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("Any WAV copies you've shared will stay where you saved them.") }
-        .alert("Loops", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(message ?? "") }
-    }
-
-    private func loopRow(_ loop: RecordedLoop) -> some View {
-        let playing = engine.playingLoopIds.contains(loop.id)
-        let captured = loop.hasCapturedAudio == true
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Button {
-                    if !engine.toggleLoopPlayback(loop.id) { message = "This loop couldn't play. Its audio file may be unavailable." }
-                } label: {
-                    Image(systemName: playing ? "stop.fill" : "play.fill")
-                        .foregroundStyle(palette.onAccent)
-                        .frame(width: 44, height: 44)
-                        .background(palette.accent, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(!captured && !engine.isRunning)
-                .accessibilityLabel("\(playing ? "Stop" : "Play") \(loop.name)")
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(loop.name).font(.headline)
-                    Text(captured ? "WAV · \(loop.duration.formatted(.number.precision(.fractionLength(1)))) s" : "Older note-event loop")
-                        .font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
-                }
-                Spacer(minLength: 3)
-                Menu {
-                    Button("Rename", systemImage: "pencil") { nextName = loop.name; renameTarget = loop }
-                    Button(captured ? "Export original WAV" : "Export approximate M4A", systemImage: "square.and.arrow.up") { export(loop) }
-                        .disabled(isExporting)
-                    Button("Delete", systemImage: "trash", role: .destructive) { deleteTarget = loop }
-                } label: {
-                    Image(systemName: "ellipsis.circle").frame(width: 44, height: 44)
-                }
-                .accessibilityLabel("Actions for \(loop.name)")
-            }
-            if captured {
-                HStack(spacing: 10) {
-                    Button {
-                        engine.toggleLoopMute(loop.id)
-                    } label: {
-                        Image(systemName: loop.muted == true ? "speaker.slash.fill" : "speaker.wave.2")
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(palette.accent)
-                    .accessibilityLabel(loop.muted == true ? "Unmute \(loop.name)" : "Mute \(loop.name)")
-                    Slider(value: Binding(get: { loop.playbackGain }, set: { engine.setLoopGain($0, for: loop.id) }),
-                           in: 0...1, step: 0.05, onEditingChanged: { if !$0 { engine.persistLoops() } })
-                        .accessibilityLabel("Volume for \(loop.name)")
-                    Text(loop.playbackGain, format: .percent.precision(.fractionLength(0)))
-                        .font(.caption.monospacedDigit()).foregroundStyle(palette.muted)
-                        .accessibilityHidden(true)
-                }
-            } else if !engine.isRunning {
-                Text("Open the wheel to play this older loop.").font(.caption).foregroundStyle(palette.muted)
-            }
-        }
-        .padding(12)
-        .background(palette.surface, in: RoundedRectangle(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(palette.border).allowsHitTesting(false) }
-    }
-
-    private func export(_ loop: RecordedLoop) {
-        guard !isExporting else { return }
-        isExporting = true
-        Task {
-            defer { isExporting = false }
-            do {
-                if loop.hasCapturedAudio == true { exportURL = try AudioExporter.shareCaptured(loop) }
-                else { exportURL = try await AudioExporter.exportLoop(loop) }
-            } catch { message = "Couldn't export this loop. The original is still saved." }
-        }
-    }
-}
-
-struct SoundSetupsView: View {
-    @Environment(\.studioPalette) private var palette
-    @ObservedObject var engine: EngineController
-    @ObservedObject var store: StoreManager
-    let onUse: (SoundSetup) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var setups = PersistenceManager.shared.loadSetups()
-    @State private var name = ""
-    @State private var choosingImport = false
-    @State private var showingImportReview = false
-    @State private var pendingImport: SoundPresetPack?
-    @State private var showingExport = false
-    @State private var exportDocument: SoundPresetFile?
-    @State private var message: String?
-
-    private var cleanName: String { String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(40)) }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                if let sound = engine.soundSetupForSaving, sound.isValid {
-                    Section("Current sound") {
-                        TextField("Preset name", text: $name)
-                            .accessibilityIdentifier("preset-name")
-                        Button("Save current preset") {
-                            if PersistenceManager.shared.addPreset(sound, named: cleanName) {
-                                setups = PersistenceManager.shared.loadSetups()
-                                name = ""
-                            }
-                        }
-                        .disabled(cleanName.isEmpty || setups.contains { $0.name == cleanName && $0.sound == sound })
-                    }
-                }
-                Section("Saved on this device") {
-                    if setups.isEmpty {
-                        Text("Save a sound from the studio or from a performance in the feed.")
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(setups) { setup in
-                        let locked = !setup.sound.requiredPacks.allSatisfy { store.isUnlocked($0) }
-                        Button { onUse(setup.sound) } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(setup.name)
-                                    Text([setup.sound.instrumentName, setup.sound.presetDetails]
-                                        .compactMap { $0 }.joined(separator: " / "))
-                                        .font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if locked { Image(systemName: "lock").accessibilityLabel("Requires a sound pack") }
-                            }
-                        }
-                        .disabled(locked || !setup.sound.isValid)
-                        .contextMenu {
-                            Button("Export this preset", systemImage: "square.and.arrow.up") { export([setup]) }
-                                .disabled(!setup.sound.isValid)
-                        }
-                    }
-                    .onDelete { indices in
-                        setups.remove(atOffsets: indices)
-                        PersistenceManager.shared.saveSetups(setups)
-                    }
-                }
-            }
-            .navigationTitle("Presets")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) {
-                    Menu {
-                        Button("Import preset file", systemImage: "square.and.arrow.down") { choosingImport = true }
-                            .accessibilityIdentifier("preset-import")
-                        Button("Export all presets", systemImage: "square.and.arrow.up") { export(setups) }
-                            .accessibilityIdentifier("preset-export")
-                            .disabled(setups.isEmpty)
-                    } label: {
-                        Label("Move or back up presets", systemImage: "arrow.up.arrow.down")
-                    }
-                    .accessibilityIdentifier("preset-transfer")
-                    .accessibilityHint("Preset files carry settings, not recordings or purchased sound packs.")
-                }
-            }
-        }
-        .tint(palette.accent)
-        .fileImporter(isPresented: $choosingImport, allowedContentTypes: [.json]) { result in
-            switch result {
-            case .success(let url):
-                Task {
-                    do {
-                        pendingImport = try await Task.detached(priority: .userInitiated) { try SoundPresetPack.read(from: url) }.value
-                        showingImportReview = true
-                    } catch { message = error.localizedDescription }
-                }
-            case .failure(let error): message = error.localizedDescription
-            }
-        }
-        .fileExporter(isPresented: $showingExport, document: exportDocument,
-                      contentType: .json, defaultFilename: "HandStrudel Presets") { result in
-            if case .failure(let error) = result { message = error.localizedDescription }
-            exportDocument = nil
-        }
-        .confirmationDialog("Import HandStrudel presets?", isPresented: $showingImportReview, titleVisibility: .visible) {
-            Button("Import presets") {
-                guard let pendingImport else { return }
-                self.pendingImport = nil
-                do {
-                    let count = try PersistenceManager.shared.importPresetPack(pendingImport)
-                    setups = PersistenceManager.shared.loadSetups()
-                    message = count == 0 ? "These presets are already saved on this device." : "Imported \(count) of \(pendingImport.presets.count) presets."
-                } catch { message = error.localizedDescription }
-            }
-            Button("Cancel", role: .cancel) { pendingImport = nil }
-        } message: {
-            if let pendingImport {
-                Text("This file contains \(pendingImport.presets.count) presets. Existing presets won't be replaced.")
-            }
-        }
-        .alert("Presets", isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
-            Button("OK", role: .cancel) {}
-        } message: { Text(message ?? "") }
-    }
-
-    private func export(_ setups: [NamedSoundSetup]) {
-        do {
-            exportDocument = SoundPresetFile(data: try SoundPresetPack(setups).encoded())
-            showingExport = true
-        } catch { message = error.localizedDescription }
-    }
-}
-
-private struct SoundPresetFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.json]
-    let data: Data
-
-    init(data: Data) { self.data = data }
-
-    init(configuration: ReadConfiguration) throws {
-        guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        self.data = data
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }

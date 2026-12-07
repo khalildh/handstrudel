@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Two-hand chord+melody mode.
@@ -74,10 +75,6 @@ final class ChordMelodyModeManager {
     /// the center, so a wider rest zone keeps hands from accidentally
     /// crossing into the other voice when they recenter.
     static let splitDeadzone: Double = WheelGeometry.standard.restRadius
-    /// The split wheel fills more of the screen than radial — both halves are
-    /// useful real estate (no concentric rings to fit), so we push the rim
-    /// out close to the shorter screen edge.
-    static let splitRadiusFraction: Double = WheelGeometry.standard.radius
     /// Below this radius (within a wedge), the chord plays at the base octave.
     /// Above it, the wedge is sub-split angularly into a `+1` and `−1` octave
     /// pair so the player can reach further out to shift octaves. The outer
@@ -149,6 +146,9 @@ final class ChordMelodyModeManager {
 
     var videoAspect: CGFloat = 0.75
     var screenAspect: CGFloat = 0.46
+    /// The share of the canvas above and below the note lanes (docs/ipad-native.md, section 2.3).
+    /// The engine copies `StageLayout.laneTop` / `laneBottom` in; iPhone keeps 0.15 / 0.20.
+    var lanePadding: (top: Double, bottom: Double) = (0.15, 0.20)
 
     // MARK: - Public read state (for UI)
 
@@ -187,7 +187,7 @@ final class ChordMelodyModeManager {
     /// cropping, then map the chord hand's half-screen range to the zones so
     /// the highlighted zone always lines up with where the player pinched.
     func xToZoneIndex(_ x: Double) -> Int {
-        let visible = visibleX(x)
+        let visible = visible(x, 0.5).x
         let halfRange: Double = swapHands
             ? (visible - 0.5) * 2.0
             : visible * 2.0
@@ -207,25 +207,23 @@ final class ChordMelodyModeManager {
         degreeForZone(xToZoneIndex(x))
     }
 
-    /// Remap raw Vision X into the on-screen visible range [0, 1].
-    private func visibleX(_ x: Double) -> Double {
-        guard videoAspect > 0, screenAspect > 0 else { return x }
-        if videoAspect > screenAspect {
-            // Camera is wider than screen → sides are cropped.
-            let visibleWidth = Double(screenAspect / videoAspect)
-            let offset = (1.0 - visibleWidth) / 2.0
-            return (x - offset) / visibleWidth
-        }
-        return x
+    /// Remap a raw camera point into the canvas's visible range [0, 1] through the shared projection
+    /// (cropped left and right on every iPhone, top and bottom in a landscape iPad canvas).
+    private func visible(_ x: Double, _ y: Double) -> (x: Double, y: Double) {
+        guard videoAspect > 0, screenAspect > 0 else { return (x, y) }
+        let point = StageProjection(videoAspect: videoAspect, stageAspect: screenAspect)
+            .stage(fromCamera: CGPoint(x: x, y: y))
+        return (Double(point.x), Double(point.y))
     }
 
     /// Map normalized Y (0..1) to a melody-hand lane index 0..<count.
     /// Higher on screen → higher pitch (note count - 1 at the top).
     func yToMelodyLane(_ y: Double, noteCount: Int) -> Int {
         guard noteCount > 0 else { return 0 }
-        let topPad = 0.15
-        let bottomPad = 0.20
-        let usable = 1.0 - topPad - bottomPad
+        let y = visible(0.5, y).y
+        let topPad = lanePadding.top
+        let bottomPad = lanePadding.bottom
+        let usable = max(0.01, 1.0 - topPad - bottomPad)
         let normalized = 1 - max(0, min(1, (y - topPad) / usable))
         return max(0, min(noteCount - 1, Int(normalized * Double(noteCount))))
     }
@@ -235,7 +233,7 @@ final class ChordMelodyModeManager {
     /// Discrete bands keep the pad steady — continuous mapping would jitter
     /// between voicings every frame.
     func yToOctaveShift(_ y: Double) -> Int {
-        let clamped = max(0, min(0.9999, y))
+        let clamped = max(0, min(0.9999, visible(0.5, y).y))
         if clamped < 0.33 { return 1 }   // hand high on screen
         if clamped < 0.66 { return 0 }
         return -1                         // hand low on screen
@@ -251,14 +249,17 @@ final class ChordMelodyModeManager {
     /// are meaningful — they mean the hand is past the wheel's edge, which
     /// the chord-hand reader treats as "outside" so the pad can release
     /// instead of holding on the nearest rim wedge forever.
-    private func radialVector(x: Double, y: Double) -> (angle: Double, radius: Double) {
+    func radialVector(x: Double, y: Double) -> (angle: Double, radius: Double) {
         guard screenAspect > 0 else { return (0, 0) }
-        let sx = visibleX(x) * screenAspect
+        let point = visible(x, y)
+        let sx = point.x * screenAspect
         let centerSx = 0.5 * screenAspect
         let dx = sx - centerSx
-        let dyUp = 0.5 - y
-        // Fit inside the shorter half-dimension so the wheel stays on screen.
-        let wheelRadius = min(0.5 * screenAspect, 0.5) * Self.radialRadiusFraction
+        let dyUp = 0.5 - point.y
+        // Fit inside the shorter half-dimension so the wheel stays on screen. The Split and Scale wheels
+        // are drawn at `geometry.radius`, so air hands use the same rim (docs/ipad-native.md 1.12 item 1).
+        let fraction = layout == .radial ? Self.radialRadiusFraction : geometry.radius
+        let wheelRadius = min(0.5 * screenAspect, 0.5) * fraction
         guard wheelRadius > 0 else { return (0, 0) }
         let radius = (dx * dx + dyUp * dyUp).squareRoot() / wheelRadius
         var deg = 90 - atan2(dyUp, dx) * 180 / .pi   // clockwise from top

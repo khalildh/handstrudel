@@ -1,0 +1,58 @@
+# Screens whose picture changes from run to run (video, a live stage, an animation).
+# screenshot_publish.py still compares them with the iPhone baseline, but marks them "moving"
+# and leaves them out of the list of changed screens. One screen name per line.
+Stage-Scale
+Stage-Grid
+Stage-Drums
+Stage-Hands
+Stage-Onboarding
+Stage-Camera-Denied
+Feed
+Feed-Comments
+Feed-Offline
+Review-Take
+# Added when the iPad workstreams were merged into ipad/native.
+# Stage: a live stage (or the take in progress) behind the screen.
+Stage-Split
+Stage-Radial
+Stage-Chord-Melody
+Stage-Settings-Mix
+Stage-Settings-Capture
+Stage-Settings-Scale-Picker
+Stage-Presets
+Stage-Loops
+Stage-Learn
+Learn-Picker
+Stage-Scale-W375
+Stage-Scale-W320
+Stage-Scale-W700
+Stage-Scale-W720
+Stage-Scale-W1000
+Recording
+Finishing-Take
+Make-Instrument
+# The drafts list shows the take's date and time; the rename sheet sits over it.
+Drafts
+Draft-Rename
+# Social: a playing clip behind the screen, or fixture data with relative times.
+Feed-Sound
+Feed-Creator
+Feed-Share
+Feed-More
+Feed-Theater
+Feed-Inspector-Collapsed
+Source-Detail
+Performance-Detail
+Deep-Link-Comments
+Profile-Clip-Player
+Feed-Report-Dialog
+Invite-Reward
+# Home: "Today's sound" counts down to the daily rollover.
+Daily-Sound-Card
+# Added by the verification fixes: a live stage, the take's preview, or the playing feed.
+Stage-Instrument-Surface
+Post-Composer
+W375-Feed
+W320-Feed
+W700-Feed
+W375-Stage-Grid

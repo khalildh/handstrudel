@@ -9,6 +9,9 @@ import UIKit
 struct InstrumentSurfaceView: View {
     @ObservedObject var player: InstrumentSurfacePlayer
     var enabled: Bool
+    /// False when the bars or rails sit beside the canvas rather than over it (regular width).
+    var barsOverCanvas = true
+    var regular = false
     @Environment(\.studioPalette) private var palette
 
     var body: some View {
@@ -22,7 +25,7 @@ struct InstrumentSurfaceView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
-            InstrumentTouchLayer(player: player, enabled: enabled)
+            InstrumentTouchLayer(player: player, enabled: enabled, barsOverCanvas: barsOverCanvas, regular: regular)
         }
     }
 
@@ -197,6 +200,8 @@ enum InstrumentPalette {
 struct InstrumentTouchLayer: UIViewRepresentable {
     let player: InstrumentSurfacePlayer
     let enabled: Bool
+    var barsOverCanvas = true
+    var regular = false
 
     func makeUIView(context: Context) -> InstrumentTouchView {
         let view = InstrumentTouchView()
@@ -207,6 +212,8 @@ struct InstrumentTouchLayer: UIViewRepresentable {
     func updateUIView(_ view: InstrumentTouchView, context: Context) {
         view.player = player
         view.enabled = enabled
+        view.barsOverCanvas = barsOverCanvas
+        view.regular = regular
         if !enabled { view.liftAll() }
         view.updatePlayRect()
     }
@@ -217,6 +224,8 @@ struct InstrumentTouchLayer: UIViewRepresentable {
 final class InstrumentTouchView: UIView {
     weak var player: InstrumentSurfacePlayer?
     var enabled = true
+    var barsOverCanvas = true
+    var regular = false
     private var touchIDs: [ObjectIdentifier: String] = [:]
     private var nextTouch = 0
     private var zoneElements: [InstrumentZoneElement] = []
@@ -232,8 +241,13 @@ final class InstrumentTouchView: UIView {
 
     /// The play area: the screen minus the studio's top bar, its status line
     /// ("Camera off") and the bottom controls.
-    static func playRect(bounds: CGRect, safeArea: UIEdgeInsets) -> CGRect {
-        bounds.inset(by: UIEdgeInsets(top: safeArea.top + 96, left: 14, bottom: safeArea.bottom + 140, right: 14))
+    /// With the bars beside the canvas (iPad, regular width) it is the canvas less 16 pt, kept to a playable
+    /// aspect; see `InstrumentSurfaceGeometry.playRect`.
+    static func playRect(bounds: CGRect, safeArea: UIEdgeInsets, barsOverCanvas: Bool = true,
+                         regular: Bool = false) -> CGRect {
+        InstrumentSurfaceGeometry.playRect(canvas: bounds.size, safeTop: safeArea.top, safeBottom: safeArea.bottom,
+                                           barsOverCanvas: barsOverCanvas, regular: regular)
+            .offsetBy(dx: bounds.minX, dy: bounds.minY)
     }
 
     override func layoutSubviews() {
@@ -248,7 +262,8 @@ final class InstrumentTouchView: UIView {
 
     func updatePlayRect() {
         guard let player, bounds.width > 0 else { return }
-        let rect = Self.playRect(bounds: bounds, safeArea: window?.safeAreaInsets ?? safeAreaInsets)
+        let rect = Self.playRect(bounds: bounds, safeArea: window?.safeAreaInsets ?? safeAreaInsets,
+                                 barsOverCanvas: barsOverCanvas, regular: regular)
         guard player.playRect != rect else { return }
         DispatchQueue.main.async { player.playRect = rect }
     }

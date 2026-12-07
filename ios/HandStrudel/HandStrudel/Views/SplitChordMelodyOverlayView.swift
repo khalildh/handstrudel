@@ -10,6 +10,9 @@ import SwiftUI
 /// to the other half is treated as resting on both sides, so a player can't
 /// accidentally poach the other voice.
 struct SplitChordMelodyOverlayView: View {
+    /// `StageLayout.scale` for labels and strokes; exactly 1 on iPhone (docs/ipad-native.md, section 2.4).
+    @Environment(\.stageScale) private var scale
+
     /// Scale degrees per chord wedge — used only for the per-degree colors.
     let zoneDegrees: [Int]
     /// Lettered chord names per wedge (e.g. "Cmaj", "Am").
@@ -157,20 +160,20 @@ struct SplitChordMelodyOverlayView: View {
 
         let labelActive = baseActive || upActive || downActive
         Text(chordLabel(i))
-            .font(.system(size: 14, weight: .black, design: .rounded))
+            .font(.system(size: 14 * scale, weight: .black, design: .rounded))
             .foregroundColor(labelActive ? .white : .white.opacity(0.7))
             .shadow(color: .black.opacity(0.6), radius: 3)
             .position(polar(center: center, angleDeg: centerAngle, radius: (innerR + octaveR) / 2))
 
         Text("↑")
-            .font(.system(size: 11, weight: .bold))
+            .font(.system(size: 11 * scale, weight: .bold))
             .foregroundColor(upActive ? .white : .white.opacity(0.35))
             .shadow(color: .black.opacity(0.6), radius: 2)
             .position(polar(center: center,
                             angleDeg: chordSubzoneAngle(centerAngle: centerAngle, wedge: wedge, upper: true),
                             radius: (octaveR + outerR) / 2))
         Text("↓")
-            .font(.system(size: 11, weight: .bold))
+            .font(.system(size: 11 * scale, weight: .bold))
             .foregroundColor(downActive ? .white : .white.opacity(0.35))
             .shadow(color: .black.opacity(0.6), radius: 2)
             .position(polar(center: center,
@@ -257,7 +260,7 @@ struct SplitChordMelodyOverlayView: View {
                     .shadow(color: isHeld ? .cyan.opacity(0.4) : .clear, radius: 6)
 
                 Text(melodyLabel(i))
-                    .font(.system(size: 10, weight: .bold, design: .rounded))
+                    .font(.system(size: 10 * scale, weight: .bold, design: .rounded))
                     .foregroundColor(isCurrent ? .white : .cyan.opacity(0.75))
                     .shadow(color: .black.opacity(0.6), radius: 2)
                     .position(polar(center: center, angleDeg: centerAngle, radius: (innerR + outerR) / 2))
@@ -315,7 +318,7 @@ struct SplitChordMelodyOverlayView: View {
             )
             .overlay(
                 wedgeShape(center: center, innerR: innerR, outerR: octaveR, start: start, end: end)
-                    .stroke(Color.black.opacity(0.65), lineWidth: 2.5)
+                    .stroke(Color.black.opacity(0.65), lineWidth: 2.5 * scale)
             )
             .overlay(
                 wedgeShape(center: center, innerR: innerR, outerR: octaveR, start: start, end: end)
@@ -348,7 +351,7 @@ struct SplitChordMelodyOverlayView: View {
                                  isChordTone: isChordTone)
 
         Text(melodyLabel(i))
-            .font(.system(size: 12, weight: .black, design: .rounded))
+            .font(.system(size: 12 * scale, weight: .black, design: .rounded))
             .foregroundColor(.white)
             .shadow(color: .black.opacity(0.85), radius: 3)
             .position(polar(center: center, angleDeg: centerAngle, radius: (innerR + octaveR) / 2))
@@ -357,11 +360,11 @@ struct SplitChordMelodyOverlayView: View {
         let upMidpoint = melodyIsRightHalf ? (centerAngle - wedge / 4) : (centerAngle + wedge / 4)
         let downMidpoint = melodyIsRightHalf ? (centerAngle + wedge / 4) : (centerAngle - wedge / 4)
         Text("↑")
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 9 * scale, weight: .bold))
             .foregroundColor(active(1) ? .white : toneColor.opacity(0.35))
             .position(polar(center: center, angleDeg: wrappedAngle(upMidpoint), radius: (octaveR + outerR) / 2))
         Text("↓")
-            .font(.system(size: 9, weight: .bold))
+            .font(.system(size: 9 * scale, weight: .bold))
             .foregroundColor(active(-1) ? .white : toneColor.opacity(0.35))
             .position(polar(center: center, angleDeg: wrappedAngle(downMidpoint), radius: (octaveR + outerR) / 2))
     }
@@ -389,7 +392,7 @@ struct SplitChordMelodyOverlayView: View {
             .fill(toneColor.opacity(fillOpacity))
             .overlay(
                 wedgeShape(center: center, innerR: innerR, outerR: outerR, start: start, end: end)
-                    .stroke(Color.black.opacity(0.65), lineWidth: 2)
+                    .stroke(Color.black.opacity(0.65), lineWidth: 2 * scale)
             )
             .overlay(
                 wedgeShape(center: center, innerR: innerR, outerR: outerR, start: start, end: end)
@@ -423,7 +426,7 @@ struct SplitChordMelodyOverlayView: View {
                 )
             if !currentChordName.isEmpty {
                 Text(currentChordName)
-                    .font(.system(size: 22, weight: .black, design: .rounded))
+                    .font(.system(size: 22 * scale, weight: .black, design: .rounded))
                     .foregroundStyle(
                         LinearGradient(
                             colors: chordHandPinching ? [.green, .cyan] : [.white.opacity(0.8), .white.opacity(0.5)],

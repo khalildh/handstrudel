@@ -6,6 +6,7 @@ final class DrumModeController: ModeController {
     func tick(_ engine: EngineController) {
         let strudelBridge = engine.strudelBridge
         let drumModeManager = engine.drumModeManager
+        drumModeManager.projection = engine.stageProjection
         let haptics = engine.haptics
         let loopRecorder = engine.loopRecorder
         let jamSession = engine.jamSession
