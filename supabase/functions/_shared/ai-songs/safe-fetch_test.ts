@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { checkLink, safeDownload, UnsafeLinkError } from "./safe-fetch.ts";
+import { checkLink, safeDownload, safeRequest, UnsafeLinkError } from "./safe-fetch.ts";
 
 const HOSTS = ["cdn.provider.test"];
 const LIMITS = { maxBytes: 1_000, timeoutMs: 1_000 };
@@ -106,4 +106,27 @@ Deno.test("safe-fetch: a time-out stops a stalled response", async () => {
   const hanging = ((_input: RequestInfo | URL, init?: RequestInit) =>
     new Promise<Response>((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))))) as typeof fetch;
   await assert.rejects(safeDownload(hanging, "https://cdn.provider.test/a", HOSTS, { maxBytes: 1_000, timeoutMs: 30 }));
+});
+
+Deno.test("checkLink: exact allows only the listed host itself", () => {
+  assert.equal(checkLink("https://cdn.provider.test/x", HOSTS, { exact: true }).hostname, "cdn.provider.test");
+  assert.throws(() => checkLink("https://a.cdn.provider.test/x", HOSTS, { exact: true }), /host not listed/);
+  assert.equal(checkLink("https://a.cdn.provider.test/x", HOSTS).hostname, "a.cdn.provider.test");
+});
+
+Deno.test("safeRequest: sends our request to the exact host only and refuses redirects", async () => {
+  const seen: Seen[] = [];
+  const fetchImpl = fakeFetch({
+    "https://cdn.provider.test/api": () => new Response("ok"),
+    "https://cdn.provider.test/moved": () => new Response(null, { status: 302, headers: { Location: "https://evil.test/api" } }),
+  }, seen);
+  const init = { method: "POST", headers: { Authorization: "Bearer k" }, body: "{}" };
+  const response = await safeRequest(fetchImpl, "https://cdn.provider.test/api", HOSTS, init);
+  assert.equal(await response.text(), "ok");
+  assert.equal(seen[0].init?.redirect, "manual");
+  assert.deepEqual(seen[0].init?.headers, { Authorization: "Bearer k" });
+  await unsafe(safeRequest(fetchImpl, "https://cdn.provider.test/moved", HOSTS, init), /redirect refused/);
+  await unsafe(safeRequest(fetchImpl, "https://sub.cdn.provider.test/api", HOSTS, init), /host not listed/);
+  await unsafe(safeRequest(fetchImpl, "http://cdn.provider.test/api", HOSTS, init), /not https/);
+  assert.deepEqual(seen.map((s) => s.url), ["https://cdn.provider.test/api", "https://cdn.provider.test/moved"]);
 });

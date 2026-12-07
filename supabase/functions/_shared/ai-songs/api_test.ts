@@ -232,14 +232,53 @@ Deno.test("create: nothing is reserved when the provider is none, not ready, or 
   }
 });
 
-Deno.test("create: the real Suno adapter as shipped cannot create a job", async () => {
+Deno.test("create: the real Suno adapter cannot create a job without a key or a working sign-in", async () => {
   const { providerFor } = await import("./providers.ts");
+  const { MemorySunoStore } = await import("./test-support.ts");
+  const deps = { fetch: (() => Promise.reject(new Error("no network"))) as typeof fetch };
+  const store = new MemorySunoStore(testApi().clock);
+  const config = async () => ({ songsPlaylistId: null, uploadsPlaylistId: null, uploadHosts: [] });
+  const cases: [string, (t: TestApi) => void][] = [
+    ["nothing configured", (t) => {
+      t.deps.provider = (name) => providerFor(name, { get: () => undefined }, { ...deps, now: t.clock.now });
+    }],
+    ["no sign-in stored", (t) => {
+      t.deps.provider = (name) => providerFor(name, { get: () => undefined }, { ...deps, now: t.clock.now, suno: { store, config } });
+    }],
+    ["a broken sign-in", (t) => {
+      store.store("client", "refresh", null, 0);
+      store.row!.status = "broken";
+      t.deps.provider = (name) => providerFor(name, { get: () => undefined }, { ...deps, now: t.clock.now, suno: { store, config } });
+    }],
+    ["a key but an MCP URL off api.suno.com", (t) => {
+      t.deps.provider = (name) => providerFor(name,
+        { get: (k) => (k === "SUNO_API_KEY" ? "sk-test" : k === "SUNO_MCP_URL" ? "https://mcp.example.com/mcp" : undefined) },
+        { ...deps, now: t.clock.now });
+    }],
+  ];
+  for (const [what, setup] of cases) {
+    const t = testApi();
+    setup(t);
+    const r = await call(t, createWith());
+    assert.deepEqual([r.status, r.json.code], [503, "AI_SONG_UNAVAILABLE"], what);
+    assert.equal(t.db.jobs.length, 0);
+  }
+});
+
+Deno.test("delete and report: the job's embed songs are unpublished after the answer; a failure there is not the player's", async () => {
   const t = testApi();
-  t.deps.provider = (name) => providerFor(name, { get: () => "sk-not-a-real-key" },
-    { fetch: (() => Promise.reject(new Error("no network"))) as typeof fetch, now: t.clock.now });
-  const r = await call(t, createWith());
-  assert.deepEqual([r.status, r.json.code], [503, "AI_SONG_UNAVAILABLE"]);
-  assert.equal(t.db.jobs.length, 0);
+  const later: string[] = [];
+  t.deps.unpublishLater = (id) => later.push(id);
+  const job = t.db.add();
+  assert.equal((await call(t, { v: 1, action: "report", id: job.id, version: 1, reason: "offensive", note: null })).status, 200);
+  assert.equal((await call(t, { v: 1, action: "delete", id: job.id })).status, 200);
+  assert.deepEqual(later, [job.id, job.id]);
+  t.deps.unpublishLater = () => {
+    throw new Error("waitUntil refused");
+  };
+  const other = t.db.add();
+  assert.equal((await call(t, { v: 1, action: "delete", id: other.id })).status, 200);
+  assert.ok(t.logs.some((l) => l.event === "ai_song.unpublish_failed"));
 });
 
 Deno.test("create: reserves and answers a write-once upload link bound to type and size", async () => {

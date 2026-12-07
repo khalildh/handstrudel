@@ -66,6 +66,21 @@ object AISongText {
     const val DOWNLOAD_FAILED = "Couldn't load this version. Try again."
     /** The bytes could not be written where the player chose (2.11 names no copy for it). */
     const val SAVE_FAILED = "Couldn't save this version. Try again."
+    // ---- Embed versions (4.5, 15.10): played in Suno's player inside the app ----
+    /** The note under an embed version, where Save would be: it has no file on this device. */
+    const val PLAYS_FROM_SUNO = "Plays from Suno"
+    const val EMBED_LOADING = "Loading the player…"
+    const val EMBED_FAILED = "Couldn't load the player. Check your connection and try again."
+    const val TRY_AGAIN = "Try again"
+    /** An unknown `playback.kind`, or an embed without a usable link. */
+    const val VERSION_UNAVAILABLE = "This version can't be played in this version of HandStrudel."
+
+    /** TalkBack name of a version's embed player. */
+    fun embedDescription(n: Int): String = "Suno player for version $n"
+
+    /** Share of an embed version: the share text and the song's public page (2.1, 4.5). */
+    fun embedShareText(job: AISongJob, copy: AISongCopy, songUrl: String): String = "${shareText(job, copy)} $songUrl"
+
     const val REPORT = "Report a problem"
     const val DELETE = "Delete AI song"
     const val DELETE_TITLE = "Delete this AI song?"

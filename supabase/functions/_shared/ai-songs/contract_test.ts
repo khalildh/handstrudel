@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { type Authenticate, envelope, handleRequest, parseCreate } from "./api.ts";
-import { testApi, type TestApi, USER } from "./test-support.ts";
+import { embedVersion, testApi, type TestApi, USER } from "./test-support.ts";
 import { sourceKey } from "./types.ts";
 
 const FILE = new URL("./contract-v1.json", import.meta.url);
@@ -48,8 +48,8 @@ function wav(): Uint8Array {
 }
 
 Deno.test("contract: the fixture file has the bytes of Appendix A", () => {
-  assert.equal(raw.byteLength, 16166);
-  assert.equal(createHash("sha256").update(raw).digest("hex"), "a48fe5472ea858e06d9b1ff9aa721c493ac10fa132d8f8395767800fee384d75");
+  assert.equal(raw.byteLength, 18310);
+  assert.equal(createHash("sha256").update(raw).digest("hex"), "980ca19e002193dc5330e44e2ee942f7095674585144359a5d80e19b7af167b1");
   assert.equal(fixtures.contract, 1);
 });
 
@@ -96,6 +96,22 @@ Deno.test("contract: get, list, delete, report and error answers have the fixtur
   const oneReported = (await post(t, { v: 1, action: "get", id: ready.id })).json;
   sameShape(oneReported, "get_response_ready_one_reported");
   assert.equal(oneReported.job.versions[1].url, null);
+  // An embed (Suno) job: no file links, its player in `playback` (15.10); a reported version has none.
+  const embed = t.db.add({ versions: [embedVersion(1, "c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", 55.16),
+                                      embedVersion(2, "8e75a127-da75-401d-b7a7-c90bc567ad2a", 137.12)] });
+  await t.deps.db.report(USER, embed.id, 2, "offensive", null);
+  const embedGet = (await post(t, { v: 1, action: "get", id: embed.id })).json;
+  sameShape(embedGet, "get_response_ready_embed");
+  assert.deepEqual(embedGet.job.versions.map((v: { url: unknown; playback: unknown }) => [v.url, v.playback]), [
+    [null, { kind: "embed", embed_url: "https://suno.com/embed/c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b" }],
+    [null, { kind: "embed", embed_url: null }],
+  ]);
+  assert.deepEqual(embedGet.job.versions.map((v: { clip_id: unknown }) => v.clip_id),
+    ["c7208d82-d1c3-4edc-bd2e-f5dbc5337b2b", null], "nor the clip id the player link could be rebuilt from");
+  assert.ok(!t.storage.calls.some((c) => c.includes(embed.id)), "nothing presigned for an embed job");
+  const fixtureVersions = (fixtures.get_response_ready_embed as { job: { versions: unknown[] } }).job.versions;
+  assert.deepEqual(embedGet.job.versions.map((v: Record<string, unknown>) => Object.keys(v).sort()),
+    fixtureVersions.map((v) => Object.keys(v as object).sort()));
   const making = t.db.add({ status: "generating" });
   sameShape((await post(t, { v: 1, action: "get", id: making.id })).json, "get_response_generating");
   const failed = t.db.add({ status: "failed", failure: "rejected", preset: null, label: "Your own", text: "dreamy synth pop" });

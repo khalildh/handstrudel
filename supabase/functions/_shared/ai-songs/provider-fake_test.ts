@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { fakeProvider } from "./provider-fake.ts";
+import { FAKE_EMBED_CLIPS, fakeProvider } from "./provider-fake.ts";
 import { providerFor } from "./providers.ts";
 import { readWav } from "./source-audio.ts";
 import type { AISongRequest } from "./types.ts";
@@ -65,6 +65,25 @@ Deno.test("fake: fake-one, fake-slow, fake-fail and fake-stuck", async () => {
   assert.equal((await provider.poll(slow)).kind, "succeeded");
   clock.advance(10 * 60 * 60_000);
   assert.deepEqual(await provider.poll(stuck), { kind: "pending" });
+});
+
+Deno.test("fake: fake-embed answers two embed results like Suno's, published and unpublished offline", async () => {
+  const { provider, clock } = setup();
+  const id = await accept(provider, "fake-embed dreamy");
+  clock.advance(15_000);
+  const done = await provider.poll(id);
+  assert.equal(done.kind, "succeeded");
+  const results = done.kind === "succeeded" ? done.results : [];
+  assert.deepEqual(results.map((r) => r.id), [...FAKE_EMBED_CLIPS]);
+  assert.equal(results[0].embed?.songUrl, `https://suno.com/song/${FAKE_EMBED_CLIPS[0]}`);
+  assert.deepEqual(await provider.publishResult!(id, results[0]), { kind: "published" });
+  await provider.unpublish!(FAKE_EMBED_CLIPS[1]);
+  await assert.rejects(provider.publishResult!(id, { id: "a", seconds: 8 }));
+  // The default scenarios stay audio: no embed metadata.
+  const audio = await accept(provider, "lo-fi");
+  clock.advance(15_000);
+  const plain = await provider.poll(audio);
+  assert.ok(plain.kind === "succeeded" && plain.results.every((r) => r.embed === undefined));
 });
 
 Deno.test("fake: fake-reject, fake-busy and fake-steps", async () => {

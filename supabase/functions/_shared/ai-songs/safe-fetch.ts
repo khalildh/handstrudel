@@ -12,8 +12,9 @@ export class UnsafeLinkError extends Error {
   }
 }
 
-/** Throws unless the link is https, without credentials or port, on a listed host (or a subdomain of one). */
-export function checkLink(link: string, allowedHosts: readonly string[]): URL {
+/** Throws unless the link is https, without credentials or port, on a listed host (or a subdomain of
+ *  one; with `exact`, only the listed host itself). */
+export function checkLink(link: string, allowedHosts: readonly string[], options: { exact?: boolean } = {}): URL {
   let url: URL;
   try {
     url = new URL(link);
@@ -27,10 +28,30 @@ export function checkLink(link: string, allowedHosts: readonly string[]): URL {
   if (host.startsWith("[") || host.includes(":") || IPV4.test(host)) throw new UnsafeLinkError("IP literal");
   const allowed = allowedHosts.some((entry) => {
     const name = entry.toLowerCase().replace(/^\.+|\.$/g, "");
-    return name.length > 0 && (host === name || host.endsWith(`.${name}`));
+    return name.length > 0 && (host === name || (!options.exact && host.endsWith(`.${name}`)));
   });
   if (!allowed) throw new UnsafeLinkError("host not listed");
   return url;
+}
+
+/**
+ * An API call of ours (for example an MCP request carrying the provider key) to exactly one
+ * configured host: the URL passes `checkLink` with `exact`, and a redirect is refused rather than
+ * followed, so our headers can never be sent anywhere else. The caller reads the body.
+ */
+export async function safeRequest(
+  fetchImpl: typeof fetch,
+  link: string,
+  allowedHosts: readonly string[],
+  init: RequestInit,
+): Promise<Response> {
+  const url = checkLink(link, allowedHosts, { exact: true });
+  const response = await fetchImpl(url.toString(), { ...init, redirect: "manual" });
+  if (response.type === "opaqueredirect" || (response.status >= 300 && response.status < 400)) {
+    await response.body?.cancel().catch(() => {});
+    throw new UnsafeLinkError("redirect refused");
+  }
+  return response;
 }
 
 /**

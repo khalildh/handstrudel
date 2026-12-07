@@ -2,9 +2,31 @@
 // before Suno access exists. Reachable only by `tester_ids` (SQL). No network call, no state: the
 // provider job id carries the scenario, the submission time and the job id, and `poll` computes its
 // answer from that and the injected clock.
-import type { AISongProvider, DownloadLimits, PollOutcome, ProviderDeps, SubmitOutcome } from "./types.ts";
+//
+// Results are "audio" (a sine WAV copied into storage, the 1.0.2 path) except for `fake-embed`,
+// which answers like the Suno adapter (15.10): two clips with embed metadata, published and
+// unpublished without any network call.
+import type {
+  AISongProvider, DownloadLimits, PollOutcome, ProviderDeps, ProviderResult, PublishOutcome, SubmitOutcome,
+} from "./types.ts";
 
-export const FAKE_SCENARIOS = ["fake-one", "fake-slow", "fake-steps", "fake-reject", "fake-busy", "fake-fail", "fake-stuck"] as const;
+export const FAKE_SCENARIOS = [
+  "fake-one", "fake-slow", "fake-steps", "fake-reject", "fake-busy", "fake-fail", "fake-stuck", "fake-embed",
+] as const;
+
+/** The clip ids of `fake-embed`, shaped like Suno's. */
+export const FAKE_EMBED_CLIPS = ["00000000-0000-4000-8000-00000000000a", "00000000-0000-4000-8000-00000000000b"] as const;
+
+const embedResults = (): ProviderResult[] => FAKE_EMBED_CLIPS.map((id, i) => ({
+  id,
+  seconds: 8,
+  embed: {
+    title: "HandStrudel AI song",
+    style: "fake embed",
+    songUrl: `https://suno.com/song/${id}`,
+    coverImageUrl: i === 0 ? `https://cdn2.suno.ai/image_${id}.jpeg` : null,
+  },
+}));
 type Scenario = typeof FAKE_SCENARIOS[number] | "default";
 
 export function fakeScenario(stylePrompt: string): Scenario {
@@ -45,6 +67,8 @@ export function fakeProvider(deps: Pick<ProviderDeps, "now">): AISongProvider {
           return elapsed < 15_000 ? { kind: "pending" } : { kind: "failed", reason: "error" };
         case "fake-slow":
           return elapsed < 120_000 ? { kind: "pending" } : { kind: "succeeded", results: two() };
+        case "fake-embed":
+          return elapsed < 15_000 ? { kind: "pending" } : { kind: "succeeded", results: embedResults() };
         case "fake-one":
           return elapsed < 15_000 ? { kind: "pending" } : { kind: "succeeded", results: [{ id: "a", seconds: 8 }] };
         default:
@@ -61,6 +85,16 @@ export function fakeProvider(deps: Pick<ProviderDeps, "now">): AISongProvider {
     },
 
     recover: async () => null,
+
+    async publishResult(providerJobId, result): Promise<PublishOutcome> {
+      parse(providerJobId);
+      if (!(FAKE_EMBED_CLIPS as readonly string[]).includes(result.id)) throw new Error("fake: unknown clip");
+      return { kind: "published" };
+    },
+
+    async unpublish(resultId: string): Promise<void> {
+      if (!(FAKE_EMBED_CLIPS as readonly string[]).includes(resultId)) throw new Error("fake: unknown clip");
+    },
   };
 }
 
