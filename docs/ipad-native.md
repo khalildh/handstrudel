@@ -8,6 +8,16 @@ A review of the draft raised 30 issues (R-01 to R-30). What was decided for each
 
 ## Integration status (read this first)
 
+**Verification fixes (after the iPad review of the published screenshots)**
+
+- iPhone regressions fixed: the Appearance sheet's Done (Music home) and the stage settings pickers' Done (Presets, Instrument, Scale, Chords) were white instead of lime. Cause: the presentations had moved from the screen's root onto the controls, inside `.foregroundStyle(palette.ink)`, and an inherited foreground style overrides the tint of toolbar buttons. They are now attached at the root with `anchoredPresentation` (outside the foreground style, as in 1.0.3) and still point at their controls on iPad. The same fix brings back the lime Cancel and the grey disabled Save & Use of the Custom Scale editor on iPad. Rule for new code: never attach a sheet or popover under a view that sets `foregroundStyle`; attach it at the root with `anchoredPresentation`.
+- `screenshot_publish.py` reports any changed pixel on a gating iPhone screen, with its bounding box. The old 0.2% share hid the Done colour change (0.08% of the image).
+- Share sheets in regular width are popovers on their controls for Review take (Share, Challenge), AI song share and loop audio export. The feed, profile, invite and My-instruments share sheets already used `sharePresenter` in regular width (their `.sheet` is the compact path). The delete-draft dialog sits on its button.
+- Review take is a page sheet in regular width with the take at its own shape beside the controls (3.2). Store, paywalls and the post detail sheets are page sheets; the invite reward sheet opens at full height in regular width. Picker, Presets and Loops popovers use the raised surface in regular width. The update banner takes its own band at the top in regular width instead of covering the trailing column.
+- New screenshots: `Post-Composer`, `My-Instruments`, `Instrument-Editor` (with `Tools/fixtures/surface.handstrudel-instrument`), `Stage-Instrument-Surface`, `W375-Feed`, `W320-Feed`, `W700-Feed`. `Feed-Offline` waits for the offline error. Still missing: `Post-Instrument`, `Feed-Wide-Clip`, `Performance-Detail-Share`, the W375 shots of Stage-Grid and Account-Signed-In, and the iPhone landscape (portrait-lock) shots.
+- Flaky tests: `testRotateOnEveryTab` now waits for the tapped tab to be selected before turning the device, and `testMusic_privateDraftsOpensWithoutAccount` waits for the shortcut to be hittable before tapping.
+- Not changed, and why: decision 1.12 item 8 still needs the user's sign-off; the landscape reframe (Gate A items 3, 4, 18) and the iOS 16/17 rotation path need a real device; the iPad stage chrome sizes in portrait, the Grid/Learn lane bottoms in landscape and the Make-an-instrument card over the bottom bar in portrait are left as they are (minor).
+
 `ipad/native` now holds the foundation, the three workstreams and the AI songs work of `release/1.0.3`, merged in this order: `origin/release/1.0.3` at `24b53f2`, `ipad/native-stage` at `85f769b`, `ipad/native-social` at `557c0d0`, `ipad/native-home` at `395b1f3`. Each workstream head was green on both CI jobs before the merge. The CI result of the merged head is in "CI and screenshots" below.
 
 **What the integration changed**

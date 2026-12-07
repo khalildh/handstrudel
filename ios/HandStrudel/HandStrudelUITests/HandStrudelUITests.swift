@@ -410,8 +410,12 @@ final class HandStrudelUITests: XCTestCase {
         app.launch()
         let drafts = element("private-drafts-button")
         XCTAssertTrue(drafts.waitForExistence(timeout: 5))
+        // Right after a cold launch on CI the shortcut can exist before it takes taps (the tap was lost and
+        // the sheet never came): wait until it is hittable, and give the sheet the time a cold simulator needs.
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: drafts)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "the drafts shortcut is hittable")
         drafts.tap()
-        XCTAssertTrue(app.navigationBars["Private drafts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Private drafts"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Done"].exists)
     }
 

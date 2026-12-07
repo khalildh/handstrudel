@@ -163,13 +163,26 @@ final class IPadSmokeTests: XCTestCase {
         let turns: [(UIDeviceOrientation, String)] = [(.portrait, "regular"), (.landscapeLeft, "wide"), (.portrait, "regular")]
         for tab in ["tab-music", "tab-feed", "tab-account"] {
             tap(tab)
+            // The tap has taken before the device turns, so a failure below means the turn lost the destination.
+            XCTAssertTrue(becomesSelected(tab), "\(tab) became the selected destination")
             for (orientation, mode) in turns {
                 rotate(orientation)
                 XCTAssertTrue(waitForLayoutMode(mode), "\(tab) in \(mode): \(probe())")
                 assertNavRail("\(tab), \(mode)")
-                XCTAssertTrue(element(tab).isSelected, "\(tab) is still the selected destination in \(mode)")
+                // The rail's accessibility values can trail the rotation's relayout by a frame or two.
+                XCTAssertTrue(becomesSelected(tab, timeout: 2), "\(tab) is still the selected destination in \(mode)")
             }
         }
+    }
+
+    /// Whether the element reports itself selected within `timeout`.
+    private func becomesSelected(_ identifier: String, timeout: TimeInterval = 5) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        repeat {
+            if element(identifier).isSelected { return true }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        return false
     }
 
     /// A window as narrow as an iPhone gets the iPhone layout: the bottom bar and no rail.
