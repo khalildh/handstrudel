@@ -36,7 +36,7 @@ extension ScreenshotSuite {
 
     /// The stage in a test window of the given size, taken in the one orientation the window fits in
     /// (docs/ipad-native.md, 6.2). iPad only: an iPhone screen is smaller than the windows.
-    func stageInWindow(_ size: String, name: String, landscape: Bool) throws {
+    func stageInWindow(_ size: String, name: String, landscape: Bool, mode: String? = nil) throws {
         try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Window sizes are an iPad screen.")
         try XCTSkipUnless(wantsLandscape == landscape, "\(name) is taken in \(landscape ? "landscape" : "portrait") only.")
         launch(["--uitest-window=\(size)"])
@@ -44,7 +44,11 @@ extension ScreenshotSuite {
         let screen = app.windows.firstMatch.frame.size
         try XCTSkipUnless(wanted.count == 2 && wanted[0] <= screen.width + 1 && wanted[1] <= screen.height + 1,
                           "A \(size) window does not fit on a \(screen) screen.")
-        guard startSession() else { return }
+        if let mode {
+            guard startSession(mode: mode) else { return }
+        } else {
+            guard startSession() else { return }
+        }
         shot(name)
     }
 
@@ -138,6 +142,11 @@ extension ScreenshotSuite {
     func test35c_StageWindow720() throws { try stageInWindow("700x720", name: "Stage-Scale-W720", landscape: false) }
 
     func test35d_StageWindow1000() throws { try stageInWindow("1000x480", name: "Stage-Scale-W1000", landscape: true) }
+
+    /// Spec 6.2: the Grid lanes in a 375 pt Split View window (phone layout).
+    func test35e_StageGridWindow375() throws {
+        try stageInWindow("375x812", name: "W375-Stage-Grid", landscape: false, mode: "mode-grid")
+    }
 
     // TODO(social): S19 Stage-Instrument-Surface starts from S11 (My instruments opened with the instrument
     // fixture through HANDSTRUDEL_TEST_OPEN_FILE). Stage adds the shot here once that fixture is in Tools/fixtures.

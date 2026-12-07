@@ -13,6 +13,19 @@ import XCTest
 // clip is 4 s), so the feed does not turn the page between finding a control and tapping it.
 
 extension ScreenshotSuite {
+    /// `signInToFixtureProfile()` after a cold launch. Account first shows neither "Sign in" nor the profile
+    /// while the session is restored and the profile loads, which took longer than the 3 s that helper allows
+    /// for the prompt on a busy CI runner (ipad-14). Wait for one of the two, then sign in as before.
+    func signInToFixtureProfileAfterLaunch(file: StaticString = #filePath, line: UInt = #line) -> Bool {
+        guard tap(element("tab-account"), "tab-account", file: file, line: line) else { return false }
+        let prompt = app.buttons["Sign in"], profile = app.buttons["Edit profile"]
+        let deadline = Date().addingTimeInterval(20)
+        while Date() < deadline, !prompt.exists, !profile.exists {
+            _ = profile.waitForExistence(timeout: 1)
+        }
+        return signInToFixtureProfile(file: file, line: line)
+    }
+
     /// The feed's launch arguments for screenshots: clips loop instead of advancing.
     var feedLoop: String { "--uitest-feed-loop" }
 
@@ -314,6 +327,16 @@ extension ScreenshotSuite {
         }
     }
 
+    /// Spec 6.2: the signed-in Account in a 375 pt Split View window (phone layout, bottom tab bar).
+    func test64_AccountWindow375() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Window sizes are an iPad matter.")
+        try requireFixture()
+        try XCTSkipIf(wantsLandscape, "The window-size shots are taken in the portrait pass.")
+        launch(["--uitest-window=375x812"], fixture: true)
+        guard signInToFixtureProfileAfterLaunch() else { return }
+        shot("W375-Account-Signed-In", settle: 1.5)
+    }
+
     /// Signed in (65 to 68 leave the fixture account signed in): Review take's "Post to HandStrudel" opens the
     /// post composer, a form sheet above the review sheet in regular width.
     func test69_PostComposer() throws {
@@ -321,7 +344,7 @@ extension ScreenshotSuite {
         guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
         launch(["--uitest-draft-after-start"],
                environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"], fixture: true)
-        guard signInToFixtureProfile() else { return }
+        guard signInToFixtureProfileAfterLaunch() else { return }
         guard tap(element("tab-music"), "tab-music") else { return }
         guard tap(element("start-button"), "start-button") else { return }
         guard expect(app.navigationBars["Review take"], "the review sheet", timeout: 12) else { return }
@@ -337,7 +360,7 @@ extension ScreenshotSuite {
     func test65_ProfileClipPlayer() throws {
         try requireFixture()
         launch(fixture: true)
-        guard signInToFixtureProfile() else { return }
+        guard signInToFixtureProfileAfterLaunch() else { return }
         let tiles = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Watch "))
         guard let tile = onScreen(tiles, "a clip tile on Account", timeout: 10) else { return }
         tile.tap()
@@ -349,7 +372,7 @@ extension ScreenshotSuite {
     func test66_AccountSettings() throws {
         try requireFixture()
         launch(fixture: true)
-        guard signInToFixtureProfile() else { return }
+        guard signInToFixtureProfileAfterLaunch() else { return }
         if app.accountSettingsList.waitForExistence(timeout: 3) {
             let last = app.buttons["Delete account…"].firstMatch
             for _ in 0..<6 where !last.isHittable { app.accountSettingsList.swipeUp() }
@@ -371,7 +394,7 @@ extension ScreenshotSuite {
     func test67_FeedReportDialog() throws {
         try requireFixture()
         launch([feedLoop], fixture: true)
-        guard signInToFixtureProfile(), openFixtureFeed() else { return }
+        guard signInToFixtureProfileAfterLaunch(), openFixtureFeed() else { return }
         settleFeed()
         guard let more = onScreen("feed-more") else { return }
         more.tap()
@@ -384,7 +407,7 @@ extension ScreenshotSuite {
     func test68_SavedAndActivity() throws {
         try requireFixture()
         launch([feedLoop], fixture: true)
-        guard signInToFixtureProfile(), openFixtureFeed() else { return }
+        guard signInToFixtureProfileAfterLaunch(), openFixtureFeed() else { return }
         guard tap(app.buttons["saved-performances"], "saved-performances") else { return }
         guard expect(app.navigationBars["Saved performances"], "Saved") else { return }
         shot("Saved", settle: 1.5)

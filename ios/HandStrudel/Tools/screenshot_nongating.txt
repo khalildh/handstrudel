@@ -55,3 +55,4 @@ Post-Composer
 W375-Feed
 W320-Feed
 W700-Feed
+W375-Stage-Grid
