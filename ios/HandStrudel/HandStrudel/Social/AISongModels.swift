@@ -434,22 +434,19 @@ enum SunoLinks {
         return uuid.uuidString.lowercased()
     }
 
-    /// `https://suno.com/<kind>/<uuid>` and nothing else: no port, credentials, query or fragment.
+    /// Exactly `https://suno.com/<kind>/<uuid>`, rebuilt with the id lowercased.
     private static func suno(_ text: String?, kind: String) -> URL? {
-        guard let text, let parts = URLComponents(string: text),
-              parts.scheme?.lowercased() == "https", parts.host?.lowercased() == host,
-              parts.port == nil, parts.user == nil, parts.password == nil,
-              parts.query == nil, parts.fragment == nil,
-              let id = clipID(inPath: parts.path, kind: kind) else { return nil }
+        guard let id = clipID(text, kind: kind) else { return nil }
         return URL(string: "https://\(host)/\(kind)/\(id)")
     }
 
-    /// The id in `/<kind>/<uuid>` (a trailing slash allowed), else nil.
-    static func clipID(inPath path: String, kind: String) -> String? {
-        var segments = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        if segments.count == 4, segments[3].isEmpty { segments.removeLast() }
-        guard segments.count == 3, segments[0].isEmpty, segments[1] == kind else { return nil }
-        return clipID(segments[2])
+    /// The clip id (lowercased) of exactly `https://suno.com/<kind>/<uuid>`: lowercase scheme and
+    /// host, no port, credentials, trailing slash, query or fragment (the id's hex digits may be
+    /// in either case), else nil. The same rule as Android's `AISongEmbed.clipId`.
+    static func clipID(_ text: String?, kind: String) -> String? {
+        let prefix = "https://\(host)/\(kind)/"
+        guard let text, text.hasPrefix(prefix) else { return nil }
+        return clipID(String(text.dropFirst(prefix.count)))
     }
 
     /// Suno's embed player for one clip: `https://suno.com/embed/<uuid>`.
@@ -459,10 +456,12 @@ enum SunoLinks {
     static func songURL(_ text: String?) -> URL? { suno(text, kind: "song") }
 
     /// A cover image over https on Suno's own hosts (`suno.ai`, `suno.com` and their subdomains,
-    /// as the server checks).
+    /// as the server checks): default port, no credentials, query or fragment, and a path other
+    /// than `/`. The same rule as Android's `AISongEmbed.isCoverUrl`.
     static func coverImageURL(_ text: String?) -> URL? {
-        guard let text, let parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
-              let host = parts.host?.lowercased(), parts.port == nil, parts.user == nil, parts.password == nil
+        guard let text, let parts = URLComponents(string: text), parts.scheme == "https",
+              let host = parts.host?.lowercased(), parts.port == nil, parts.user == nil, parts.password == nil,
+              parts.query == nil, parts.fragment == nil, !parts.path.isEmpty, parts.path != "/"
         else { return nil }
         let allowed = ["suno.ai", "suno.com"].contains { host == $0 || host.hasSuffix(".\($0)") }
         return allowed ? parts.url : nil
@@ -560,12 +559,20 @@ struct AISongVersion: Decodable, Equatable, Identifiable {
         style = Self.displayText(try? c.decodeIfPresent(String.self, forKey: .style), limit: 300)
         songURL = SunoLinks.songURL(try? c.decodeIfPresent(String.self, forKey: .songURL))
         coverImageURL = SunoLinks.coverImageURL(try? c.decodeIfPresent(String.self, forKey: .coverImageURL))
-        if reported {
-            // A reported version is hidden (2.11): nothing of it is played or shared.
-            if playback.isEmbed { playback = .embed(nil) }
-            songURL = nil
-            clipID = nil
-        }
+        if reported { hideReported() }
+    }
+
+    /// Marks the version reported and drops what a reported version must not show (2.11): no
+    /// player, song page, clip id, cover, title or style; the card shows only "Version n" and the
+    /// reported line.
+    mutating func hideReported() {
+        reported = true
+        if playback.isEmbed { playback = .embed(nil) }
+        songURL = nil
+        clipID = nil
+        coverImageURL = nil
+        title = nil
+        style = nil
     }
 }
 
@@ -978,6 +985,8 @@ enum AISongText {
     static let embedOffline = "You're offline. Connect to the internet to play this version."
     static let embedFailed = "Couldn't load the Suno player."
     static let embedRetry = "Try again"
+    /// Suno answered the player with a final error (the clip is private, deleted or unpublished).
+    static let embedGone = "This version isn't available on Suno anymore."
 
     static func embedLabel(title: String) -> String { "Suno player for \(title)" }
     static let styleHint = "Describe the sound and mood. No artist or song names."

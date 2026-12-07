@@ -68,6 +68,23 @@ final class SunoEmbedTests: XCTestCase {
         XCTAssertNil(reported.songURL)
         XCTAssertNil(reported.clipID)
         XCTAssertFalse(reported.hasFile)
+        // Hidden (2.11): nothing of Suno's content shows next to "You reported this version".
+        XCTAssertNil(reported.coverImageURL)
+        XCTAssertNil(reported.title)
+        XCTAssertNil(reported.style)
+    }
+
+    func testReportingAVersionHidesItsContent() throws {
+        var version = try job(fixture("get_response_ready_embed")).versions[0]
+        XCTAssertNotNil(version.coverImageURL)
+        version.hideReported()
+        XCTAssertTrue(version.reported)
+        XCTAssertEqual(version.playback, .embed(nil))
+        XCTAssertNil(version.songURL)
+        XCTAssertNil(version.clipID)
+        XCTAssertNil(version.coverImageURL)
+        XCTAssertNil(version.title)
+        XCTAssertNil(version.style)
     }
 
     func testAudioFixturesStayAudio() throws {
@@ -170,8 +187,14 @@ final class SunoEmbedTests: XCTestCase {
 
     func testEmbedAndSongLinksAreRebuiltCanonically() {
         XCTAssertEqual(SunoLinks.embedURL("https://suno.com/embed/\(clip.uppercased())"), embed)
-        XCTAssertEqual(SunoLinks.embedURL("HTTPS://SUNO.COM/embed/\(clip)/"), embed)
+        // Exactly the lowercase form, as on Android (AISongEmbed.clipId).
+        XCTAssertNil(SunoLinks.embedURL("HTTPS://SUNO.COM/embed/\(clip)"))
+        XCTAssertNil(SunoLinks.embedURL("https://Suno.com/embed/\(clip)"))
+        XCTAssertNil(SunoLinks.embedURL("https://suno.com/embed/\(clip)/"))
+        XCTAssertNil(SunoLinks.embedURL(" https://suno.com/embed/\(clip)"))
         XCTAssertNil(SunoLinks.embedURL("https://suno.com/Embed/\(clip)"))
+        XCTAssertNil(SunoLinks.songURL("https://suno.com/song/\(clip)/"))
+        XCTAssertNil(SunoLinks.songURL("https://suno.com/song/\(clip)?sh=1"))
         XCTAssertNil(SunoLinks.embedURL(nil))
         XCTAssertEqual(SunoLinks.songURL("https://suno.com/song/\(clip)"), URL(string: "https://suno.com/song/\(clip)"))
         XCTAssertNil(SunoLinks.songURL("https://suno.com/embed/\(clip)"))
@@ -189,6 +212,12 @@ final class SunoEmbedTests: XCTestCase {
         XCTAssertNil(SunoLinks.coverImageURL("https://cdn2.suno.ai:444/a.png"))
         XCTAssertNil(SunoLinks.coverImageURL("https://u@cdn2.suno.ai/a.png"))
         XCTAssertNil(SunoLinks.coverImageURL("data:image/png;base64,AAAA"))
+        // The same rule as Android's AISongEmbed.isCoverUrl: no query, fragment or bare host.
+        XCTAssertNil(SunoLinks.coverImageURL("https://cdn2.suno.ai/a.png?w=100"))
+        XCTAssertNil(SunoLinks.coverImageURL("https://cdn2.suno.ai/a.png#x"))
+        XCTAssertNil(SunoLinks.coverImageURL("https://cdn2.suno.ai"))
+        XCTAssertNil(SunoLinks.coverImageURL("https://cdn2.suno.ai/"))
+        XCTAssertNil(SunoLinks.coverImageURL("HTTPS://cdn2.suno.ai/a.png"))
     }
 
     // MARK: - Navigation policy
@@ -200,9 +229,15 @@ final class SunoEmbedTests: XCTestCase {
 
     func testTheTopLevelStaysOnTheEmbed() {
         XCTAssertEqual(decide(embed.absoluteString), .allow)
-        XCTAssertEqual(decide("https://suno.com/embed/\(clip)/"), .allow)
-        XCTAssertEqual(decide("https://suno.com/embed/\(clip)?__cf_chl_tk=abc"), .allow, "a bot check reloads the same page")
+        XCTAssertEqual(decide("https://suno.com/embed/\(clip)#t=1"), .allow, "the same page with a fragment")
+        XCTAssertEqual(decide("https://suno.com/embed/\(clip.uppercased())"), .allow)
         XCTAssertEqual(decide(embed.absoluteString, link: true), .allow)
+
+        // The same rule as Android's AISongEmbed.navigation: exactly the embed, no query.
+        XCTAssertEqual(decide("https://suno.com/embed/\(clip)?autoplay=1"), .block)
+        XCTAssertEqual(decide("https://suno.com/embed/\(clip)?__cf_chl_tk=abc"), .block)
+        XCTAssertEqual(decide("https://suno.com/embed/\(clip)/"), .block)
+        XCTAssertEqual(decide("HTTPS://SUNO.COM/embed/\(clip)"), .block)
 
         XCTAssertEqual(decide("https://suno.com/"), .block, "the SUNO logo")
         XCTAssertEqual(decide("https://suno.com/", link: true), .block)
@@ -233,24 +268,47 @@ final class SunoEmbedTests: XCTestCase {
         XCTAssertEqual(decide("https://suno.com/", mainFrame: nil, link: true), .block)
     }
 
-    func testResponsesAndErrors() {
-        XCTAssertTrue(SunoEmbedPolicy.responseFails(statusCode: 404, isMainFrame: true))
-        XCTAssertTrue(SunoEmbedPolicy.responseFails(statusCode: 503, isMainFrame: true))
-        XCTAssertFalse(SunoEmbedPolicy.responseFails(statusCode: 200, isMainFrame: true))
-        XCTAssertFalse(SunoEmbedPolicy.responseFails(statusCode: 404, isMainFrame: false))
-        XCTAssertFalse(SunoEmbedPolicy.responseFails(statusCode: nil, isMainFrame: true))
+    func testHTTPErrorsAreGoneOrRetried() {
+        func failure(_ status: Int?, mainFrame: Bool = true) -> SunoEmbedPolicy.HTTPFailure? {
+            SunoEmbedPolicy.httpFailure(statusCode: status, isMainFrame: mainFrame)
+        }
+        // The same table as Android's AISongEmbed.httpFailure.
+        XCTAssertNil(failure(200))
+        XCTAssertNil(failure(304))
+        XCTAssertNil(failure(399))
+        XCTAssertNil(failure(nil))
+        XCTAssertNil(failure(404, mainFrame: false), "a frame's error is the page's business")
+        for status in [400, 401, 403, 404, 410, 451, 499] {
+            XCTAssertEqual(failure(status), .gone, "\(status): the clip is not there, no Try again")
+        }
+        for status in [408, 429, 500, 502, 503, 504, 599] {
+            XCTAssertEqual(failure(status), .retry, "\(status)")
+        }
+    }
 
+    func testLoadErrors() {
         func error(_ domain: String, _ code: Int) -> Error { NSError(domain: domain, code: code) }
-        XCTAssertEqual(SunoEmbedPolicy.phase(after: error(NSURLErrorDomain, NSURLErrorNotConnectedToInternet)),
-                       .failed(offline: true))
-        XCTAssertEqual(SunoEmbedPolicy.phase(after: error(NSURLErrorDomain, NSURLErrorNetworkConnectionLost)),
-                       .failed(offline: true))
-        XCTAssertEqual(SunoEmbedPolicy.phase(after: error(NSURLErrorDomain, NSURLErrorTimedOut)), .failed(offline: false))
-        XCTAssertEqual(SunoEmbedPolicy.phase(after: error(NSURLErrorDomain, NSURLErrorBadServerResponse)),
-                       .failed(offline: false))
-        XCTAssertNil(SunoEmbedPolicy.phase(after: error(NSURLErrorDomain, NSURLErrorCancelled)))
-        XCTAssertNil(SunoEmbedPolicy.phase(after: error("WebKitErrorDomain", 102)), "a navigation the policy blocked")
-        XCTAssertEqual(SunoEmbedPolicy.phase(after: error(WKErrorDomain, 1)), .failed(offline: false))
+        func phase(_ error: Error, initial: Bool) -> SunoEmbedPhase? {
+            SunoEmbedPolicy.phase(after: error, isInitialLoad: initial)
+        }
+        for initial in [true, false] {
+            XCTAssertEqual(phase(error(NSURLErrorDomain, NSURLErrorNotConnectedToInternet), initial: initial),
+                           .failed(offline: true))
+            XCTAssertEqual(phase(error(NSURLErrorDomain, NSURLErrorNetworkConnectionLost), initial: initial),
+                           .failed(offline: true))
+            XCTAssertEqual(phase(error(NSURLErrorDomain, NSURLErrorTimedOut), initial: initial), .failed(offline: false))
+            XCTAssertEqual(phase(error(NSURLErrorDomain, NSURLErrorBadServerResponse), initial: initial),
+                           .failed(offline: false))
+            XCTAssertEqual(phase(error(WKErrorDomain, 1), initial: initial), .failed(offline: false))
+        }
+        // While the player first loads, a blocked redirect (102, e.g. a removed clip sent to
+        // suno.com or a sign-in page) or a cancelled load fails the card, so Try again shows.
+        XCTAssertEqual(phase(error("WebKitErrorDomain", 102), initial: true), .failed(offline: false))
+        XCTAssertEqual(phase(error(WKErrorDomain, 102), initial: true), .failed(offline: false))
+        XCTAssertEqual(phase(error(NSURLErrorDomain, NSURLErrorCancelled), initial: true), .failed(offline: false))
+        // Once it has loaded, they are a link the policy blocked: nothing changes.
+        XCTAssertNil(phase(error("WebKitErrorDomain", 102), initial: false), "a navigation the policy blocked")
+        XCTAssertNil(phase(error(NSURLErrorDomain, NSURLErrorCancelled), initial: false))
     }
 
     // MARK: - Copy and the fake
@@ -258,6 +316,7 @@ final class SunoEmbedTests: XCTestCase {
     func testCopy() {
         XCTAssertEqual(AISongText.embedLabel(title: "HandStrudel AI song"), "Suno player for HandStrudel AI song")
         XCTAssertEqual(AISongText.playsFromSuno, "Plays from Suno")
+        XCTAssertEqual(AISongText.embedGone, "This version isn't available on Suno anymore.")
     }
 
     @MainActor

@@ -416,7 +416,7 @@ final class AISongFakeService: AISongService {
         if reason != "other" {
             jobs[index].versions = jobs[index].versions.map { item in
                 var copy = item
-                if copy.n == version { copy.reported = true }
+                if copy.n == version { copy.hideReported() }
                 return copy
             }
         }

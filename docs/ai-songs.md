@@ -3806,32 +3806,45 @@ versions.
 
 - **Decoding** (`AISongModels.swift`, the rules Android follows too): `versions[].playback`
   missing or null → `audio` (a 1.0.2 answer); `{kind: "audio"}` → `audio`; `{kind: "embed"}` →
-  embed with `embed_url` only when it is exactly `https://suno.com/embed/<uuid>` (no port,
-  credentials, query or fragment; a trailing slash is allowed; the link is rebuilt with the id
-  lowercased), else embed without a player; any other `kind`, a `kind` that is not a string, or
-  a `playback` that is not an object → `unavailable`. A bad version never drops its neighbours
-  (`AISongLossyArray`). `url` / `url_expires_at` are ignored unless the version is `audio`.
-  `song_url` is kept only as `https://suno.com/song/<uuid>`, `cover_image_url` only over https on
-  `suno.ai` / `suno.com` or their subdomains, `clip_id` only as a UUID; `title` and `style` are
-  trimmed, blank → null. A `reported` version keeps no player, `song_url` or `clip_id`.
+  embed with `embed_url` only when it is exactly `https://suno.com/embed/<uuid>` (lowercase
+  scheme and host; no port, credentials, trailing slash, query or fragment; the id's hex digits
+  in either case, rebuilt lowercased), else embed without a player; any other `kind`, a `kind`
+  that is not a string, or a `playback` that is not an object → `unavailable`. A bad version
+  never drops its neighbours (`AISongLossyArray`). `url` / `url_expires_at` are ignored unless
+  the version is `audio`. `song_url` is kept only as exactly `https://suno.com/song/<uuid>`,
+  `cover_image_url` only as `https` on `suno.ai` / `suno.com` or their subdomains with the
+  default port, no credentials, query or fragment and a path other than `/`, `clip_id` only as a
+  UUID; `title` and `style` are trimmed, blank → null. These are the same rules as Android's
+  `AISongEmbed` (the shared test vectors are in `SunoEmbedTests` and `AISongEmbedTest`). A
+  `reported` version keeps no player, `song_url`, `clip_id`, cover, title or style
+  (`AISongVersion.hideReported()`, also used by the fake's report), and its card shows only
+  "Version {n}" and the reported line.
 - **The player** (`SunoEmbedPlayer.swift`): a `WKWebView` in a 120 pt card (up to 160 pt with
   large text) on the palette's background, inline playback, no autoplay
   (`mediaTypesRequiringUserActionForPlayback = .all`), no picture in picture, link previews or
   back/forward gestures, a non-persistent website data store shared by all embeds. States:
   loading ("Loading the Suno player…"), failed ("You're offline. Connect to the internet to play
-  this version." or "Couldn't load the Suno player.", with **Try again**), a top-level HTTP
-  status of 400 or more counts as failed, and a crashed web content process too. The card's
-  accessibility label is "Suno player for {title}".
+  this version." or "Couldn't load the Suno player.", with **Try again**), and gone ("This
+  version isn't available on Suno anymore.", no Try again). A top-level HTTP status follows
+  Android's `AISongEmbed.httpFailure`: 408, 429 and 5xx are failed (retry), any other 4xx is
+  gone (the clip is private, deleted or unpublished). A crashed web content process is failed.
+  While the player first loads, every error of that load fails the card, including a redirect
+  the policy blocked (WebKit 102, e.g. a removed clip sent to suno.com or a sign-in page) and a
+  cancelled load (-999); once loaded, those two are ignored. Only the latest load's
+  `WKNavigation` moves the card, so a load superseded by Try again never fails the new one. The
+  card's accessibility label is "Suno player for {title}".
 - **Navigation policy** (`SunoEmbedPolicy`, pure and unit-tested): the top level may only load
-  `https://suno.com/embed/<the same clip id>` (a query allowed, for a reload or bot check);
-  everything else is blocked, so the SUNO logo and other links do nothing. Frames inside the
+  exactly `https://suno.com/embed/<the same clip id>`, at most with a fragment (no query), as on
+  Android; everything else is blocked, so the SUNO logo and other links do nothing. Frames inside the
   page may load https, `about:blank` and `about:srcdoc`, but a link tapped inside a frame is
   blocked. `target="_blank"` and `window.open` never open a window.
 - **Audio**: WebKit plays through the app's audio session. The AI song screens already pause
   the instrument while they are up and call `restoreInstrumentAudio()` when they close (2.11).
   Every embed pauses (page script pausing `audio`/`video` plus `pauseAllMediaPlayback`) when its
   card goes away, when another embed starts (a page script reports `play`), when a native
-  version starts, and when the last AI song screen hands the instrument back.
+  version starts, and when the last AI song screen hands the instrument back. The native
+  `AISongPlayer` pauses when an embed starts (`.sunoEmbedStartedPlaying`), so one version plays
+  at a time either way.
 - **Result screen**: an embed version's card shows the cover image, title, style and
   "Version {n} · m:ss" natively, the label, the player, and "Plays from Suno"
   (`ai-song-version-<n>-plays-from-suno`). Save and the native play button are not shown (there

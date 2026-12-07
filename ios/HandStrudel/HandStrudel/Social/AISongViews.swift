@@ -1087,6 +1087,18 @@ final class AISongPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private var player: AVAudioPlayer?
     private var ticker: Task<Void, Never>?
 
+    override init() {
+        super.init()
+        // One version plays at a time: a Suno player starting stops this one (and `play` below
+        // pauses every Suno player). Posted on the main thread by `SunoEmbedModel`.
+        NotificationCenter.default.addObserver(self, selector: #selector(embedStartedPlaying(_:)),
+                                               name: .sunoEmbedStartedPlaying, object: nil)
+    }
+
+    @objc private func embedStartedPlaying(_ notification: Notification) {
+        if playing != nil { pause() }
+    }
+
     func isPlaying(_ n: Int) -> Bool { playing == n }
 
     func play(_ url: URL, version n: Int) throws {
@@ -1378,7 +1390,8 @@ struct AISongJobView: View {
     private func versionCard(_ job: AISongJob, _ version: AISongVersion, labels: AISongLabels) -> some View {
         let n = version.n
         return AISongCard {
-            if version.hasFile {
+            // A reported version shows only "Version n" (2.11): never its cover, title or style.
+            if version.hasFile || version.reported {
                 HStack(alignment: .firstTextBaseline) {
                     Text("Version \(n)")
                         .font(.headline)
