@@ -8,6 +8,16 @@ A review of the draft raised 30 issues (R-01 to R-30). What was decided for each
 
 ## Integration status (read this first)
 
+**Second verification round (`ec482ae`)**
+
+- ipad-16: the post composer puts the clip (180 pt wide) beside the caption and options in regular width and adds a Post button (`.confirmationAction`) to its bar, so Post publicly and the moderation note are visible in the form sheet in both orientations. iPhone unchanged.
+- ipad-11: on the bars stage in regular width (iPad portrait) the Make-an-instrument panel sits above the bottom controls instead of replacing them, so record and Loops stay in reach. iPhone still swaps them.
+- ipad-10: in the trailing sound column (Music home, wide) the Instrument, Scale and Chords pickers open beside the column (`arrowEdge: .trailing`) with the window's full height, instead of being squeezed below the lower rows.
+- ipad-3: in a regular-width window shorter than 900 pt the store drops its hero badge and uses a title-sized headline, so the plan cards and Subscribe fit the landscape page sheet without scrolling. Restore and the legal text still scroll.
+- ipad-4: `W375-Stage-Grid` and `W375-Account-Signed-In` are shot (iPad portrait). Still missing: `Post-Instrument` (S66 needs `FIXTURE_INSTRUMENTS=1`, which changes the feed fixture for every other screen), `Feed-Wide-Clip` (S68 needs `wide-clip.mp4` in the fixture server) and the iPhone landscape shots (the iPhone is portrait-locked in Info.plist, so they would only show the portrait UI).
+- ipad-14: the social shots wait up to 20 s for Account to settle (Sign in or the profile) before signing in, and `launchToSession` waits 15 s for the stage; both flakes were timeouts right after a cold launch. New flakes on `ec482ae`, each in one attempt of the iPad smoke job and in code this round did not touch: `IPadSmokeTests.testFinishingTakeNeverBlocks` ("the name sheet" did not open within 5 s of the Rename tap) and `testStageRotates` (the stage did not appear within 10 s of the Start tap). In both a tap right after launch or a presentation seems to be dropped; the cause is not known.
+- Not changed: ipad-5, ipad-15 and ipad-17 need a real iPad (Gate A; iPadOS 16/17); ipad-12 (decision 1.12 item 8) and ipad-18 (refreshing `ci-screens/iphone-baseline`) need the user's decision; ipad-8 stays as decided.
+
 **Verification fixes (after the iPad review of the published screenshots)**
 
 - iPhone regressions fixed: the Appearance sheet's Done (Music home) and the stage settings pickers' Done (Presets, Instrument, Scale, Chords) were white instead of lime. Cause: the presentations had moved from the screen's root onto the controls, inside `.foregroundStyle(palette.ink)`, and an inherited foreground style overrides the tint of toolbar buttons. They are now attached at the root with `anchoredPresentation` (outside the foreground style, as in 1.0.3) and still point at their controls on iPad. The same fix brings back the lime Cancel and the grey disabled Save & Use of the Custom Scale editor on iPad. Rule for new code: never attach a sheet or popover under a view that sets `foregroundStyle`; attach it at the root with `anchoredPresentation`.
