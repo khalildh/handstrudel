@@ -8,12 +8,13 @@ enum ListenPostSheetState: Equatable {
     case signedOut
     /// Play-alongs carry another creator's backing and are never tracks.
     case playAlong
-    /// The account setting is off, so no post is in Listen.
+    /// The creator turned the account setting off, so none of their posts is in Listen.
     case accountOff
     /// On means `listen_excluded = false`.
     case toggle(included: Bool)
 
-    static func resolve(post: ListenPostState, includePosts: Bool) -> ListenPostSheetState {
+    /// `includePosts` is the account setting; a creator who never changed it is included (true).
+    static func resolve(post: ListenPostState, includePosts: Bool = true) -> ListenPostSheetState {
         if post.isPlayAlong { return .playAlong }
         if !includePosts { return .accountOff }
         return .toggle(included: !post.excluded)
