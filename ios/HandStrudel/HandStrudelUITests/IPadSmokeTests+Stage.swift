@@ -260,6 +260,41 @@ extension IPadSmokeTests {
         Thread.sleep(forTimeInterval: 0.6)
     }
 
+    /// 1.0.3 Save audio in the iPad review: it sits in the action row, enables once the take loads, and opens the
+    /// Files exporter (only checked for appearing, as in the iPhone test).
+    func testReviewSaveAudioOpensFilesExporter() throws {
+        guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
+        launch(["--uitest-open=review", "--uitest-ai-songs=off"],
+               environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"])
+        let editorBar = app.navigationBars["Review take"]
+        XCTAssertTrue(editorBar.waitForExistence(timeout: 15), "the review opens")
+        let save = app.buttons["draft.saveAudio"]
+        XCTAssertTrue(save.waitForExistence(timeout: 5), "Save audio")
+        XCTAssertTrue(app.buttons["Save to Photos"].exists, "Save audio sits beside Save to Photos")
+        XCTAssertTrue(waitForEnabled(save, true, timeout: 20), "Save audio is enabled once the take is loaded")
+        save.tap()
+
+        // The picker runs out of process: any of its buttons, or the review being covered once the export has
+        // finished, shows it opened.
+        let picker = [app.buttons["Cancel"], app.buttons["Move"], app.buttons["Save"]]
+        let failure = app.alerts["Couldn't save audio"]
+        let progress = element("draft-export-progress")
+        let deadline = Date().addingTimeInterval(30)
+        var pickerShown = false
+        while Date() < deadline {
+            if failure.exists { break }
+            if picker.contains(where: \.exists) || (!progress.exists && editorBar.exists && !editorBar.isHittable
+                                                     && app.alerts.count == 0) {
+                pickerShown = true
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        XCTAssertFalse(failure.exists, failure.exists ? failure.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " ") : "")
+        XCTAssertTrue(pickerShown, "Save audio presents the Files exporter")
+        XCTAssertEqual(app.state, .runningForeground, "still in the app")
+    }
+
     /// Share video and Delete from the review open and close without leaving the app.
     func testStageSharesAndDialogs() throws {
         guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
