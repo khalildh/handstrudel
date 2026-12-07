@@ -48,8 +48,8 @@ function wav(): Uint8Array {
 }
 
 Deno.test("contract: the fixture file has the bytes of Appendix A", () => {
-  assert.equal(raw.byteLength, 18310);
-  assert.equal(createHash("sha256").update(raw).digest("hex"), "980ca19e002193dc5330e44e2ee942f7095674585144359a5d80e19b7af167b1");
+  assert.equal(raw.byteLength, 24587);
+  assert.equal(createHash("sha256").update(raw).digest("hex"), "4a0425e20dce58d3919527da8c7b15a2b077c6363de6175d599bec944f192ba2");
   assert.equal(fixtures.contract, 1);
 });
 
@@ -126,4 +126,43 @@ Deno.test("contract: get, list, delete, report and error answers have the fixtur
   const refused = await post(t, { ...(fixtures.create_request as object), request_id: "7f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e99" });
   assert.deepEqual(refused.json, fixtures.error_response);
   assert.equal(refused.status, 429);
+});
+
+// The free creation (15.12): two additive status keys, signed in only, the same set in every
+// signed-in answer (the SQL key set is pinned by ai_songs.test.sql and ai_songs_free_trial.test.sql).
+const SIGNED_IN_STATUS_KEYS = ["active_job", "allowance", "available", "consent", "contract", "copy", "daily_capacity",
+  "daily_resets_at", "free_remaining", "library", "plus_active", "poll_seconds", "requires_plus", "save", "share",
+  "signed_in", "source", "style", "vocals"];
+
+Deno.test("contract: every signed-in status fixture has the nineteen keys, free_remaining and plus_active included", () => {
+  const signedIn = Object.keys(fixtures).filter((name) => name.startsWith("status_signed_in"));
+  assert.deepEqual(signedIn, ["status_signed_in_first_use", "status_signed_in", "status_signed_in_making",
+    "status_signed_in_off_with_library", "status_signed_in_free_trial", "status_signed_in_free_used",
+    "status_signed_in_plus_member"]);
+  for (const name of signedIn) {
+    const status = fixtures[name] as Record<string, unknown>;
+    assert.deepEqual(Object.keys(status).sort(), SIGNED_IN_STATUS_KEYS, name);
+    assert.ok(Number.isInteger(status.free_remaining) && (status.free_remaining as number) >= 0, name);
+    assert.equal(typeof status.plus_active, "boolean", name);
+    if (status.requires_plus === false) assert.equal(status.free_remaining, 0, `${name}: nothing is free without the requirement`);
+  }
+  for (const name of ["status_signed_out_unavailable", "status_signed_out_available"]) {
+    const status = fixtures[name] as Record<string, unknown>;
+    assert.ok(!("free_remaining" in status) && !("plus_active" in status), `${name} keeps its exact keys`);
+  }
+  const trial = fixtures.status_signed_in_free_trial as Record<string, unknown>;
+  assert.deepEqual([trial.requires_plus, trial.free_remaining, trial.plus_active], [true, 1, false]);
+  const member = fixtures.status_signed_in_plus_member as Record<string, unknown>;
+  assert.deepEqual([member.requires_plus, member.free_remaining, member.plus_active], [true, 0, true]);
+});
+
+Deno.test("contract: PLUS_REQUIRED after the free creation is the fixture's error answer", async () => {
+  const t = testApi();
+  t.db.settings.requiresPlus = true;
+  t.db.settings.freeCreations = 1;
+  t.db.add({ status: "ready" });
+  t.plus.rcBody = { subscriber: { entitlements: {} } };
+  const refused = await post(t, { ...(fixtures.create_request as object), request_id: "7f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e98" });
+  assert.deepEqual(refused.json, fixtures.error_response_plus_required);
+  assert.equal(refused.status, 403);
 });

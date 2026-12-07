@@ -161,7 +161,7 @@ set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"a1500000-0000-0000-0000-000000000001","role":"authenticated"}', true);
 select is(public.ai_song_status('ios', 44, 1, 'US') - '{consent,allowance,daily_resets_at,source,style,copy}'::text[],
           '{"contract": 1, "available": false, "signed_in": true, "library": false, "requires_plus": false,
-            "daily_capacity": "open", "active_job": null, "vocals": false, "save": true, "share": true,
+            "free_remaining": 0, "plus_active": false, "daily_capacity": "open", "active_job": null, "vocals": false, "save": true, "share": true,
             "poll_seconds": 5}'::jsonb,
           'signed in on iOS, the shipped answer says not available');
 select is(public.ai_song_status('android', 12, 1, 'US')->>'available', 'false', 'and not available on Android');
@@ -348,8 +348,8 @@ update public.ai_song_settings set source_format = 'wav';
 
 select pg_temp.sign_in(1);
 select is(pg_temp.keys(pg_temp.status()),
-          'active_job,allowance,available,consent,contract,copy,daily_capacity,daily_resets_at,library,poll_seconds,requires_plus,save,share,signed_in,source,style,vocals',
-          'signed in: exactly the seventeen keys of the contract');
+          'active_job,allowance,available,consent,contract,copy,daily_capacity,daily_resets_at,free_remaining,library,plus_active,poll_seconds,requires_plus,save,share,signed_in,source,style,vocals',
+          'signed in: exactly the nineteen keys of the contract');
 select is(pg_temp.keys(pg_temp.status(contract => 2)), pg_temp.keys(pg_temp.status()),
           'signed in and not available: the same keys');
 select is(pg_temp.keys(pg_temp.status()->'consent'), 'accepted,accepted_at,agree,body,links,title,version', 'the consent keys');
@@ -383,7 +383,7 @@ update public.ai_song_presets set position = 8 where id = 'ambient';
 update public.ai_song_settings set allow_vocals = true, allow_save = false, allow_share = false, requires_plus = true,
   poll_seconds = 9;
 select is(pg_temp.status() - '{consent,allowance,daily_resets_at,source,style,copy,contract,signed_in,library,active_job,daily_capacity,available}'::text[],
-          '{"requires_plus": true, "vocals": true, "save": false, "share": false, "poll_seconds": 9}'::jsonb,
+          '{"requires_plus": true, "free_remaining": 1, "plus_active": false, "vocals": true, "save": false, "share": false, "poll_seconds": 9}'::jsonb,
           'the owner switches reach the apps');
 
 -- ============================================================ 5. consent
@@ -547,7 +547,8 @@ delete from public.ai_song_jobs;
 -- ============================================================ 7. replay and dry run
 select pg_temp.open_settings();
 select is(pg_temp.reserve(1, pg_temp.rid(1), dry => true),
-          '{"replayed": false, "dry_run": true, "provider": "suno", "requires_plus": false, "plus_counts_promotional": false}'::jsonb,
+          '{"replayed": false, "dry_run": true, "provider": "suno", "requires_plus": false, "plus_counts_promotional": false,
+            "free_remaining": 0}'::jsonb,
           'a dry run answers what the handler needs');
 select is((select count(*) from public.ai_song_jobs), 0::bigint, 'and writes nothing');
 select is(pg_temp.keys(pg_temp.reserve(1, pg_temp.rid(1))), 'dry_run,job,replayed,source', 'a reservation answers the job');
@@ -1186,7 +1187,7 @@ select is(pg_temp.status()->'library', 'false'::jsonb, 'and the library is hidde
 update public.ai_song_settings set library_enabled = true;
 select is(pg_temp.status()->'library', 'true'::jsonb, 'with serving enabled the account has a library');
 update public.ai_song_settings set enabled = false;
-select is(pg_temp.status() - '{consent,allowance,daily_resets_at,source,style,copy,contract,requires_plus,active_job,daily_capacity,vocals,save,share,poll_seconds}'::text[],
+select is(pg_temp.status() - '{consent,allowance,daily_resets_at,source,style,copy,contract,requires_plus,free_remaining,plus_active,active_job,daily_capacity,vocals,save,share,poll_seconds}'::text[],
           '{"available": false, "signed_in": true, "library": true}'::jsonb,
           'with the feature off, an account that made AI songs keeps its library');
 select is(pg_temp.status(build => 0, platform => 'web')->'library', 'false'::jsonb, 'an unsupported build has no library');
