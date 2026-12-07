@@ -38,6 +38,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import com.handstrudel.R
+import com.handstrudel.aisong.AISongPlusGate
+import com.handstrudel.aisong.AISongStatus
 import com.handstrudel.aisong.AISongText
 import com.handstrudel.ui.social.SocialMaterialTheme
 import com.handstrudel.ui.theme.LocalStudioPalette
@@ -125,13 +130,18 @@ internal fun SpinnerLine(text: String) {
     }
 }
 
-/** The small "PLUS" capsule on the draft button (2.3); the app's badge views are not reused. */
+/**
+ * The small "PLUS" capsule on the draft button (2.3); the app's badge views are not reused.
+ * TalkBack reads "Needs HandStrudel+" (with the button's title, as one element).
+ */
 @Composable
 internal fun PlusCapsule() {
     val palette = LocalStudioPalette.current
+    val description = stringResource(R.string.ai_song_plus_capsule_description)
     Text(
-        AISongText.PLUS_BADGE, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent, maxLines = 1,
-        modifier = Modifier.clip(CircleShape).background(palette.accent.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp),
+        stringResource(R.string.ai_song_plus_capsule), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent, maxLines = 1,
+        modifier = Modifier.clip(CircleShape).background(palette.accent.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag("draft-ai-song-plus").semantics { contentDescription = description },
     )
 }
 
@@ -176,5 +186,37 @@ internal fun openHttps(context: Context, url: String) {
     if (!url.lowercase().startsWith("https://")) return
     runCatching {
         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+}
+
+/**
+ * The allowance line of 2.8, or what replaces it under the HandStrudel+ rule (2.7, 15.13):
+ * "1 free AI song" with "After this one, AI songs come with HandStrudel+." while a free AI song
+ * is left and the device has no HandStrudel+; once it is used, "You've used your free AI song.
+ * HandStrudel+ includes 5 AI songs a month." Nothing when there is no allowance to show.
+ */
+@Composable
+internal fun AllowanceOrFreeLine(status: AISongStatus, hasPlus: Boolean, modifier: Modifier = Modifier) {
+    val palette = LocalStudioPalette.current
+    when (AISongPlusGate.gate(status, hasPlus)) {
+        AISongPlusGate.Gate.FREE -> {
+            val count = status.freeRemaining
+            val label = pluralStringResource(R.plurals.ai_song_free_label, count, count)
+            val after = pluralStringResource(R.plurals.ai_song_free_after, count)
+            // One element for TalkBack: "1 free AI song. After this one, …".
+            Column(
+                modifier.testTag("ai-song-free-note").semantics(mergeDescendants = true) {},
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(label, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text(after, color = palette.muted, fontSize = 15.sp)
+            }
+        }
+        AISongPlusGate.Gate.PLUS_NEEDED -> SecondaryText(
+            stringResource(R.string.ai_song_plus_free_used, AISongPlusGate.memberLimit(status)),
+            modifier.testTag("ai-song-plus-needed"),
+        )
+        AISongPlusGate.Gate.NOT_REQUIRED, AISongPlusGate.Gate.MEMBER ->
+            status.allowance?.let { SecondaryText(AISongText.allowanceLine(it), modifier.testTag("ai-song-allowance")) }
     }
 }

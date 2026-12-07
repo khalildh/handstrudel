@@ -4051,6 +4051,37 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   path and is counted here, and such a member's `plus_active` stays false until a later create
   looks the membership up. Entitlements are unaffected; only these counts and the display are.
 
+### 15.14 Android: one free AI song (1.0.3, `android/1.0.3-ai-free-trial`)
+
+What the Android app does with 15.13. iOS is to follow the same rules and words.
+
+- **Decoding** (`AISongStatus.decode`): `free_remaining` is a JSON number that is a
+  non-negative integer, else 0 (missing, null, a string, a boolean, a fraction, a negative
+  number, an object or an array); `plus_active` is a JSON boolean, else false. A bad value never
+  fails the answer. The cases are the tables `FREE_REMAINING_CASES` and `PLUS_ACTIVE_CASES` in
+  `AISongFreeTrialTest.kt`, for iOS to mirror.
+- **The decision** (`aisong/AISongPlusGate.kt`, pure): `requires_plus` false → nothing about
+  HandStrudel+; the device says HandStrudel+ → the allowance line; `free_remaining > 0` → the
+  free path; otherwise the HandStrudel+ page. `plus_active` is never read. `PLUS_REQUIRED` from
+  `create`: the device says HandStrudel+ → the "isn't linked" text and a store button, as
+  before; it says no → refresh `status` and show the HandStrudel+ page.
+- **Words** (in `res/values/strings.xml`): on the create page, the library's top line and a
+  failed job's page, the free path replaces the allowance line with **1 free AI song** and
+  "After this one, AI songs come with HandStrudel+." (`ai-song-free-note`, one TalkBack
+  element; plurals for a `free_creations` above 1). Once it is used and the device has no
+  HandStrudel+, the HandStrudel+ page (heading **AI songs come with HandStrudel+**, announced)
+  says "You've used your free AI song. HandStrudel+ includes {limit} AI songs a month."
+  (`ai-song-plus-free-used`; `{limit}` is `allowance.limit`, 5 when unknown) over
+  `copy.plus_note`, then **See HandStrudel+** and **Not now** (`ai-song-plus-decline`); the
+  library's top line and a failed job's page say the same sentence (`ai-song-plus-needed`).
+- **The PLUS capsule** on the draft button only when signed in, `requires_plus`,
+  `free_remaining` 0 and the device has no HandStrudel+. Signed out it is not shown: the
+  signed-out answer has no `free_remaining`, and the account may still have its free AI song.
+  TalkBack reads it as "Needs HandStrudel+" (`draft-ai-song-plus`).
+- **Tests**: JVM only, `AISongFreeTrialTest` (the three new fixtures, signed-out and older
+  answers, the lenient tables, the gate, the capsule, `PLUS_REQUIRED`, the tap order and the
+  month's allowance on the free path).
+
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
 One example of every request and response of section 4, one per line. The file is the text of

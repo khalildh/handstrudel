@@ -173,6 +173,7 @@ private fun WaitingContent(job: AISongJob, cantCheck: Boolean, onClose: () -> Un
 private fun FailedContent(job: AISongJob, onClose: () -> Unit) {
     val holder = AISongServices.current ?: return
     val status by holder.center.status.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val storeRead = holder.services.store.state.collectAsState().value // recompose on purchases
     val scope = rememberCoroutineScope()
     val palette = LocalStudioPalette.current
     var confirm by remember { mutableStateOf(false) }
@@ -181,7 +182,7 @@ private fun FailedContent(job: AISongJob, onClose: () -> Unit) {
         AISongPageTitle(AISongText.FAILED_TITLE)
         AnnouncedText(AISongText.failureText(job.failure, job.isFake))
         val current = status
-        if (current != null && current.available) current.allowance?.let { SecondaryText(AISongText.allowanceLine(it)) }
+        if (current != null && current.available) AllowanceOrFreeLine(current, hasPlus = holder.services.store.hasPlusFeatures)
         message?.let { AnnouncedText(it, error = true) }
         TextButton(onClick = { confirm = true }, modifier = Modifier.heightIn(min = 48.dp).testTag("ai-song-remove")) {
             Text(AISongText.REMOVE, color = palette.recording, fontSize = 17.sp)
