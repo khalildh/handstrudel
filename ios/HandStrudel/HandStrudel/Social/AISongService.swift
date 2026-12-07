@@ -186,7 +186,11 @@ final class AISongLiveService: AISongService {
 enum AISongUITestScenario: String {
     /// `embed`: the library holds one ready Suno song played in Suno's embed player (15.11); the
     /// player loads a local stand-in page, never suno.com.
+    /// `free`, `free-used`, `free-stale` (15.12): HandStrudel+ is required, consent is given, and
+    /// the account has its free AI song left, has used it, or is told it has one by a status that
+    /// `create` then contradicts with `PLUS_REQUIRED`.
     case off, library, create, embed
+    case free, freeUsed = "free-used", freeStale = "free-stale"
 
     static var current: AISongUITestScenario? {
         let prefix = "--uitest-ai-songs="
@@ -195,7 +199,12 @@ enum AISongUITestScenario: String {
     }
 
     /// Scenarios that open a sample take the app makes itself (the simulator can't record one).
-    var opensSampleTake: Bool { self == .off || self == .create }
+    var opensSampleTake: Bool {
+        switch self {
+        case .off, .create, .free, .freeUsed, .freeStale: return true
+        case .library, .embed: return false
+        }
+    }
 
     static let fakeAccount = UUID(uuidString: "00000000-0000-4000-8000-00000000a150")!
 
@@ -222,6 +231,13 @@ final class AISongFakeService: AISongService {
     var failStatus = false
     /// What the upload answers (section 4.7).
     var uploadStatuses: [Int] = []
+    /// `requires_plus` (15.12).
+    var requiresPlus = false
+    /// `free_remaining`; nil leaves the key out, like a server before 20261207000200.
+    var freeRemaining: Int?
+    /// `create` answers `PLUS_REQUIRED` once and the free AI song reads as used from then on
+    /// (the status the app held was stale).
+    var refuseCreateAsPlusRequired = false
     private var toneURL: URL?
 
     init(consentAccepted: Bool = true, library: Bool = false, jobs: [AISongJob] = []) {
@@ -238,6 +254,12 @@ final class AISongFakeService: AISongService {
             return AISongFakeService(consentAccepted: true, library: true, jobs: [readyEmbedJob()])
         case .create, .off:
             return AISongFakeService(consentAccepted: false, library: false, jobs: [])
+        case .free, .freeUsed, .freeStale:
+            let fake = AISongFakeService(consentAccepted: true, library: false, jobs: [])
+            fake.requiresPlus = true
+            fake.freeRemaining = scenario == .freeUsed ? 0 : 1
+            fake.refuseCreateAsPlusRequired = scenario == .freeStale
+            return fake
         }
     }
 
@@ -261,7 +283,8 @@ final class AISongFakeService: AISongService {
         if consentAccepted { acceptedAt = "2026-12-10T18:03:11.000Z" }
         var object: [String: Any] = [
             "contract": 1, "available": true, "signed_in": true, "library": library || !jobs.isEmpty,
-            "requires_plus": false,
+            "requires_plus": requiresPlus,
+            "plus_active": false,
             "consent": [
                 "version": 1, "accepted": consentAccepted, "accepted_at": acceptedAt,
                 "title": "Before you make an AI song",
@@ -288,6 +311,7 @@ final class AISongFakeService: AISongService {
         } else {
             object["active_job"] = NSNull()
         }
+        if let freeRemaining { object["free_remaining"] = freeRemaining }
         guard let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
         return AISongStatus.decode(data)
     }
@@ -310,6 +334,11 @@ final class AISongFakeService: AISongService {
 
     func create(_ request: AISongCreateRequest, accountID: UUID) async throws -> AISongCreateResponse {
         record("create")
+        if refuseCreateAsPlusRequired {
+            refuseCreateAsPlusRequired = false
+            freeRemaining = 0
+            throw AISongError.server(code: AISongCode.plusRequired, message: "", httpStatus: 403)
+        }
         let replayID = Self.jobID(for: request.requestID)
         if let existing = jobs.first(where: { $0.id == replayID }) ?? (activeJob?.id == replayID ? activeJob : nil) {
             return AISongCreateResponse(job: existing,
@@ -365,6 +394,7 @@ final class AISongFakeService: AISongService {
             throw AISongError.server(code: AISongCode.notFound, message: "", httpStatus: 404)
         }
         job.rawStatus = "queued"
+        if let free = freeRemaining, requiresPlus { freeRemaining = max(0, free - 1) }
         activeJob = job
         jobs.insert(job, at: 0)
         return job

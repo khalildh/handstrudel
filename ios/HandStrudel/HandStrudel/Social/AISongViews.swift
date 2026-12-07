@@ -30,18 +30,36 @@ struct AISongSectionLabel: View {
     }
 }
 
-/// "PLUS" next to the draft button title when the server requires HandStrudel+.
+/// Next to the draft button title (2.3, 15.12): "PLUS" when HandStrudel+ is needed, "1 free AI
+/// song" while a free one is left.
 struct AISongPlusBadge: View {
     @Environment(\.studioPalette) private var palette
+    var badge: AISongPlusOffer.Badge = .plus
+
+    private var text: String {
+        switch badge {
+        case .plus: return AISongText.plusBadge
+        case .free(let remaining): return AISongText.freeBadge(remaining: remaining)
+        }
+    }
+
+    private var label: String {
+        switch badge {
+        case .plus: return AISongText.plusBadgeLabel
+        case .free(let remaining): return AISongText.freeBadge(remaining: remaining)
+        }
+    }
 
     var body: some View {
-        Text("PLUS")
+        Text(text)
             .font(.caption2.weight(.bold))
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .foregroundStyle(palette.ink)
-            .overlay(Capsule().strokeBorder(palette.muted))
-            .accessibilityLabel("Needs HandStrudel+")
+            .overlay(Capsule().strokeBorder(badge == .plus ? palette.muted : palette.accent))
+            .accessibilityLabel(label)
     }
 }
 
@@ -225,6 +243,7 @@ struct AISongDraftButton: View {
 
     @ObservedObject private var center = AISongCenter.shared
     @Environment(\.studioPalette) private var palette
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     /// The create rule, read once when the editor appears (no pop-in while editing).
     @State private var latched: Bool
     @State private var sheet: Sheet?
@@ -270,20 +289,28 @@ struct AISongDraftButton: View {
         return "Make an AI song"
     }
 
-    private var showsPlusBadge: Bool { status?.requiresPlus == true && !center.deviceHasPlus }
+    /// "PLUS" or "1 free AI song" next to the title (2.3, 15.12).
+    private var badge: AISongPlusOffer.Badge? {
+        AISongPlusOffer.decide(status, deviceHasPlus: center.deviceHasPlus).badge
+    }
 
     private var content: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: tap) {
-                HStack(spacing: 8) {
-                    if checking {
-                        ProgressView()
-                    } else {
-                        Image(systemName: "wand.and.stars")
+                // At accessibility text sizes the badge goes under the title instead of squeezing it.
+                let layout = dynamicTypeSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(spacing: 6)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
+                    HStack(spacing: 8) {
+                        if checking {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                        }
+                        Text(title)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    Text(title)
-                        .fixedSize(horizontal: false, vertical: true)
-                    if showsPlusBadge { AISongPlusBadge() }
+                    if let badge { AISongPlusBadge(badge: badge) }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
             }
@@ -689,14 +716,21 @@ struct AISongPlusPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("AI songs come with HandStrudel+")
+                Text(AISongText.plusPageTitle)
                     .font(.system(.title2, design: .serif).weight(.semibold))
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                Text(AISongText.plusNote(center.status?.copy ?? .fallback, limit: center.status?.allowance?.limit))
+                    .accessibilityIdentifier("ai-song-plus-title")
+                Text(AISongText.plusFreeUsed(limit: AISongText.memberLimit(center.status?.allowance)))
                     .foregroundStyle(palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-song-plus-free-used")
+                Text(AISongText.plusNote(center.status?.copy ?? .fallback, limit: center.status?.allowance?.limit))
+                    .font(.subheadline)
+                    .foregroundStyle(palette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-song-plus-note")
                 Button("See HandStrudel+") { showStore = true }
                     .buttonStyle(StudioActionStyle())
                     .disabled(center.storeManager == nil)
@@ -785,11 +819,14 @@ struct AISongCreatePage: View {
                     .font(.footnote)
                     .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
-                if let allowance = status?.allowance {
-                    Text(AISongText.allowanceLine(allowance))
+                // The allowance line, or while a free AI song is left, the free note (2.7, 15.12).
+                if let line = AISongPlusOffer.decide(status, deviceHasPlus: center.deviceHasPlus)
+                    .accountLine(status?.allowance) {
+                    Text(line.text)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.ink)
-                        .accessibilityIdentifier("ai-song-allowance")
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier(line.identifier)
                 }
                 if let inlineError {
                     Text(inlineError)
@@ -1007,8 +1044,19 @@ struct AISongCreatePage: View {
             case .needsConsent:
                 model.page = .consent
             case .plusRequired:
-                plusLinkError = true
-                show(AISongText.plusNotLinked)
+                switch AISongPlusOffer.afterPlusRequired(deviceHasPlus: center.deviceHasPlus) {
+                case .notLinked:
+                    plusLinkError = true
+                    show(AISongText.plusNotLinked)
+                case .plusPage:
+                    // The free AI song was used meanwhile (a stale status, another device):
+                    // refresh, then the HandStrudel+ page (2.7). A new attempt after it.
+                    runner.resetAttempt()
+                    _ = await center.refresh()
+                    guard model.isPresented else { return }
+                    model.page = .plus
+                    AISongAnnounce.say(AISongText.freeUsed)
+                }
             case .cancelled:
                 break
             }
@@ -1642,11 +1690,14 @@ struct AISongJobView: View {
                 .foregroundStyle(palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("ai-song-failure")
-            if center.status?.available == true, let allowance = center.status?.allowance {
-                Text(AISongText.allowanceLine(allowance))
+            if center.status?.available == true,
+               let line = AISongPlusOffer.decide(center.status, deviceHasPlus: center.deviceHasPlus)
+                .accountLine(center.status?.allowance) {
+                Text(line.text)
                     .font(.subheadline)
                     .foregroundStyle(palette.muted)
-                    .accessibilityIdentifier("ai-song-allowance")
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier(line.identifier)
             }
             Button("Remove", role: .destructive) { confirmRemove = true }
                 .frame(minHeight: 44)
@@ -1960,12 +2011,15 @@ struct AISongLibraryView: View {
     var body: some View {
         NavigationStack {
             List {
-                if center.status?.available == true, let allowance = center.status?.allowance {
+                if center.status?.available == true,
+                   let line = AISongPlusOffer.decide(center.status, deviceHasPlus: center.deviceHasPlus)
+                    .accountLine(center.status?.allowance) {
                     Section {
-                        Text(AISongText.allowanceLine(allowance))
+                        Text(line.text)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(palette.ink)
-                            .accessibilityIdentifier("ai-song-allowance")
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier(line.identifier)
                     }
                     .listRowBackground(palette.surface)
                 }

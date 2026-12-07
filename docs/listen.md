@@ -1,9 +1,13 @@
 # Listen: design spec for HandStrudel 1.0.3
 
-Status: design, revision 2, ready to build. Base: `origin/release/1.0.3` @ 24b53f2 (iOS + backend), `origin/android/1.0.3` @ 7853c7b (Android). Inputs: backend audit, client audit, web research, and three critiques (all in this workflow run). Appendix C lists the critique suggestions that were not taken, with reasons.
+Status: design, revision 3. **Revision 3 (2026-12-07): consent is opt-out.** The owner decided on 2026-12-07: "include everyone by default, allow people to opt-out". This supersedes the opt-in design of revision 2 everywhere in this document (L4, section 3.2, 3.3, 4, 6, 7, 9, 10 and Appendix A). Revision 2 was ready to build. Base: `origin/release/1.0.3` @ 24b53f2 (iOS + backend), `origin/android/1.0.3` @ 7853c7b (Android). Inputs: backend audit, client audit, web research, and three critiques (all in this workflow run). Appendix C lists the critique suggestions that were not taken, with reasons.
+
+What changed in revision 3 (owner decision, 2026-12-07):
+- **Consent is opt-out.** A creator's public posts are in Listen by default: no `listen_preferences` row means included. A creator opts out for all their posts with "Include my posts in Listen" (now on by default) or for one post with the post's Listen toggle. Play-alongs stay excluded. Migration `20261207000900_listen_opt_out.sql` changes `include_posts`' default to `true` and `listen_creator_included()` to `coalesce(..., true)`; the original Listen migration is not edited.
+- **Creators are told.** The privacy policy says so, and each signed-in creator with at least one post sees a one-time notice the first time Listen is enabled for them (section 3.2).
 
 What changed from revision 1:
-- **Consent is opt-in.** No post is in Listen until its creator turns on "Include my posts in Listen". This replaces the opt-out backfill.
+- ~~**Consent is opt-in.**~~ Superseded by revision 3 (opt-out). Revision 2 had made Listen opt-in in place of revision 1's opt-out backfill.
 - **The publish path is untouched.** There is no composer toggle, no `publish_screened_video` redefinition, no `publish-upload` change and no new payload field. The per-post control is an opt-out flag set after posting.
 - **Two server switches.** `listen.creator_controls` shows only the creator settings. `listen.enabled` shows the player and is enforced on the server. The server switch now honours app version.
 - **Smaller UI.** No "Up next" list, no iPad two-column player and no funnel events (B5 dropped).
@@ -13,7 +17,7 @@ What changed from revision 1:
 
 ## 1. Summary and decisions
 
-Listen is a SoundCloud-style audio feed. Each track is the sound of a **posted, public** HandStrudel video whose creator has opted in. It streams from the video's existing media URL with the video track off.
+Listen is a SoundCloud-style audio feed. Each track is the sound of a **posted, public** HandStrudel video whose creator has not opted out (creators are included by default). It streams from the video's existing media URL with the video track off.
 
 Two server switches control it, and both are **off by default**:
 - `listen.creator_controls` shows the creator settings only.
@@ -36,7 +40,7 @@ Design decisions made in this spec. The owner can overturn any of them; see sect
 | L1 | **Playback is foreground-only in 1.0.3.** No `UIBackgroundModes audio`, no Now Playing or lock-screen controls, no Android `MediaSessionService` or media notification. Listen pauses when the app goes to the background (iOS `scenePhase == .background`, Android `ON_STOP`). It does not pause for `.inactive` (Control Center, Notification Center, Face ID, call banner). **Platform difference, accepted:** iOS keeps the app's `.playback` + `.mixWithOthers` session, so Listen plays alongside Music or Spotify. Android uses `handleAudioFocus = true`, so starting Listen pauses other apps. | Background playback is a static binary change that a server switch cannot gate. iOS `audio` background mode would let the always-alive Strudel WKWebView and the `AVAudioEngine`s keep sounding with Listen off. Now Playing needs dropping `.mixWithOthers`, which changes the instrument's session. Android would need `media3-session`, a `mediaPlayback` FGS type and permission, and a Play Console declaration. Changing the iOS category just for Listen is deferred with the rest to 1.0.4 (Appendix B). Android keeps the platform norm because focus handling also pauses for calls. |
 | L2 | **Audio streams from the existing post MP4** (`SocialConfig.mediaURL(video_key)`). No extraction, no new storage, no new R2 keys, no Worker change. | Screened keys go through the `clips.handstrudel.com` Worker. It supports Range/HEAD and re-checks `can_play_screened_media` (`not hidden`) on every request, so hide and delete stop a screened track mid-stream. Legacy (non-`screened`) keys are served from `mediaBaseURL` without that check. For them, hide and delete take effect at the next list load. Cost: the whole file downloads (about 15 MB at most for a clip of 60 s or less) and there is no HTTP cache (`no-store`). |
 | L3 | **Listen is a full-screen surface opened from the Feed** (header icon and Feed options menu) and from a profile's "Play tracks". It has no 4th tab. The mini player docks at the bottom of every Listen screen. Closing Listen stops playback. There is **one Listen instance per app**: opening it again while it is open pushes the new list into the open instance. | A tab or a root-level mini player would mean editing the root views that ipad/native rewrites and the frozen Android `HandStrudelApp.kt` / `DestinationTabs.kt`. |
-| L4 | **Consent is opt-in, decided at read time.** `listen_preferences.include_posts` (account setting, default **off**, and off when there is no row) puts all of a creator's posts, old and new, into Listen. `videos.listen_excluded` (NOT NULL, default `false`) takes a single post out. A post is a track when `include_posts and not listen_excluded`. Nothing is backfilled, and publishing is unchanged. | The account default and the per-post opt-out both work, and no creator's audio reaches a new audio-only surface without that creator's action. Posts made by 1.0.2 and 1.0.3 clients while the switches are off are not silently included. This needs no composer change, which removes every edit to the publish pipeline (`publish_screened_video`, `publish-upload`, `VideoPostFields`). Jam takes and mic takes are included once their creator opts in; O1 asks the owner to confirm this. |
+| L4 | **Consent is opt-out, decided at read time** (owner decision 2026-12-07, "include everyone by default, allow people to opt-out"; supersedes revision 2's opt-in). `listen_preferences.include_posts` (account setting, default **on**, and on when there is no row) keeps all of a creator's posts, old and new, in Listen; turning it off takes them all out. `videos.listen_excluded` (NOT NULL, default `false`) takes a single post out. A post is a track when `coalesce(include_posts, true) and not listen_excluded and not is_play_along`. Nothing is backfilled; explicit rows keep their value; publishing is unchanged. Creators are told by the privacy policy and a one-time in-app notice (section 3.2). | Owner decision (2026-12-07). Every post in Listen is already public in the video feed, and both opt-outs take effect at the next list load. Deciding at read time needs no composer change and no edit to the publish pipeline (`publish_screened_video`, `publish-upload`, `VideoPostFields`). Jam takes and mic takes are included unless their creator opts out; the settings footer says so. |
 | L5 | **Play-alongs (`is_play_along`) are always excluded** in 1.0.3. | Their audio contains another creator's backing. Without this rule, opting the source out would not keep its audio out of Listen. |
 | L6 | **A Listen play does not call `record_video_view`.** | `view_count` is public and means "watched". |
 | L7 | **Ranking:** **Top** = last 30 days by `like_count`. **Latest** = chronological. **Following** = chronological, people you follow. **Creator** = one creator, chronological (profile "Play tracks" and @username). All use keyset cursors. No creator-diversity reordering in 1.0.3 (Appendix C). | It is cheap. "Latest" matches the feed's naming. |
@@ -52,11 +56,13 @@ Design decisions made in this spec. The owner can overturn any of them; see sect
 - **Remote config keys** (bool, default `false`), added to `shared/remote-config/keys.json`, iOS `RemoteConfigKeys` and Android `RemoteConfigKeys` / `RemoteValues`:
   - `listen.enabled`: listening surface plus server switch.
   - `listen.creator_controls`: creator settings only. The creator UI shows when `creator_controls || enabled`.
-- **One migration**, `supabase/migrations/20261207000100_listen.sql`, containing:
+- **Two migrations.** `supabase/migrations/20261207000100_listen.sql`, containing:
   - `videos.listen_excluded` and its owner column grant
   - the `listen_preferences` table and its touch trigger
   - `listen_creator_included()`, `listen_enabled_for()` and `listen_tracks()`
   - Nothing else. No redefinition of any existing function, view or constraint.
+
+  and `supabase/migrations/20261207000900_listen_opt_out.sql` (revision 3), which sets `include_posts`' default to `true` and replaces `listen_creator_included()` so no row means included.
 - **iOS and Android Listen** (shown only when `listen.enabled`):
   - modes Top / Latest / Following, plus creator mode
   - paging, pull to refresh
@@ -70,7 +76,7 @@ Design decisions made in this spec. The owner can overturn any of them; see sect
   - "Listen" item in the Feed options menu
   - profile "Play tracks" button
 - **Creator controls** (when `creator_controls || enabled`):
-  - Account settings "Listen" screen with "Include my posts in Listen"
+  - Account settings "Listen" screen with "Include my posts in Listen" (on by default)
   - a "Listen" item in the owner's post menu, which opens a small sheet with "Include this post in Listen"
 - **iPad on release/1.0.3:** 640 pt readable width for the list and mini player. No two-column layout.
 - **Android tablets:** `widthIn(max = 640.dp)`, centred.
@@ -158,7 +164,7 @@ Tapping the body opens the full player.
 
 **Empty states**
 - **Top:** "Nothing in Top this month" with a "See Latest" button.
-- **Latest:** "Nothing to listen to yet" / "Posts show up here when their creators include them in Listen."
+- **Latest:** "Nothing to listen to yet" / "Posts show up here as people share them."
 - **Following:**
   - The first empty page runs a limit-1 `follows` probe for the user, the same idea as `FeedService.followingPage`'s `confirmedNoFollows`.
   - No follows: "Follow creators to hear their new posts here."
@@ -196,16 +202,24 @@ Sections 3.4 and 3.6 give the mechanism.
 
 **Account settings.** A "Listen" row in the profile gear menu (iOS `ProfileView` menu, Android `AccountSettings` `AccountSheet.LISTEN`).
 - It opens a settings screen built on the `NotificationSettingsView` / `NotificationSettingsScreen` template. The toggle is disabled until loaded, and errors show an alert.
-- **Toggle** "Include my posts in Listen". Default off. Turning it on or off upserts `listen_preferences` with `{include_posts}` only.
-- Footer: "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
+- **Toggle** "Include my posts in Listen". **Default on** (opt-out, L4): with no `listen_preferences` row the toggle shows on. Turning it on or off upserts `listen_preferences` with `{include_posts}` only.
+- Footer: "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
 
 **Owner post menu.** One new item, "Listen", in the owner menus that already hold "Delete post": the feed `FeedActionRail` owner menu and the own-profile post menu (`ProfileView`, Android equivalents).
 - The item is not shown on a hidden post (`video.hidden == true`), which can never be a track.
 - It opens `ListenPostSheet` (a new file), which loads its state on appear from `videos?select=listen_excluded,is_play_along&id=eq.<id>` plus the account setting:
   - **Play-along:** shows "Play-alongs aren't included in Listen." There is no toggle.
-  - **Account setting off:** shows "Your posts aren't in Listen." with a "Listen settings" button. There is no toggle.
+  - **Account setting off** (an explicit `include_posts = false`; no row counts as on): shows "Your posts aren't in Listen. Turn it on in Settings → Listen." with a "Listen settings" button. There is no toggle.
   - **Otherwise:** a toggle "Include this post in Listen" (on = `listen_excluded = false`). It PATCHes `videos?id=eq.<id>` with `{listen_excluded}`. A PATCH that changes 0 rows, or that fails, shows "Couldn't save. Try again." and reverts the toggle.
 - The menu needs no state at open time; SwiftUI `Menu` has no reliable on-open hook.
+
+**One-time notice** (revision 3, opt-out). Creators must be told their posts are in Listen.
+- **Who:** a signed-in user with at least one post (any post they own in `videos`; a limit-1 select on `videos?user_id=eq.<uid>&select=id&limit=1`, or a post count the client already has).
+- **When:** only while `listen.enabled` is true for this client (the same gate as the entry points; `creator_controls` alone does not show it). The first time all conditions hold for that user on this device, at a calm moment: when the feed / home appears. Never over capture or recording (wait while the engine is running or the stage, composer or a sheet is up), never blocking launch, never on a cold-start path that waits for the network.
+- **Copy:** title "Your posts are in Listen"; body "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu."; buttons "Settings" (opens the Listen settings screen) and "OK" (dismisses).
+- **Once:** remembered locally per signed-in user id (iOS `UserDefaults`, Android `SharedPreferences`), e.g. key `listen.notice_shown.<userId>`, set when the notice is shown. Another account signing in on the same device gets its own notice. Reinstalling may show it again; that is accepted.
+- **Server:** none. No new table, column or notification kind.
+- **Tests:** the decision is a pure function of `(enabled, signed_in, has_posts, shown_for_user, capturing)`; both platforms unit-test it against `notice_cases` in the contract (Appendix A).
 
 ### 3.3 Exact strings
 
@@ -220,7 +234,7 @@ Both platforms use the same strings, pinned in the contract fixture (Appendix A,
 | `fallback_title` | Performance |
 | `no_sound` | No sound |
 | `empty_title` | Nothing to listen to yet |
-| `empty_body` | Posts show up here when their creators include them in Listen. |
+| `empty_body` | Posts show up here as people share them. |
 | `empty_top_title` | Nothing in Top this month |
 | `see_latest` | See Latest |
 | `following_none_body` | Follow creators to hear their new posts here. |
@@ -245,12 +259,15 @@ Both platforms use the same strings, pinned in the contract fixture (Appendix A,
 | `post_menu_item` | Listen |
 | `post_toggle` | Include this post in Listen |
 | `post_play_along` | Play-alongs aren't included in Listen. |
-| `post_account_off` | Your posts aren't in Listen. |
+| `post_account_off` | Your posts aren't in Listen. Turn it on in Settings → Listen. |
 | `settings_row` | Listen |
 | `settings_title` | Listen |
 | `settings_toggle` | Include my posts in Listen |
-| `settings_footer` | Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound. |
+| `settings_footer` | Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound. |
 | `save_failed` | Couldn't save. Try again. |
+| `notice_title` | Your posts are in Listen |
+| `notice_body` | Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu. |
+| `notice_settings` / `notice_ok` | Settings / OK |
 
 ### 3.4 iPhone
 - **Single instance.** A new `@MainActor final class ListenPresence: ObservableObject` with a `static let shared`, the same pattern as `AISongCenter.shared`. It owns:
@@ -336,13 +353,26 @@ When ipad/native and ipad/native-social merge:
 
 The migration is `supabase/migrations/20261207000100_listen.sql`. It sorts after `20261206000001_ai_songs_validate_notification_kinds.sql` on both branches. Its version is `20261207000100`, not `20261207000000`, because the AI-songs Suno branches already use `20261207000000_ai_songs_suno_live.sql` and Supabase keys `schema_migrations` on the version prefix. The two migrations touch disjoint objects, so they can apply in either order. It is **purely additive**. It redefines no existing function, view, trigger or constraint, so `publish_screened_video`, `feed_videos`, the funnel and `protect_video_columns` are untouched.
 
+**Revision 3 (opt-out).** The SQL below is `20261207000100_listen.sql` as shipped, with the opt-in default. It is not edited. A second migration, `20261207000900_listen_opt_out.sql`, applies the owner's 2026-12-07 decision:
+
+```sql
+alter table public.listen_preferences alter column include_posts set default true;
+create or replace function public.listen_creator_included(p_user uuid) returns boolean
+language sql stable security definer set search_path = '' as $$
+  select coalesce((select lp.include_posts from public.listen_preferences lp where lp.user_id = p_user), true)
+$$;
+-- grants re-stated unchanged: revoke from public, anon, authenticated; execute to anon, authenticated, service_role
+```
+
+`listen_tracks()` reads consent only through `listen_creator_included()`, so it is not redefined. Explicit rows keep their value.
+
 ```sql
 -- 1. Per-post opt-out. Fast default (no table rewrite). Owners may change it.
 alter table public.videos add column listen_excluded boolean not null default false;
 grant update (listen_excluded) on public.videos to authenticated;   -- owner policy accounts_feed.sql:175 applies
 
--- 2. Account opt-in. Owner-only table, mirroring notification_preferences (push_notifications.sql:49-80).
---    No row = not included.
+-- 2. Account setting. Owner-only table, mirroring notification_preferences (push_notifications.sql:49-80).
+--    No row = not included. (Revision 3: default true, and no row = included; see 20261207000900.)
 create table public.listen_preferences (
   user_id uuid primary key default auth.uid() references public.profiles (id) on delete cascade,
   include_posts boolean not null default false,
@@ -363,7 +393,8 @@ revoke execute on function public.listen_touch_preferences() from public, anon, 
 create trigger touch_listen_preferences before update on public.listen_preferences
   for each row execute function public.listen_touch_preferences();
 
--- 3. Whether a creator opted in. Definer so listeners can evaluate it without reading the table.
+-- 3. Whether a creator is included. Definer so listeners can evaluate it without reading the table.
+--    (Revision 3 replaces the coalesce default false with true.)
 --    It reveals only what Listen itself shows (whether a creator's tracks can appear).
 create function public.listen_creator_included(p_user uuid) returns boolean
 language sql stable security definer set search_path = '' as $$
@@ -473,8 +504,8 @@ Notes:
 | `listen.creator_controls` | bool | `false` | Clients only. Shows the settings row and post item. Nothing to enforce on the server: writing your own preference or opt-out is harmless while Listen is off. |
 
 `keys.json` doc strings:
-- `listen.enabled`: "Show Listen (audio feed of opted-in posted videos) and serve listen_tracks. Off by default; the server refuses listen_tracks while off for that platform and app version."
-- `listen.creator_controls`: "Show the creator's Listen settings and per-post Listen item, so creators can opt in before Listen opens. Implied by listen.enabled."
+- `listen.enabled`: "Show Listen (audio feed of posted public videos; creators can opt out) and serve listen_tracks. Off by default; the server refuses listen_tracks while off for that platform and app version."
+- `listen.creator_controls`: "Show the creator's Listen settings and per-post Listen item, so creators can opt out before Listen opens. Implied by listen.enabled."
 
 ## 5. Playback architecture
 
@@ -583,21 +614,23 @@ Notes:
 
 **Visibility.** A track is visible exactly when all of these hold:
 - its post is visible in the video feed to that viewer
-- the creator has opted in (`include_posts`)
+- the creator has not opted out (`include_posts`, true when there is no row)
 - the post is not excluded
 - the post is not a play-along
 
 For screened media, the Worker re-checks `hidden` on each request, so hide, ban and delete stop playback mid-stream and the client skips. Legacy keys take effect at the next list load (L2).
 
-**Consent and opt-out.**
-- Nothing is included until the creator turns on "Include my posts in Listen".
+**Consent and opt-out** (revision 3, owner decision 2026-12-07; supersedes opt-in).
+- Every creator's public posts are included by default. A creator opts out by turning off "Include my posts in Listen", or per post.
+- Creators are told: the privacy policy (handstrudel.com/privacy, "Listen") says so, and each signed-in creator with at least one post sees the one-time notice (section 3.2) the first time Listen is enabled for them.
+- Play-alongs are never included.
 - **Account:** turning the setting off removes every post from new lists at once.
 - **Per post:** the post sheet's toggle removes that post from new lists at once.
 - **Already-loaded lists and queues** keep an opted-out post until that list next loads a page or is refreshed. The Worker does not check `listen_excluded` (no Worker change in 1.0.3).
 - `listen_excluded` on `videos` is publicly readable. It reveals only whether a post can be in Listen.
-- `listen_preferences` is owner-only. `listen_creator_included()` reveals only what Listen itself shows.
+- `listen_preferences` is owner-only. `listen_creator_included()` reveals only what Listen itself shows (whether a creator opted out, which is also visible from their posts being absent).
 
-**Jam and mic takes.** Once opted in, a creator's jam takes, which include other players' audio, become tracks. The settings footer says so, and the creator can exclude any post. The server has no jam flag. O1 asks the owner to confirm.
+**Jam and mic takes.** Unless their creator opts out, a creator's jam takes, which include other players' audio, are tracks. The settings footer says so, and the creator can exclude any post. The server has no jam flag. Jam partners are not asked; they can report a post, as in the feed.
 
 **Delete a post.** `delete-video` hides the post (it drops out of Listen at once), deletes the media, then deletes the row. No function change.
 
@@ -626,6 +659,8 @@ Each case is tagged `-- case:<id>` to match the fixture.
 - `videos.listen_excluded` is NOT NULL with default `false`. Existing rows read `false`.
 - `listen_preferences` has RLS on. anon can't select it. User B can't read or update A's row.
 - Upsert twice as the owner with only `{include_posts}` works.
+- `include_posts` defaults to `true`; a row created without a value is included. `listen_creator_included` stays security definer with an empty `search_path`.
+- No row → included; explicit `include_posts=false` → excluded; a creator with no row who opts out (upsert `false`) loses every post, old and new, and turning it back on restores them; per-post exclusion keeps the creator's other posts; a play-along by a creator with no row is excluded.
 - An insert with a forged `user_id` is rejected.
 - A client can't write `updated_at`. An update touches `updated_at`.
 - The column grant on `videos` includes `listen_excluded`.
@@ -651,8 +686,8 @@ Each case is tagged `-- case:<id>` to match the fixture.
 - `p_after_likes` in a non-top mode
 
 **Visibility.** These must match the fixture `visibility_cases`:
-- `public_opted_in_included`
-- `creator_not_opted_in_excluded` (no preferences row)
+- `public_included`
+- `creator_no_row_included` (no preferences row: included, revision 3)
 - `creator_opted_out_excluded` (row with `include_posts=false`)
 - `post_excluded`
 - `play_along_excluded`
@@ -696,6 +731,7 @@ Each case is tagged `-- case:<id>` to match the fixture.
   - When open, it closes and runs the closure once, after dismissal.
   - A second `open(.creator)` while open pushes instead of re-presenting.
 - **Contract.** Visibility case ids are present in `listen.test.sql`.
+- **One-time notice** (revision 3). Every `notice_cases` entry; shown once per user id (a second user on the device still sees it); "Settings" opens the Listen settings screen.
 
 **UI tests:** `HandStrudelUITests/ListenUITests.swift`. Each one is added to `.github/workflows/ios.yml` as an `-only-testing:` line after the AIInstrumentUITests line.
 - `testListenHiddenByDefault`: both keys off. None of `listen-open`, `listen-options-item`, `profile-play-tracks`, `listen-settings-row` or `listen-post-item` exist.
@@ -726,6 +762,7 @@ Unit tests live in `app/src/test/java/com/handstrudel/`.
   - cursors and labels are correct
   - the UI strings equal the fixture `strings`
   - visibility case ids are present in `listen.test.sql`
+  - the one-time notice decision matches every `notice_cases` entry and is remembered per user id (revision 3)
 - `listen/ListenQueueTest`: every `player_cases` entry against the `ListenQueue` reducer.
 - `listen/ListenControllerTest`:
   - the close rules: a navigator sheet, a destination change or `isRunning` closes Listen
@@ -812,8 +849,8 @@ No new dependencies.
 
 ## 9. Owner steps
 - **O1. Confirm or overturn the product decisions:**
-  - L4 opt-in. The alternative is opt-out with a mandatory prior notice to every creator, which is not recommended.
-  - Jam and mic takes included once a creator opts in.
+  - L4: **decided 2026-12-07: opt-out** ("include everyone by default, allow people to opt-out"), with the privacy policy update and the one-time in-app notice.
+  - Jam and mic takes included unless a creator opts out.
   - L5 play-alongs excluded.
   - L6 plays not counted as views.
   - L7 30-day Top.
@@ -826,7 +863,8 @@ No new dependencies.
   - Test internally on staging, or with a DEBUG build using `--force-listen`.
   - In the 1.0.3 App Review notes and Play review notes, next to AI songs, describe Listen and the creator controls as dormant features switched on later by server configuration. Attach a short screen recording made on staging or DEBUG, since reviewers cannot switch it on.
 - **O4. Launch** (recommended two phases).
-  - **Phase A (creators).** Add `listen.creator_controls = true` (platform `all`, `min_app_version 1.0.3`). Announce it so creators opt in, for example a changelog line or a social post. There is no new inbox notice kind in 1.0.3. Wait until enough creators are in for Top and Latest to look alive.
+  - **Phase A (creators, optional).** Add `listen.creator_controls = true` (platform `all`, `min_app_version 1.0.3`) so creators who want out can opt out before anyone listens. Announce it, for example a changelog line or a social post. There is no new inbox notice kind in 1.0.3. With opt-out (revision 3) Listen is not empty at launch, so this phase can be short.
+    - Publish the updated privacy policy (Listen section) before Phase B.
   - **Phase B (listeners).** Add `listen.enabled = true`.
     - **Recommended:** scope it `min_app_version 1.0.4` and ship with the 1.0.4 background-playback build (Appendix B). A foreground-only audio feed with the screen kept on is weak value.
     - The owner may instead launch on 1.0.3 as-is.
@@ -845,9 +883,9 @@ No new dependencies.
 
 | Risk | Mitigation |
 |---|---|
-| Creators surprised to find their audio in a new surface | Opt-in (L4). Nothing is listed without the creator's action. Phase A comes before Phase B. |
-| Empty Listen at launch | Phase A ramps creators in first. Top falls back to "See Latest". |
-| Jam takes carry other players' audio | Disclosed in the settings footer. The per-post opt-out applies. The owner confirms in O1. A server jam flag comes later. |
+| Creators surprised to find their audio in a new surface | Opt-out (L4, owner decision 2026-12-07). Only posts already public in the feed are listed. The privacy policy discloses it, and each creator with a post sees the one-time notice when Listen is enabled for them, with a direct "Settings" button. Both opt-outs take effect at the next list load. Phase A (creator controls) can come before Phase B. |
+| Empty Listen at launch | Mostly moot with opt-out: every public post is a track by default. Top falls back to "See Latest". |
+| Jam takes carry other players' audio | Disclosed in the settings footer. The per-post opt-out applies. A server jam flag comes later. |
 | Listen hides app routing (deep links, push, Siri, jam) | `ListenPresence.closeThen` in `openSocialLink`, plus self-close on `engine.isRunning` (iOS). Android close rules on navigator sheet, destination and `isRunning`. UI test `testDeepLinkClosesListen` and `ListenControllerTest`. |
 | Report / Block / View post invisible under Listen | All are hosted inside Listen on both platforms. Manual QA (O5). |
 | Two Listen players at once | One `ListenPresence` / `ListenController` per process. A second open pushes. Unit-tested. |
@@ -894,14 +932,30 @@ No new dependencies.
   "consent": {
     "account_table": "listen_preferences",
     "account_column": "include_posts",
-    "account_default": false,
+    "account_default": true,
     "post_column": "listen_excluded",
     "post_default": false,
-    "track_when": "include_posts and not listen_excluded and not is_play_along"
+    "account_no_row": true,
+    "track_when": "coalesce(include_posts, true) and not listen_excluded and not is_play_along"
   },
+  "notice": {
+    "show_when": "listen.enabled and signed_in and has_posts and not shown_for_user and not capturing",
+    "remember": "per signed-in user id, on the device (UserDefaults / SharedPreferences); set when the notice is shown",
+    "moment": "a calm moment such as the feed or home appearing; never over capture or recording; never blocks launch",
+    "strings": ["notice_title", "notice_body", "notice_settings", "notice_ok"],
+    "settings_opens": "the Listen settings screen"
+  },
+  "notice_cases": [
+    { "id": "shows_once", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": false, "expect_show": true },
+    { "id": "already_shown", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": true, "capturing": false, "expect_show": false },
+    { "id": "switch_off", "enabled": false, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "signed_out", "enabled": true, "signed_in": false, "has_posts": false, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "no_posts", "enabled": true, "signed_in": true, "has_posts": false, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "capturing_waits", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": true, "expect_show": false }
+  ],
   "visibility_cases": [
-    { "id": "public_opted_in_included", "expect_listed": true },
-    { "id": "creator_not_opted_in_excluded", "expect_listed": false },
+    { "id": "public_included", "expect_listed": true },
+    { "id": "creator_no_row_included", "expect_listed": true },
     { "id": "creator_opted_out_excluded", "expect_listed": false },
     { "id": "post_excluded", "expect_listed": false },
     { "id": "play_along_excluded", "expect_listed": false },
@@ -968,7 +1022,7 @@ No new dependencies.
     "open_button_label": "Listen", "title": "Listen", "close": "Close",
     "mode_top": "Top", "mode_latest": "Latest", "mode_following": "Following",
     "fallback_title": "Performance", "no_sound": "No sound",
-    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here when their creators include them in Listen.",
+    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here as people share them.",
     "empty_top_title": "Nothing in Top this month", "see_latest": "See Latest",
     "following_none_body": "Follow creators to hear their new posts here.",
     "empty_following_title": "No tracks from people you follow yet", "browse_top": "Browse Top",
@@ -980,10 +1034,13 @@ No new dependencies.
     "play": "Play", "pause": "Pause", "next": "Next track", "previous": "Previous track", "open_player_hint": "Opens the player",
     "view_post": "View post", "like": "Like", "unlike": "Unlike", "play_tracks": "Play tracks",
     "post_menu_item": "Listen", "post_toggle": "Include this post in Listen",
-    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen.",
+    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen. Turn it on in Settings → Listen.",
     "settings_row": "Listen", "settings_title": "Listen", "settings_toggle": "Include my posts in Listen",
-    "settings_footer": "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
-    "save_failed": "Couldn't save. Try again."
+    "settings_footer": "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
+    "save_failed": "Couldn't save. Try again.",
+    "notice_title": "Your posts are in Listen",
+    "notice_body": "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu.",
+    "notice_settings": "Settings", "notice_ok": "OK"
   }
 }
 ```
@@ -1032,8 +1089,8 @@ Every other issue in the three critiques was valid and is fixed in the text abov
    - **Not taken.** It ties the function to the view's row type, which every later `create or replace view feed_videos` would have to respect.
    - Option (a) is used: an explicit column list, plus a fetch by id for "View post".
 5. **C1 CONSENT-DEFAULT option (a) as written (backfill `false`, composer sends an explicit value) and option (b) / C2 backfill-consent (opt-out plus a notice).**
-   - **Superseded** by a read-time opt-in (L4). It achieves option (a)'s safety without any change to the publish path.
-   - Opt-out plus notice remains the O1 alternative.
+   - Revision 2 superseded both with a read-time opt-in.
+   - **Revision 3 (owner decision 2026-12-07) takes opt-out plus a notice**, decided at read time (no backfill, no composer change): no row means included, and a one-time in-app notice plus the privacy policy tell creators.
 6. **Composer rules for silent recordings, play-alongs and an unknown `hasAudio` (C1 SILENT-DETECTION, C2 play-along-composer-rule, C3 issue 10).** Moot: the composer toggle is cut (C2 scope-not-tight).
 7. **Loading the post flag on menu open or with each page (C2 owner-menu-fetch-pattern, C3 issue 11).** Superseded: the menu item opens `ListenPostSheet`, which loads its own state. The fetch wording is corrected.
 8. **Splitting the funnel test helpers (C3 issue 1) and adding `listen_track_completed` (C2 analytics-too-thin).** Moot for 1.0.3, because B5 is dropped (L9). Both are recorded for 1.0.4 in Appendix B.

@@ -1,7 +1,8 @@
 import Foundation
 import Supabase
 
-// Listen (docs/listen.md): an audio feed of posted public videos whose creators opted in.
+// Listen (docs/listen.md): an audio feed of posted public videos. Every creator's public posts
+// are in it unless the creator opts out (account setting) or leaves one post out (per-post toggle).
 // Everything here is off unless `listen.enabled` (or, for the creator settings only,
 // `listen.creator_controls`) is on, and the server refuses `listen_tracks` while it is off.
 
@@ -16,7 +17,7 @@ enum ListenText {
     static let fallbackTitle = "Performance"
     static let noSound = "No sound"
     static let emptyTitle = "Nothing to listen to yet"
-    static let emptyBody = "Posts show up here when their creators include them in Listen."
+    static let emptyBody = "Posts show up here as people share them."
     static let emptyTopTitle = "Nothing in Top this month"
     static let seeLatest = "See Latest"
     static let followingNoneBody = "Follow creators to hear their new posts here."
@@ -46,14 +47,19 @@ enum ListenText {
     static let postMenuItem = "Listen"
     static let postToggle = "Include this post in Listen"
     static let postPlayAlong = "Play-alongs aren't included in Listen."
-    static let postAccountOff = "Your posts aren't in Listen."
+    static let postAccountOff = "Your posts aren't in Listen. Turn it on in Settings → Listen."
     static let settingsRow = "Listen"
     static let settingsTitle = "Listen"
     static let settingsToggle = "Include my posts in Listen"
-    static let settingsFooter = "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
+    static let settingsFooter = "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
     static let saveFailed = "Couldn't save. Try again."
+    /// The one-time notice that a creator's posts are in Listen (`ListenIncludedNotice`).
+    static let includedNoticeTitle = "Your posts are in Listen"
+    static let includedNoticeBody = "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu."
+    static let includedNoticeSettings = "Settings"
+    static let includedNoticeOK = "OK"
     // App strings reused in Listen (not in the contract).
-    static let settingsSignedOut = "Sign in to include your posts in Listen."
+    static let settingsSignedOut = "Sign in to choose whether your posts are in Listen."
     static let followSignInReason = "Sign in to follow this creator."
 
     /// Every string by its contract id, for the contract test.
@@ -77,6 +83,8 @@ enum ListenText {
         "settings_row": settingsRow, "settings_title": settingsTitle, "settings_toggle": settingsToggle,
         "settings_footer": settingsFooter,
         "save_failed": saveFailed,
+        "notice_title": includedNoticeTitle, "notice_body": includedNoticeBody,
+        "notice_settings": includedNoticeSettings, "notice_ok": includedNoticeOK,
     ]
 
     /// "Now playing <title> by @username", announced on a track change made with VoiceOver.
@@ -283,7 +291,10 @@ protocol ListenServicing: AnyObject {
     func tracks(_ request: ListenPageRequest) async throws -> [ListenTrack]
     /// nil when the probe failed.
     func hasAnyFollows(user: UUID) async -> Bool?
+    /// The account setting; no `listen_preferences` row means included (true).
     func includePosts(user: UUID) async throws -> Bool
+    /// Whether the user owns at least one post; nil when the probe failed.
+    func hasAnyPosts(user: UUID) async -> Bool?
     func setIncludePosts(_ include: Bool) async throws
     func postState(video: UUID) async throws -> ListenPostState
     func setPostIncluded(_ included: Bool, video: UUID) async throws
@@ -320,7 +331,16 @@ final class ListenLiveService: ListenServicing {
         struct Row: Decodable { let include_posts: Bool }
         let rows: [Row] = try await supabase.from("listen_preferences").select("include_posts")
             .eq("user_id", value: user).limit(1).execute().value
-        return rows.first?.include_posts ?? false
+        // Opt-out: a creator with no row is in Listen.
+        return rows.first?.include_posts ?? true
+    }
+
+    func hasAnyPosts(user: UUID) async -> Bool? {
+        // docs/listen.md 3.2: any post the user owns, as a limit-1 select on `videos`.
+        struct Row: Decodable { let id: UUID }
+        guard let rows: [Row] = try? await supabase.from("videos").select("id")
+            .eq("user_id", value: user).limit(1).execute().value else { return nil }
+        return !rows.isEmpty
     }
 
     func setIncludePosts(_ include: Bool) async throws {
@@ -388,7 +408,10 @@ final class ListenFixtureService: ListenServicing {
     var pages: [ListenTrack]
     var off: Bool
     var follows = false
-    var includePostsValue = false
+    /// No `listen_preferences` row: included.
+    var includePostsValue = true
+    /// Fixture creators have no posts, so UI tests never see the one-time notice.
+    var hasPostsValue: Bool? = false
     var postStates: [UUID: ListenPostState] = [:]
     var failWrites = false
     private(set) var calls: [String] = []
@@ -424,6 +447,11 @@ final class ListenFixtureService: ListenServicing {
     func includePosts(user: UUID) async throws -> Bool {
         if off { throw ListenError.network }
         return includePostsValue
+    }
+
+    func hasAnyPosts(user: UUID) async -> Bool? {
+        calls.append("hasAnyPosts")
+        return hasPostsValue
     }
 
     func setIncludePosts(_ include: Bool) async throws {

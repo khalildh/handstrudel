@@ -220,8 +220,8 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    shown: a full-width `.bordered` button, SF Symbol `wand.and.stars`, title **Make an AI song**,
    identifier `draft-ai-song`, and under it in `.caption` / `.secondary`: `copy.button_note`.
    If `status.active_job` belongs to this draft the title is **AI song in the making…**; if it
-   belongs to another take the title stays and the tap explains (2.5). When
-   `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
+   belongs to another take the title stays and the tap explains (2.5). When the player is
+   signed in, `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
    HandStrudel+, the title carries a small "PLUS" capsule built in the feature's own file (the app's existing badge views are
    private). The button is disabled while the editor is busy or cannot export.
    **The button owns its own sheets**: one `.sheet(item:)` attached to the button view presents
@@ -378,25 +378,46 @@ The device's own purchase state (`storeManager.hasPlusFeatures` on iOS,
 decides (8.3). It is asked after consent and after the capacity checks, so nobody pays and then
 meets a full day.
 
-- `free_remaining > 0`: no HandStrudel+ page. Unless the device says HandStrudel+, the create
-  page shows, instead of the allowance line of 2.8, "Your free AI song" with "After this one, AI
-  songs come with HandStrudel+." in secondary text (`ai-song-free-note`).
-- `free_remaining == 0` and the device says no Plus: the flow sheet shows a page titled **AI
-  songs come with HandStrudel+** with "You've made your free AI song." over `copy.plus_note`
-  (its `{limit}` replaced), a primary button **See HandStrudel+** (`ai-song-plus-open`) and
-  **Not now**. The button opens the existing store as a nested sheet (iOS
+- `free_remaining > 0`: no HandStrudel+ page. Unless the device says HandStrudel+, the draft
+  button carries "1 free AI song" (in place of the PLUS capsule; "{n} free AI songs" when more
+  are left), and the create page shows, instead of the allowance line of 2.8, "Your first AI
+  song is free. After that, AI songs come with HandStrudel+." (`ai-song-free-note`; with more
+  than one left: "Your next {n} AI songs are free. After that, AI songs come with
+  HandStrudel+."). The library's top line and a failed job's page show the same line.
+- `free_remaining == 0` and the device says no Plus: the PLUS capsule on the draft button, and no
+  line in place of the allowance line on the create page, in the library or on a failed job (a
+  month's count would mislead). The flow sheet shows a page titled **AI
+  songs come with HandStrudel+** with "You've used your free AI song. HandStrudel+ includes
+  {limit} AI songs a month." (`ai-song-plus-free-used`; `{limit}` is `allowance.limit` when
+  positive, else 5), under it as secondary text `copy.plus_note` with its `{limit}` replaced
+  (`ai-song-plus-note`), a primary button
+  **See HandStrudel+** (`ai-song-plus-open`) and
+  **Not now**. The first line only when the answer carried a valid `free_remaining` (iOS
+  `freeRemainingKnown`, Android `AISongStatus.freeRemainingKnown`); without it (a server before
+  20261207000200, or a bad value) the page shows `copy.plus_note` alone, in body text. An answer
+  under `free_creations` 0 ("HandStrudel+ only", 5.3) carries `free_remaining` 0 exactly like a
+  used free AI song and cannot be told apart from it; the page then says the free AI song is
+  used. The button opens the existing store as a nested sheet (iOS
   `StoreView(storeManager:highlight: .plus, …)`; Android a `StoreEntryPoints` opener). When
   `hasPlusFeatures` becomes true, close the store and go on to the create page.
 - `create` answers `PLUS_REQUIRED` although the device says Plus: show on the create page "Your
   HandStrudel+ membership isn't linked to this account yet. Open HandStrudel+ and tap Restore
   purchases, then try again." with a button to the store.
 - `create` answers `PLUS_REQUIRED` while the device says no Plus (the free AI song was used
-  meanwhile, for example on another device): refresh `status` and show the HandStrudel+ page.
+  meanwhile, for example on another device): refresh `status`, show the HandStrudel+ page and
+  announce "You've used your free AI song." (VoiceOver; TalkBack hears it after the page title).
+- Signed out there is no badge, no free note and no HandStrudel+ page: the signed-out answer
+  has neither `requires_plus` nor `free_remaining`, and the account signed in with decides.
 - `status.plus_active` is the server's view (its newest RevenueCat lookup for the account in
   the last day found HandStrudel+). It is display information only: false means "not seen",
   never "has no HandStrudel+", and the apps never gate on it.
 - When `requires_plus` is false nothing about HandStrudel+ is shown (and `free_remaining` is 0:
   everyone creates within the month's allowance).
+- **One wording, two apps.** The words and rules above are the same on iOS (`AISongPlusOffer`,
+  `AISongText.freeBadge` / `freeNote` / `plusFreeUsed`) and Android (`AISongPlusGate`,
+  `res/values/strings.xml`); change them on both together and here first. How the apps read
+  `free_remaining` and `plus_active` is the one table
+  `supabase/functions/_shared/ai-songs/status-lenient-cases.json`, read by the tests of both.
 
 The owner must not set `requires_plus = true` (with or without free creations) before Suno has
 agreed in writing that AI songs may be offered as a feature of a paid subscription, with one
@@ -3257,7 +3278,10 @@ Release): no argument or `off` → the real service, which cannot reach a backen
    with audio in the simulator, the allowed fallback is a DEBUG-only draft generated by the app
    under the same launch argument; the assertions stay the same.
 
-Add all three to the `-only-testing` list in `.github/workflows/ios.yml`. The first commit of
+4. 15.12: `testAISongFreeCreationSkipsThePlusPage` (`free`), `testAISongFreeUsedShowsThePlusPage`
+   (`free-used`) and `testAISongStaleFreeCreationLeadsToThePlusPage` (`free-stale`).
+
+Add all of them to the `-only-testing` list in `.github/workflows/ios.yml`. The first commit of
 the iOS work on the branch is a cherry-pick of `37e9856` ("Run iOS CI on release and ipad
 branches", it touches only `ios.yml`), so that pushes to `release/1.0.2-songs` are built at
 all. The only compiler for iOS is that workflow; nothing here can be checked in a simulator on
@@ -3451,7 +3475,9 @@ function, secret or Suno call was touched.
    `main`, `release/**` and `android/**`, and the AI songs concurrency path and step stay. Take
    that version when the bases meet. `.github/workflows/functions-tests.yml` ("Function
    Tests") also runs on pushes to `android/**`, so the edge-function tests (including the
-   Android push tests) have run on the merged Android tree; keep that trigger. From then on deploy functions **only from the merged
+   Android push tests) have run on the merged Android tree; keep that trigger. On
+   `android/1.0.2-songs` its command also runs `_shared/fcm_test.ts` and
+   `_shared/push-dispatch_test.ts`; take that version of the command when the bases meet. From then on deploy functions **only from the merged
    tree**, so iOS and Android pushes both know the new kinds.
 4. **Deploy the backend while it is off.** Run `supabase migration list`; if migrations with
    earlier stamps are pending, apply with `supabase db push --include-all`. Deploy `ai-songs`,
@@ -3780,6 +3806,15 @@ AI songs was merged into `release/1.0.3` unchanged in behaviour: it still ships 
   Make AI song to enable after the style tap (it passed on a re-run of the same commit), so it
   now checks the tapped style is selected, tapping once more if the first tap landed while the
   page was settling, and gives the button 10 s.
+- **Android (`android/1.0.3`).** The same rules as iOS. Music home: `MusicHome` shows the
+  Instruments shortcut (`SharingSlots.showsMyInstrumentsShortcut`) and AI songs together,
+  three over two, with the 2 x 2 grid only when Instruments is hidden and one column at
+  accessibility sizes. Links: the navigator asks `LinkHooks.instrumentFile`, then
+  `inviteCapture`, whose getter tries the AI songs hook before growth's invite hook. Launch:
+  `AISongLaunch` runs after the 1.0.3 hooks (Instruments, Remote, Sharing, Ai). Drafts keep
+  `playedInstrument` and `includesMicrophone`. Push content and `StudioSheet` are unchanged by
+  1.0.3, so the AI songs link and the sheet's dismiss guards carry over as they were.
+  `docs/android-play-release.md` lists the AI songs device checks as section 13.
 
 ### 15.9 Suno through MCP
 
@@ -3857,9 +3892,8 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   playlist failures; unpublish; error mapping; API key wins), `suno-signin_test.ts`, new cases
   in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
-- **Not done here**: the apps' embed player (iOS WKWebView / Android WebView, navigation locked
-  to the embed, FINDINGS "Client playback"; iOS in 15.11) and the consent and copy wording for
-  public songs.
+- **Not done here**: the consent and copy wording for public songs. The embed players are in
+  15.11 (iOS) and 15.13 (Android).
 
 ### 15.11 iOS: Suno's embed player (1.0.3, `release/1.0.3-suno-embed`)
 
@@ -3978,6 +4012,13 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   `ai-songs` against an old database fails every create (no `ai_song_reserve` with `p_plus`); an
   old `ai-songs` against a new database with `requires_plus` on refuses members who have used
   their free creation. Run the launch statement only once `ai-songs` from this tree is deployed.
+- **iOS** (`release/1.0.3-ai-free-trial-ios`): `AISongStatus` decodes `free_remaining` and
+  `plus_active` leniently (4.2). `AISongPlusOffer` (in `AISongFlow.swift`) is the pure decision:
+  `none` (`requires_plus` off, or signed out), `member` (device says HandStrudel+: the month's allowance),
+  `free(remaining:)` (entry label, free note, no HandStrudel+ page) or `needsPlus(usedFree:)`
+  (PLUS capsule, HandStrudel+ page); it also picks the account line of the create page, the
+  library and a failed job, and what `PLUS_REQUIRED` leads to. UI-test scenarios `free`,
+  `free-used` and `free-stale` (with `--uitest-store-state=none`) cover the three states.
 - **Signed out**: `free_remaining` and `plus_active` are missing from both signed-out answers (and
   from servers before 20261207000200); the apps read them as 0 and false (4.2).
 - **Owner**: launch with the statement of section 13 step 11 (also 6.8 step 5), only with
@@ -3988,6 +4029,89 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   asked), not "made by a non-member": a HandStrudel+ member's first AI song also takes the free
   path and is counted here, and such a member's `plus_active` stays false until a later create
   looks the membership up. Entitlements are unaffected; only these counts and the display are.
+
+### 15.13 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
+
+What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
+
+- **Rollout**: iOS (15.11) and Android both decode embed versions as of 1.0.3, so the 1.0.3 clients are ready; the server still ships with AI songs switched off.
+- **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
+  `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
+  else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
+  never uses `url`. `embed_url` is kept only when it is exactly `https://suno.com/embed/<uuid>`
+  and the version is not reported; `song_url` only when exactly `https://suno.com/song/<uuid>`
+  and not reported; `cover_image_url` only when `https` on `suno.ai`/`suno.com` (or a
+  subdomain), default port, no user info, query or fragment. Blank `title`/`style` read as null.
+  A bad value drops only that field, never the version. Rules and tests:
+  `aisong/AISongEmbed.kt`, `AISongEmbedTest.kt`.
+- **States of a version card** (2.11): reported → the reported text, as before; unknown kind, or
+  an embed without a usable `embed_url` → "This version can't be played in this version of
+  HandStrudel." (`ai-song-version-<n>-unavailable`); an embed → Suno's cover art (56 dp,
+  decorative), title and style shown natively, then the player, then the note **Plays from
+  Suno** where Save would be (`ai-song-version-<n>-plays-from-suno`) and **Share** when
+  `status.share` and `song_url` are there: plain text, `copy.share_text` (or the test text), a
+  space and `song_url`. No Save, no download, no native play button. Audio versions are
+  unchanged. The library row shows the first unreported version's cover (44 dp) when it has one.
+- **The player** (`ui/aisong/SunoEmbedPlayer.kt`, `ai-song-version-<n>-embed`, TalkBack "Suno
+  player for version <n>"): an `AndroidView` WebView, 160 dp tall, dark background; JavaScript
+  and DOM storage on, `mediaPlaybackRequiresUserGesture` true (the person taps Suno's play
+  button), no file or content access, no multiple windows, no mixed content, no JavaScript
+  interface. It loads only an `embed_url` that passes the check above. Navigation
+  (`AISongEmbed.navigation`): the main frame may only reload the same clip's embed (a fragment
+  is allowed); everything else, a tapped Suno logo or song link included, is blocked and
+  nothing opens outside the app; frames inside the embed may load `https` only. While loading:
+  a spinner and "Loading the player…"; a main-frame error, HTTP 408, 429 or ≥ 500, TLS error or
+  a dead renderer: "Couldn't load the player. Check your connection and try again." and **Try
+  again** (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView; any other HTTP 4xx
+  on the embed page (the clip is private, deleted or unpublished on Suno's side,
+  `AISongEmbed.httpFailure`): "This version can't be played in this version of HandStrudel."
+  without Try again (`ai-song-version-<n>-embed-gone`). Until the page has loaded, the loading
+  or failure overlay takes every touch and the WebView is hidden from TalkBack; the TalkBack
+  name is set once, on the card's player box, not on the WebView. **One thing plays at a time**
+  (as 2.11 for audio): touching one embed player pauses the media of every other embed player on
+  the screen (the pause script only; they stay loaded) and the native audio player, and starting
+  the native player pauses every embed player. This needs no JavaScript interface: the WebView's
+  touch listener sees the touch and never consumes it. A player started by TalkBack (no touch)
+  does not stop the others. On `ON_STOP` the page's
+  media is paused (a script pauses every `audio`/`video`) and the WebView paused; on `ON_START`
+  it is resumed (without playing). Leaving the composition (screen closed, delete) pauses,
+  stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
+  would stop the instrument's WebView.
+- **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
+  decoding, link checks, navigation policy, HTTP errors, share text). iOS mirrors the decoding
+  and link cases in `SunoEmbedTests` (15.11). The app has no Compose UI test setup
+  (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
+
+### 15.14 Android: one free AI song (1.0.3, `android/1.0.3-ai-free-trial`)
+
+What the Android app does with 15.12; the rules and words are those of 2.7, shared with iOS
+(`release/1.0.3-ai-free-trial-ios`, `AISongPlusOffer`).
+
+- **Decoding** (`AISongStatus.decode`): `free_remaining` is a JSON number that is a
+  non-negative integer (1.0 counts as 1), else 0 and `freeRemainingKnown` false (missing, null, a
+  string, a boolean, a fraction, a negative number, an object or an array); `plus_active` is a
+  JSON boolean, else false. A bad value never fails the answer. The cases are the shared table
+  `_shared/ai-songs/status-lenient-cases.json` (12 for `free_remaining`, 8 for `plus_active`,
+  the union of what both apps tested before), read by `AISongFreeTrialTest`; iOS is to read the
+  same file in `AISongTests`.
+- **The decision** (`aisong/AISongPlusGate.kt`, pure, as iOS `AISongPlusOffer`): signed out or
+  `requires_plus` false → `NotRequired`, nothing about HandStrudel+; the device says
+  HandStrudel+ → `Member`, the allowance line; `free_remaining > 0` → `Free(n)`; otherwise
+  `PlusNeeded(usedFree = freeRemainingKnown)`. `plus_active` is never read. `badge` (the draft
+  button: `Free(n)`, `Plus` or none), `accountLine` (free note, allowance line or none) and
+  `saysFreeUsed` (the Plus page's first line) follow from it. `PLUS_REQUIRED` from `create`: the
+  device says HandStrudel+ → the "isn't linked" text and a store button, as before; it says no →
+  refresh `status`, show the HandStrudel+ page and announce its title with "You've used your
+  free AI song."
+- **Words** (`res/values/strings.xml`, the 2.7 text): `ai_song_free_label` (the badge,
+  `draft-ai-song-free`, TalkBack reads the same text), `ai_song_free_note` (`ai-song-free-note`),
+  `ai_song_plus_free_used` (`ai-song-plus-free-used`), `ai_song_free_used`, the page title, the
+  store button, the PLUS capsule (`draft-ai-song-plus`, read as "Needs HandStrudel+"). The badge
+  wraps under the button's title when both do not fit.
+- **Tests**: JVM only, `AISongFreeTrialTest` (the three new fixtures, signed-out and older
+  answers, the shared lenient table, the gate, the badge, the account line, the Plus page's first
+  line without a known `free_remaining`, `PLUS_REQUIRED`, the tap order and the month's allowance
+  on the free path).
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 

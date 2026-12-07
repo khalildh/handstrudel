@@ -660,14 +660,139 @@ final class ListenTests: XCTestCase {
     // MARK: Creator controls
 
     func testPostSheetStates() {
+        // Play-alongs are never tracks, whatever the account setting.
         XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: true), includePosts: true),
                        .playAlong)
+        XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: true), includePosts: false),
+                       .playAlong)
+        XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: true)), .playAlong)
+        // Explicit account opt-out.
         XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: false), includePosts: false),
                        .accountOff)
         XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: false), includePosts: true),
                        .toggle(included: true))
+        // Per-post exclusion.
         XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: true, isPlayAlong: false), includePosts: true),
                        .toggle(included: false))
+        // No saved setting: included by default.
+        XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: false)),
+                       .toggle(included: true))
+        XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: true, isPlayAlong: false)),
+                       .toggle(included: false))
+    }
+
+    func testCreatorsAreIncludedByDefault() async throws {
+        let consent = try XCTUnwrap(contract()["consent"] as? [String: Any])
+        XCTAssertEqual(consent["account_default"] as? Bool, true, "Listen is opt-out: no row means included")
+        XCTAssertEqual(consent["post_default"] as? Bool, false)
+
+        // A creator who never saved the setting (no listen_preferences row) is in Listen.
+        let service = ListenFixtureService(tracks: [])
+        let include = try await service.includePosts(user: UUID())
+        XCTAssertTrue(include)
+        let post = try await service.postState(video: UUID())
+        XCTAssertEqual(ListenPostSheetState.resolve(post: post, includePosts: include), .toggle(included: true))
+
+        // Explicit opt-out for all posts.
+        try await service.setIncludePosts(false)
+        let optedOut = try await service.includePosts(user: UUID())
+        XCTAssertFalse(optedOut)
+        XCTAssertEqual(ListenPostSheetState.resolve(post: post, includePosts: optedOut), .accountOff)
+    }
+
+    func testOptOutCopy() {
+        XCTAssertEqual(ListenText.settingsToggle, "Include my posts in Listen")
+        XCTAssertEqual(ListenText.settingsFooter,
+                       "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.")
+        XCTAssertEqual(ListenText.emptyBody, "Posts show up here as people share them.")
+        XCTAssertEqual(ListenText.postAccountOff, "Your posts aren't in Listen. Turn it on in Settings → Listen.")
+        XCTAssertEqual(ListenText.includedNoticeTitle, "Your posts are in Listen")
+        XCTAssertEqual(ListenText.includedNoticeBody,
+                       "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu.")
+        XCTAssertEqual(ListenText.includedNoticeSettings, "Settings")
+        XCTAssertEqual(ListenText.includedNoticeOK, "OK")
+        for text in Array(ListenText.all.values) + [ListenText.settingsSignedOut] {
+            XCTAssertFalse(text.contains("when their creators include"), text)
+        }
+    }
+
+    // MARK: One-time notice
+
+    func testIncludedNoticeMatchesTheContractCases() throws {
+        let consent = try XCTUnwrap(contract()["consent"] as? [String: Any])
+        XCTAssertEqual(consent["account_no_row"] as? Bool, true)
+        let cases = try XCTUnwrap(contract()["notice_cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let id = c["id"] as? String ?? "?"
+            let got = try ListenIncludedNotice.decide(enabled: XCTUnwrap(c["enabled"] as? Bool),
+                                                      signedIn: XCTUnwrap(c["signed_in"] as? Bool),
+                                                      hasPosts: XCTUnwrap(c["has_posts"] as? Bool),
+                                                      shownForUser: XCTUnwrap(c["shown_for_user"] as? Bool),
+                                                      capturing: XCTUnwrap(c["capturing"] as? Bool))
+            let expected = try XCTUnwrap(c["expect_show"] as? Bool)
+            XCTAssertEqual(got, expected, id)
+        }
+        let notice = try XCTUnwrap(contract()["notice"] as? [String: Any])
+        let strings = try XCTUnwrap(contract()["strings"] as? [String: String])
+        for key in try XCTUnwrap(notice["strings"] as? [String]) {
+            XCTAssertEqual(ListenText.all[key], strings[key], key)
+        }
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: UUID(), hasPosts: true, capturing: true,
+                                                       defaults: defaults), "never over capture")
+    }
+
+    func testIncludedNoticeRule() {
+        let me = UUID()
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: false, user: me, hasPosts: true, defaults: defaults),
+                       "only while listen.enabled is on")
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: nil, hasPosts: true, defaults: defaults),
+                       "only for a signed-in user")
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: me, hasPosts: false, defaults: defaults),
+                       "only for a creator with a post")
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: me, hasPosts: nil, defaults: defaults),
+                       "a failed probe does not show it")
+        XCTAssertTrue(ListenIncludedNotice.shouldShow(enabled: true, user: me, hasPosts: true, defaults: defaults))
+        ListenIncludedNotice.markShown(to: me, defaults: defaults)
+        XCTAssertTrue(ListenIncludedNotice.wasShown(to: me, defaults: defaults))
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: me, hasPosts: true, defaults: defaults),
+                       "once per user")
+        XCTAssertTrue(ListenIncludedNotice.shouldShow(enabled: true, user: UUID(), hasPosts: true, defaults: defaults),
+                      "remembered per user id")
+    }
+
+    func testIncludedNoticeIsShownOncePerUser() async {
+        let service = ListenFixtureService(tracks: [])
+        let me = UUID()
+        let other = UUID()
+
+        let off = await ListenIncludedNotice.check(enabled: false, user: me, service: service, defaults: defaults)
+        XCTAssertFalse(off)
+        let signedOut = await ListenIncludedNotice.check(enabled: true, user: nil, service: service, defaults: defaults)
+        XCTAssertFalse(signedOut)
+        XCTAssertTrue(service.calls.isEmpty, "no probe while Listen is off or signed out")
+
+        service.hasPostsValue = false
+        let noPosts = await ListenIncludedNotice.check(enabled: true, user: me, service: service, defaults: defaults)
+        XCTAssertFalse(noPosts)
+        XCTAssertFalse(ListenIncludedNotice.wasShown(to: me, defaults: defaults), "a creator who posts later still sees it")
+
+        service.hasPostsValue = nil
+        let failed = await ListenIncludedNotice.check(enabled: true, user: me, service: service, defaults: defaults)
+        XCTAssertFalse(failed)
+        XCTAssertFalse(ListenIncludedNotice.wasShown(to: me, defaults: defaults))
+
+        service.hasPostsValue = true
+        let first = await ListenIncludedNotice.check(enabled: true, user: me, service: service, defaults: defaults)
+        XCTAssertTrue(first)
+        XCTAssertTrue(ListenIncludedNotice.wasShown(to: me, defaults: defaults))
+        let probes = service.calls.filter { $0 == "hasAnyPosts" }.count
+        let second = await ListenIncludedNotice.check(enabled: true, user: me, service: service, defaults: defaults)
+        XCTAssertFalse(second, "shown once")
+        XCTAssertEqual(service.calls.filter { $0 == "hasAnyPosts" }.count, probes, "no probe once it was shown")
+
+        let otherFirst = await ListenIncludedNotice.check(enabled: true, user: other, service: service, defaults: defaults)
+        XCTAssertTrue(otherFirst, "another account on this device sees it too")
     }
 
     func testCreatorControlsWriteOnlyTheirOwnFields() async throws {
@@ -680,6 +805,8 @@ final class ListenTests: XCTestCase {
         XCTAssertEqual(state, ListenPostState(excluded: true, isPlayAlong: false))
         let include = try await service.includePosts(user: UUID())
         XCTAssertTrue(include)
+        try await service.setIncludePosts(false)
+        XCTAssertEqual(service.calls.last, "setIncludePosts:false")
 
         service.failWrites = true
         do {
