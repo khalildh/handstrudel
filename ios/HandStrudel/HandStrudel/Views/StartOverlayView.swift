@@ -71,6 +71,10 @@ struct StartOverlayView: View {
     @State private var showInstrumentSheet = false
     @State private var showProgressionSheet = false
     @State private var showScaleSheet = false
+    /// The paywall a picker popover asked for (regular width), presented from the root once the popover has
+    /// closed, so it can be a page sheet. `rootPaywallPending` covers the moment in between.
+    @State private var showRootPaywall = false
+    @State private var rootPaywallPending = false
     /// Where Music home's rows and title were laid out when the open picker or the appearance popover opened.
     /// It shows only while that arrangement is still on screen: the views it was anchored to are replaced when
     /// the window changes width, and presenting it again from the new ones while the old one is dismissed
@@ -95,6 +99,17 @@ struct StartOverlayView: View {
     /// A sheet or popover of Music home's own is open.
     private var ownPresentationOpen: Bool {
         showSounds || showAppearance || showInstrumentSheet || showProgressionSheet || showScaleSheet
+            || showRootPaywall || rootPaywallPending
+    }
+
+    /// A picker popover's Pro row was tapped: close the popover, then present the paywall from the root.
+    private func paywallFromPopover(_ flag: Binding<Bool>) {
+        rootPaywallPending = true
+        flag.wrappedValue = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            rootPaywallPending = false
+            showRootPaywall = true
+        }
     }
 
     /// No sheet or popover of Music home's own is open, and the shell has none either.
@@ -156,19 +171,28 @@ struct StartOverlayView: View {
             anchor.adaptivePopover(isPresented: pickerPresented($showInstrumentSheet, inSheet: false),
                                    size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
                 instrumentPicker
+                    .environment(\.pickerPaywall, { paywallFromPopover($showInstrumentSheet) })
             }
         }
         .anchoredPresentation(to: HomeAnchor.progression) { anchor in
             anchor.adaptivePopover(isPresented: pickerPresented($showProgressionSheet, inSheet: false),
                                    size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
                 progressionPicker
+                    .environment(\.pickerPaywall, { paywallFromPopover($showProgressionSheet) })
             }
         }
         .anchoredPresentation(to: HomeAnchor.scale) { anchor in
             anchor.adaptivePopover(isPresented: pickerPresented($showScaleSheet, inSheet: false),
                                    size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
                 scalePicker
+                    .environment(\.pickerPaywall, { paywallFromPopover($showScaleSheet) })
             }
+        }
+        .sheet(isPresented: $showRootPaywall) {
+            proPaywall(storeManager: storeManager)
+                .presentationDetents([.large])
+                .presentationDragIndicator(.visible)
+                .regularSheetSizing(.page, when: layout.isRegular)
         }
         .onChange(of: scenePhase) { if $0 != .active { stopPreview() } }
         .onChange(of: starting) { if $0 { stopPreview() } }
@@ -1233,16 +1257,37 @@ private struct ProBadge: View {
     }
 }
 
+// MARK: - Picker paywall
+
+private struct PickerPaywallKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    /// Set by a screen that shows a picker as a popover (regular width): it closes the popover and presents
+    /// the paywall itself, as a page sheet. A sheet presented from inside a popover stays a small form sheet
+    /// whatever its sizing, which cut off the plan cards. Not set: the picker presents its own paywall sheet.
+    var pickerPaywall: (() -> Void)? {
+        get { self[PickerPaywallKey.self] }
+        set { self[PickerPaywallKey.self] = newValue }
+    }
+}
+
 // MARK: - Instrument picker sheet
 
 struct InstrumentPickerSheet: View {
     @Environment(\.studioPalette) private var palette
     @Environment(\.layoutContext) private var layout
+    @Environment(\.pickerPaywall) private var pickerPaywall
     @Binding var selected: SoundFontInstrument
     @ObservedObject var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
     @State private var category: GMCategory
     @State private var showPaywall = false
+
+    private func askForPro() {
+        if let pickerPaywall { pickerPaywall() } else { showPaywall = true }
+    }
 
     init(selected: Binding<SoundFontInstrument>, storeManager: StoreManager) {
         self._selected = selected
@@ -1288,7 +1333,7 @@ struct InstrumentPickerSheet: View {
         let locked = inst.isPremium && !storeManager.isUnlocked(inst.packId ?? "")
         return Button(action: {
             if locked {
-                showPaywall = true
+                askForPro()
             } else {
                 selected = inst
                 dismiss()
@@ -1326,11 +1371,16 @@ struct InstrumentPickerSheet: View {
 struct ProgressionPickerSheet: View {
     @Environment(\.studioPalette) private var palette
     @Environment(\.layoutContext) private var layout
+    @Environment(\.pickerPaywall) private var pickerPaywall
     @Binding var selected: ChordProgression
     @ObservedObject var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
     @State private var category: ProgressionCategory
     @State private var showPaywall = false
+
+    private func askForPro() {
+        if let pickerPaywall { pickerPaywall() } else { showPaywall = true }
+    }
 
     init(selected: Binding<ChordProgression>, storeManager: StoreManager) {
         self._selected = selected
@@ -1377,7 +1427,7 @@ struct ProgressionPickerSheet: View {
         let locked = prog.isPremium && !storeManager.isUnlocked(prog.packId ?? "")
         return Button(action: {
             if locked {
-                showPaywall = true
+                askForPro()
             } else {
                 selected = prog
                 dismiss()
@@ -1429,11 +1479,16 @@ struct ScalePickerSheet: View {
     let key: MusicKey
     @ObservedObject var storeManager: StoreManager
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.pickerPaywall) private var pickerPaywall
     @State private var showPaywall = false
     @State private var editor: ScaleEditorRequest?
     @State private var saved = PersistenceManager.shared.loadCustomScales()
 
     private var hasPro: Bool { storeManager.isUnlocked("pro") }
+
+    private func askForPro() {
+        if let pickerPaywall { pickerPaywall() } else { showPaywall = true }
+    }
 
     var body: some View {
         NavigationStack {
@@ -1441,7 +1496,7 @@ struct ScalePickerSheet: View {
                 Section("Your scales") {
                     Button {
                         if hasPro { editor = ScaleEditorRequest() }
-                        else { showPaywall = true }
+                        else { askForPro() }
                     } label: {
                         HStack {
                             Label("Create Custom Scale", systemImage: "plus.circle")
@@ -1457,7 +1512,7 @@ struct ScalePickerSheet: View {
                                 Button("Delete", systemImage: "trash", role: .destructive) { remove(scale) }
                                 Button("Edit", systemImage: "pencil") {
                                     if hasPro { editor = ScaleEditorRequest(scale: scale) }
-                                    else { showPaywall = true }
+                                    else { askForPro() }
                                 }
                                 .tint(palette.accent)
                             }
@@ -1465,7 +1520,7 @@ struct ScalePickerSheet: View {
                             .regularContextMenu {
                                 Button("Edit", systemImage: "pencil") {
                                     if hasPro { editor = ScaleEditorRequest(scale: scale) }
-                                    else { showPaywall = true }
+                                    else { askForPro() }
                                 }
                                 Button("Delete", systemImage: "trash", role: .destructive) { remove(scale) }
                             }
@@ -1505,7 +1560,7 @@ struct ScalePickerSheet: View {
         let locked = scale.isPremium && !hasPro
         return Button(action: {
             if locked {
-                showPaywall = true
+                askForPro()
             } else {
                 selected = scale
                 dismiss()
