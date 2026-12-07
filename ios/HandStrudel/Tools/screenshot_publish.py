@@ -31,8 +31,9 @@ UUID_TAIL = re.compile(r"[-_]\d+[-_][0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-F
 PUBLISHED = re.compile(r"^(?P<screen>[A-Za-z0-9][A-Za-z0-9-]*)__(?P<device>[a-z0-9]+)__(?P<orientation>[a-z]+)\.jpg$")
 # A pixel counts as changed when a channel differs by more than this (JPEG noise stays far below it).
 CHANNEL_TOLERANCE = 24
-# An image counts as changed when more than this share of its pixels changed.
-PIXEL_SHARE = 0.002
+# An image counts as changed when more than this many pixels changed. Zero: the same build draws the same
+# pixels, and a changed button colour is only about 0.01% of an image, which a share threshold hid.
+PIXEL_COUNT = 0
 
 
 def run(arguments):
@@ -113,8 +114,12 @@ def compare(new, old):
         return "size changed (%dx%d, was %dx%d)" % (a.size + b.size)
     red, green, blue = ImageChops.difference(a, b).split()
     largest = ImageChops.lighter(ImageChops.lighter(red, green), blue)
-    changed = sum(largest.histogram()[CHANNEL_TOLERANCE + 1:]) / float(a.size[0] * a.size[1])
-    return "same" if changed <= PIXEL_SHARE else "CHANGED (%.1f%% of pixels)" % (changed * 100)
+    count = sum(largest.histogram()[CHANNEL_TOLERANCE + 1:])
+    if count <= PIXEL_COUNT:
+        return "same"
+    box = largest.point(lambda v: 255 if v > CHANNEL_TOLERANCE else 0).getbbox()
+    return "CHANGED (%d pixels, %.2f%%, in x %d-%d y %d-%d)" % (
+        count, count * 100.0 / (a.size[0] * a.size[1]), box[0], box[2], box[1], box[3])
 
 
 def make_upright(folder):

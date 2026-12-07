@@ -49,3 +49,9 @@ Feed-Report-Dialog
 Invite-Reward
 # Home: "Today's sound" counts down to the daily rollover.
 Daily-Sound-Card
+# Added by the verification fixes: a live stage, the take's preview, or the playing feed.
+Stage-Instrument-Surface
+Post-Composer
+W375-Feed
+W320-Feed
+W700-Feed

@@ -270,6 +270,69 @@ extension ScreenshotSuite {
         shot("Invite-Reward", settle: 1.5)
     }
 
+    /// My instruments with one instrument, opened as a file (`Tools/fixtures/surface.handstrudel-instrument`,
+    /// a copy of the bundled Note Grid), then that instrument's editor. Form sheets in regular width.
+    func test56_MyInstruments() throws {
+        try requireFixture()
+        guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
+        launch(environment: ["HANDSTRUDEL_TEST_OPEN_FILE": fixtureDirectory + "/surface.handstrudel-instrument"],
+               fixture: true)
+        guard expect(app.navigationBars["My instruments"], "My instruments", timeout: 12) else { return }
+        let row = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == 'my-instrument' AND label CONTAINS 'Fixture Grid'")).firstMatch
+        guard expect(row, "the instrument opened from the file") else { return }
+        shot("My-Instruments", settle: 1)
+        let menu = app.buttons.matching(NSPredicate(format: "label == 'More for Fixture Grid'")).firstMatch
+        guard tap(menu, "the row's menu") else { return }
+        guard tap(app.buttons["Edit"].firstMatch, "Edit in the row's menu", timeout: 5) else { return }
+        guard expect(app.navigationBars["Edit instrument"], "the instrument editor", timeout: 8) else { return }
+        shot("Instrument-Editor", settle: 1)
+    }
+
+    /// The instrument of test56 played on the stage: its surface sized for the canvas.
+    func test57_StageInstrumentSurface() throws {
+        try requireFixture()
+        launch(["--uitest-open=instruments"], fixture: true)
+        guard expect(app.navigationBars["My instruments"], "My instruments", timeout: 12) else { return }
+        let play = app.buttons.matching(NSPredicate(format: "label == 'Play Fixture Grid'")).firstMatch
+        guard tap(play, "Play on the instrument's row") else { return }
+        guard expect(element("close-button"), "the stage with the instrument", timeout: 12) else { return }
+        shot("Stage-Instrument-Surface", settle: 2)
+    }
+
+    /// The feed in the narrow windows of Split View and Slide Over (iPad only: the window hook frames the app
+    /// inside the real window).
+    func test58_FeedWindows() throws {
+        try XCTSkipUnless(UIDevice.current.userInterfaceIdiom == .pad, "Window sizes are an iPad matter.")
+        try requireFixture()
+        try XCTSkipIf(wantsLandscape, "The window-size shots are taken in the portrait pass.")
+        for (window, name) in [("375x812", "W375-Feed"), ("320x480", "W320-Feed"), ("700x600", "W700-Feed")] {
+            launch(["--uitest-window=\(window)", feedLoop], fixture: true)
+            guard openFixtureFeed() else { return }
+            settleFeed()
+            shot(name, settle: 1.5)
+        }
+    }
+
+    /// Signed in (65 to 68 leave the fixture account signed in): Review take's "Post to HandStrudel" opens the
+    /// post composer, a form sheet above the review sheet in regular width.
+    func test69_PostComposer() throws {
+        try requireFixture()
+        guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
+        launch(["--uitest-draft-after-start"],
+               environment: ["HANDSTRUDEL_TEST_CLIP": fixtureDirectory + "/phone-clip.mp4"], fixture: true)
+        guard signInToFixtureProfile() else { return }
+        guard tap(element("tab-music"), "tab-music") else { return }
+        guard tap(element("start-button"), "start-button") else { return }
+        guard expect(app.navigationBars["Review take"], "the review sheet", timeout: 12) else { return }
+        let compose = app.buttons["Post to HandStrudel"]
+        guard expect(compose, "Post to HandStrudel", timeout: 10) else { return }
+        for _ in 0..<3 where !compose.isHittable { app.swipeUp() }
+        compose.tap()
+        guard expect(app.navigationBars["New post"], "the post composer", timeout: 20) else { return }
+        shot("Post-Composer", settle: 1.5)
+    }
+
     /// Signed in: Account's first clip opens the profile clip player (a full-screen cover).
     func test65_ProfileClipPlayer() throws {
         try requireFixture()

@@ -311,7 +311,10 @@ final class ScreenshotSuite: XCTestCase {
         launch()
         guard tap(element("tab-feed"), "tab-feed") else { return }
         guard expect(app.buttons["feed-options"], "the feed header") else { return }
-        shot("Feed-Offline", settle: 3)
+        // The offline state, not the spinner before it: wait for the error's "Try again" (iPad took longer
+        // than the fixed settle time and was shot while still loading).
+        expect(app.buttons["Try again"], "the feed's offline error", timeout: 30)
+        shot("Feed-Offline", settle: 1)
     }
 
     func test50_AccountGuest() throws {
