@@ -70,6 +70,7 @@ jobs:
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsHiddenByDefault \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongCreateAsksBeforeSending \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongEmbedPlaysInsideTheApp \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testWheelPlaysFromAnInstrumentFile \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterGridsPlayFromTouch \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterKeysAndLadderPlayFromTouch \

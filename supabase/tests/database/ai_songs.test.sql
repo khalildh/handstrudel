@@ -1120,7 +1120,9 @@ select is(pg_temp.keys(public.ai_song_get(pg_temp.u(1), pg_temp.song())->'job'->
 select is(pg_temp.keys(public.ai_song_get(pg_temp.u(1), pg_temp.song())->'job'->'source'), 'id,kind,seconds', 'the source keys');
 select is(public.ai_song_get(pg_temp.u(1), pg_temp.song())->'job'->'versions',
           '[{"n": 1, "content_type": "audio/mpeg", "ext": "mp3", "bytes": 3145728, "seconds": 131.2, "reported": false,
-             "url": null, "url_expires_at": null}]'::jsonb, 'a version has exactly its eight keys, and no link from SQL');
+             "url": null, "url_expires_at": null, "playback": {"kind": "audio", "embed_url": null}, "clip_id": null,
+             "title": null, "style": null, "song_url": null, "cover_image_url": null}]'::jsonb,
+          'a version has exactly its eight keys plus the six additive ones of 15.10, and no link from SQL');
 select is(public.ai_song_get(pg_temp.u(1), pg_temp.song())->'source', '{"format": "wav", "bytes": 7497644}'::jsonb,
           'the declared source is for the handler only');
 select matches(public.ai_song_get(pg_temp.u(1), pg_temp.song())->'job'->>'created_at', '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$',

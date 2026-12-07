@@ -1,5 +1,6 @@
 // The `ai-songs` function (docs/ai-songs.md 4.4 to 4.11): the envelope and the six actions, as
 // functions of injected dependencies. `store.ts` provides the real ones; tests use fakes.
+import { isReady } from "./advance.ts";
 import { requirePlus, type PlusDeps } from "./plus.ts";
 import { inspectSource } from "./source-audio.ts";
 import { validateStyle } from "./style.ts";
@@ -45,6 +46,9 @@ export type ApiDeps = {
   plus: PlusDeps;
   /** Runs one step for the job after the answer has been sent (EdgeRuntime.waitUntil). */
   advanceLater(jobId: string): void;
+  /** Makes a deleted or reported job's embed songs private at the provider after the answer has
+   *  been sent (15.10). Best effort: the worker retries what is left in `ai_song_unpublish`. */
+  unpublishLater?(jobId: string): void;
   log: Logger;
   now(): number;
 };
@@ -126,7 +130,7 @@ export async function createAction(deps: ApiDeps, user: User, body: Body) {
   const dry = await deps.db.reserve(args, true);
   if (!dry.replayed && dry.dry_run) {
     const provider = deps.provider(dry.provider);
-    if (!provider || !provider.ready() || !deps.storage.configured()) throw new AISongError("AI_SONG_UNAVAILABLE");
+    if (!provider || !(await isReady(provider)) || !deps.storage.configured()) throw new AISongError("AI_SONG_UNAVAILABLE");
     if (dry.requires_plus) await requirePlus(deps.plus, user.id, dry.plus_counts_promotional, deps.now());
   }
   // For a replay this restamps the link expiry; otherwise it re-checks everything under the lock and inserts.
@@ -199,7 +203,8 @@ export async function getAction(deps: ApiDeps, user: User, body: Body) {
     const expiresAt = isoTime(deps.now() + PLAY_LINK_SECONDS * 1000);
     try {
       for (const version of job.versions) {
-        if (version.reported) {
+        // A reported version plays nowhere; an embed version has no file (its player is `playback`).
+        if (version.reported || version.playback?.kind === "embed" || !version.ext) {
           version.url = null;
           version.url_expires_at = null;
           continue;
@@ -247,6 +252,7 @@ export async function listAction(deps: ApiDeps, user: User, body: Body) {
 export async function deleteAction(deps: ApiDeps, user: User, body: Body) {
   const id = uuidOf(body.id);
   await deps.db.delete(user.id, id);
+  unpublishSoon(deps, id);
   // If storage fails the answer is still "deleted"; the sweep finishes the work.
   try {
     await deps.storage.deletePrefix(jobPrefix(id));
@@ -270,7 +276,17 @@ export async function reportAction(deps: ApiDeps, user: User, body: Body) {
   }
   await deps.db.report(user.id, id, body.version as number, body.reason, note);
   deps.log({ event: "ai_song.reported", job: id, user: user.id });
+  unpublishSoon(deps, id);
   return { reported: true };
+}
+
+/** The database queued the job's embed songs for unpublishing; start on them now. Never fails the answer. */
+function unpublishSoon(deps: ApiDeps, jobId: string) {
+  try {
+    deps.unpublishLater?.(jobId);
+  } catch {
+    deps.log({ event: "ai_song.unpublish_failed", job: jobId });
+  }
 }
 
 export async function dispatchAction(deps: ApiDeps, user: User, raw: unknown) {
