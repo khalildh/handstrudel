@@ -398,7 +398,7 @@ struct FeedView<Navigation: View>: View {
                 pendingStart = .preset(sound)
                 sourceVideo = nil
             })
-            .socialFormSheet()
+            .socialPageSheet()
         }
         .sheet(item: $instrumentVideo, onDismiss: resumePerformance) { video in
             if let summary = video.postInstrument { PostInstrumentSheet(video: video, summary: summary).socialFormSheet() }

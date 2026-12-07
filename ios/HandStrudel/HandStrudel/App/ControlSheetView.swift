@@ -27,6 +27,9 @@ struct ControlSheet: View {
     @State private var showInstrumentPicker = false
     @State private var showProgressionPicker = false
     @State private var exportedAudioURL: URL?
+    /// Regular width: the exported loop's share popover, pointing at the row's export button.
+    @State private var audioShareRequest: ShareRequest?
+    @State private var audioShareLoop: UUID?
     @State private var customProgressionText = ""
     @State private var section: SettingsSection = .sound
     /// Keep secondary modes out of the way until the player requests them.
@@ -61,8 +64,44 @@ struct ControlSheet: View {
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
+        // The pickers are attached here, outside the page's foreground style, as their sheets were in 1.0.3:
+        // attached to their rows they inherited `palette.ink`, which turned Done white. Regular width: popovers
+        // pointing at the row (anchoredPresentation), on the raised surface so they stand out from the stage.
+        .anchoredPresentation(to: SettingsAnchor.presets) { anchor in
+            anchor.adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                SoundSetupsView(engine: engine, store: storeManager) { setup in
+                    engine.applySoundSetup(setup, store: storeManager)
+                    showSetups = false
+                }
+                .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
+        }
+        .anchoredPresentation(to: SettingsAnchor.instrument) { anchor in
+            anchor.adaptivePopover(isPresented: $showInstrumentPicker, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: pickerArrowEdge) {
+                InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
+                    .sheetDetents([.large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
+        }
+        .anchoredPresentation(to: SettingsAnchor.scale) { anchor in
+            anchor.adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
+                    .sheetDetents([.medium, .large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
+        }
+        .anchoredPresentation(to: SettingsAnchor.progression) { anchor in
+            anchor.adaptivePopover(isPresented: $showProgressionPicker, size: LayoutMetrics.pickerPopover,
+                                   arrowEdge: pickerArrowEdge) {
+                ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
+                    .sheetDetents([.large], when: !layout.isRegular)
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
+            }
+        }
         .sheet(isPresented: $showStore) {
             StoreView(storeManager: storeManager)
+                .regularSheetSizing(.page, when: layout.isRegular)
                 .onAppear(perform: pauseForInlineSheet)
                 .onDisappear(perform: resumeAfterInlineSheet)
         }
@@ -82,6 +121,17 @@ struct ControlSheet: View {
                 ShareSheet(activityItems: [url]).onDisappear { try? FileManager.default.removeItem(at: url) }
             }
         }
+        .anchoredPresentation(to: audioShareLoop) { source in
+            source.sharePresenter($audioShareRequest)
+        }
+        .onChange(of: audioShareRequest?.id) { id in
+            // The share popover closed: the exported file is no longer needed.
+            if id == nil, let url = exportedAudioURL, audioShareLoop != nil {
+                try? FileManager.default.removeItem(at: url)
+                exportedAudioURL = nil
+                audioShareLoop = nil
+            }
+        }
         .alert("Audio export", isPresented: Binding(
             get: { audioExportError != nil }, set: { if !$0 { audioExportError = nil } }
         )) {
@@ -89,8 +139,9 @@ struct ControlSheet: View {
         } message: { Text(audioExportError ?? "") }
         .sheet(item: $paywallPackId) { packId in
             paywallSheet(for: packId)
-                .presentationDetents([.medium, .large])
+                .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
                 .presentationDragIndicator(.visible)
+                .regularSheetSizing(.page, when: layout.isRegular)
         }
         .task {
             if storeManager.products.isEmpty {
@@ -105,6 +156,9 @@ struct ControlSheet: View {
     /// open to its left, over the stage (the arrow is on the popover's trailing edge). In a sheet that fills
     /// the window there is no room beside a row, so they open below it.
     private var pickerArrowEdge: Edge { onClose != nil ? .trailing : .top }
+
+    /// The rows the pickers' popovers point at.
+    private enum SettingsAnchor: Hashable { case presets, instrument, scale, progression }
 
     /// Done, and starting a lesson: close the inline panel, or dismiss the sheet.
     private func close() {
@@ -138,12 +192,7 @@ struct ControlSheet: View {
                     Button { showSetups = true } label: { StudioSettingRow("Presets", icon: "square.stack") }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-presets")
-                        .adaptivePopover(isPresented: $showSetups, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
-                            SoundSetupsView(engine: engine, store: storeManager) { setup in
-                                engine.applySoundSetup(setup, store: storeManager)
-                                showSetups = false
-                            }
-                        }
+                        .popoverAnchorSource(SettingsAnchor.presets)
                 }
             case .play:
                 settingsPanel {
@@ -826,11 +875,7 @@ struct ControlSheet: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("settings-instrument-picker")
-                        .adaptivePopover(isPresented: $showInstrumentPicker, size: LayoutMetrics.pickerPopover,
-                                         arrowEdge: pickerArrowEdge) {
-                            InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument, storeManager: storeManager)
-                                .sheetDetents([.large], when: !layout.isRegular)
-                        }
+                        .popoverAnchorSource(SettingsAnchor.instrument)
                         StudioSettingsDivider()
                     }
                     StudioKeyMenu(selection: Binding(get: { engine.selectedKey }, set: {
@@ -843,21 +888,14 @@ struct ControlSheet: View {
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("scale-picker")
-                    .adaptivePopover(isPresented: $showScalePicker, size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
-                        ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey, storeManager: storeManager)
-                            .sheetDetents([.medium, .large], when: !layout.isRegular)
-                    }
+                    .popoverAnchorSource(SettingsAnchor.scale)
                     if isChordMelodyFamily {
                         StudioSettingsDivider()
                         Button { showProgressionPicker = true } label: {
                             StudioSettingRow("Chords", value: engine.chordMelodyProgression.name, icon: "music.note.list")
                         }
                         .buttonStyle(.plain)
-                        .adaptivePopover(isPresented: $showProgressionPicker, size: LayoutMetrics.pickerPopover,
-                                         arrowEdge: pickerArrowEdge) {
-                            ProgressionPickerSheet(selected: $engine.chordMelodyProgression, storeManager: storeManager)
-                                .sheetDetents([.large], when: !layout.isRegular)
-                        }
+                        .popoverAnchorSource(SettingsAnchor.progression)
                         StudioSettingsDivider()
                         chordVoicingMenu
                     }
@@ -1382,7 +1420,12 @@ struct ControlSheet: View {
                             do {
                                 if loop.hasCapturedAudio == true { exportedAudioURL = try AudioExporter.shareCaptured(loop) }
                                 else { exportedAudioURL = try await AudioExporter.exportLoop(loop) }
-                                showAudioExport = true
+                                if layout.isRegular, let url = exportedAudioURL {
+                                    audioShareLoop = loop.id
+                                    audioShareRequest = ShareRequest(items: [url])
+                                } else {
+                                    showAudioExport = true
+                                }
                             } catch {
                                 audioExportError = "Couldn't export this loop. The original is still saved."
                             }
@@ -1394,6 +1437,7 @@ struct ControlSheet: View {
                     }
                     .accessibilityLabel(loop.hasCapturedAudio == true ? "Export WAV" : "Export approximate M4A")
                     .disabled(exportingLoop)
+                    .popoverAnchorSource(loop.id)
 
                     // Delete
                     Button(action: { engine.deleteLoop(loop.id) }) {

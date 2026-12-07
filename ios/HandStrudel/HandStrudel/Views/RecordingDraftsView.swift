@@ -549,6 +549,13 @@ private struct RecordingDraftEditor: View {
     @State private var sharing: RecordingDraftExport?
     @State private var posting: RecordingDraftExport?
     @State private var challenging: URL?
+    /// Regular width: share and challenge popovers pointing at their controls (section 4.4).
+    @State private var shareRequest: ShareRequest?
+    @State private var sharedCopy: RecordingDraftExport?
+    @State private var challengeRequest: ShareRequest?
+    /// Width over height of the take as it plays, once loaded.
+    @State private var clipAspect: CGFloat?
+    @Environment(\.layoutContext) private var layout
     @State private var pendingPost: RecordingDraftExport?
     @State private var returnAfterPosting = false
     @State private var signIn = false
@@ -570,91 +577,7 @@ private struct RecordingDraftEditor: View {
     private var canExport: Bool { savedTrim != nil && pendingTrim == nil && !finishing }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 17) {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(draft.displayTitle)
-                        .font(.title2.weight(.semibold))
-                        .accessibilityAddTraits(.isHeader)
-                    Button {
-                        player?.pause()
-                        showNameEditor = true
-                    } label: {
-                        Label(draft.title == nil ? "Name private draft" : "Rename private draft", systemImage: "pencil")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(minHeight: 44)
-                            .contentShape(Rectangle())
-                    }
-                    .accessibilityIdentifier("rename-private-draft")
-                    .disabled(busy)
-                }
-                VideoPlayer(player: finishing ? nil : player)
-                    .frame(height: 330)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                    .overlay {
-                        if finishing {
-                            VStack(spacing: 10) {
-                                Text("Finishing take").font(.headline)
-                                ProgressView(value: store.reframeProgress[draft.id] ?? 0)
-                                    .frame(maxWidth: 220)
-                            }
-                            .padding(18)
-                            .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
-                            .foregroundStyle(.white)
-                            .accessibilityElement(children: .combine)
-                            .accessibilityIdentifier("finishing-take")
-                        }
-                    }
-                #if DEBUG
-                if let note = store.drafts.first(where: { $0.id == draft.id })?.captureNote {
-                    Text(note)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("take-capture-readout")
-                }
-                if finishing, store.reframeHeld {
-                    Button("Release reframe") { store.releaseHeldReframes() }
-                        .font(.caption2)
-                        .accessibilityIdentifier("uitest-release-reframe")
-                }
-                #endif
-                if draft.recordedAtHalfSpeed == true {
-                    Label("Recorded at half tempo. Preview and exports play at normal tempo.", systemImage: "tortoise")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                if let message {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
-                        .accessibilityIdentifier("draft-message")
-                }
-                if busy { ProgressView("Preparing video") }
-                if SocialConfig.isConfigured {
-                    postAction
-                        .buttonStyle(StudioActionStyle())
-                }
-                AISongDraftButton(draft: draft, savedTrim: canExport ? savedTrim : nil, busy: busy,
-                                  onWillPresent: { player?.pause() })
-                HStack(spacing: 12) {
-                    Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
-                        .buttonStyle(.bordered)
-                        .disabled(!canExport)
-                    Menu("Share", systemImage: "square.and.arrow.up") {
-                        Button("Share video", systemImage: "film") { export { sharing = $0 } }
-                        Button("Share audio (M4A)", systemImage: "waveform") { export(audioOnly: true) { sharing = $0 } }
-                    }
-                    .buttonStyle(.bordered)
-                    .disabled(!canExport)
-                    Spacer()
-                    if let onRetake { Button("Retake", action: onRetake) }
-                }
-                if let trim = pendingTrim ?? savedTrim ?? DraftTrimSelection(duration: duration) {
-                    trimControls(trim).disabled(finishing)
-                }
-                Button("Delete draft", role: .destructive) { confirmDelete = true }
-                    .padding(.top, 6)
-            }
-            .padding(20)
-            .disabled(busy)
-        }
+        editorLayout
         .background(palette.background)
         // AI songs: the editor opening is a status refresh trigger (docs/ai-songs.md 2.2).
         .onAppear { AISongCenter.shared.editorOpened() }
@@ -678,6 +601,11 @@ private struct RecordingDraftEditor: View {
                     item.audioTimePitchAlgorithm = .spectral
                 } else {
                     item = AVPlayerItem(asset: asset)
+                }
+                if let track = try? await asset.loadTracks(withMediaType: .video).first,
+                   let shape = try? await track.load(.naturalSize, .preferredTransform) {
+                    let upright = shape.0.applying(shape.1)
+                    if abs(upright.height) > 0 { clipAspect = abs(upright.width) / abs(upright.height) }
                 }
                 guard !Task.isCancelled else { return }
                 player = AVPlayer(playerItem: item)
@@ -704,7 +632,14 @@ private struct RecordingDraftEditor: View {
                 .onDisappear(perform: copy.remove)
         }
         .sheet(item: $challenging) { link in
-            ShareSheet(activityItems: ["I challenge you to answer this with your own take on HandStrudel", link])
+            ShareSheet(activityItems: [Self.challengeText, link])
+        }
+        .onChange(of: shareRequest?.id) { id in
+            // Regular width: the share popover closed, so the exported copy is no longer needed.
+            if id == nil, let copy = sharedCopy {
+                copy.remove()
+                sharedCopy = nil
+            }
         }
         .sheet(item: $posting, onDismiss: {
             if returnAfterPosting {
@@ -727,13 +662,186 @@ private struct RecordingDraftEditor: View {
             pendingPost = nil
             if auth.isSignedIn && !auth.needsProfileSetup { posting = copy }
         }) { SignInView(auth: auth) }
-        .confirmationDialog("Delete this private draft?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete draft", role: .destructive) {
-                do { try store.delete(draft); dismiss() }
-                catch { message = error.localizedDescription }
+    }
+
+    private static let challengeText = "I challenge you to answer this with your own take on HandStrudel"
+
+    /// Compact: today's single column with the 330 pt player. Regular width (section 3.2): in a sheet at least
+    /// 700 pt wide, the player on the left at the clip's own shape and everything else on the right; narrower,
+    /// one column with a taller player.
+    @ViewBuilder private var editorLayout: some View {
+        if layout.isRegular {
+            GeometryReader { proxy in
+                ScrollView {
+                    regularColumns(proxy.size)
+                        .disabled(busy)
+                }
             }
-        } message: {
-            Text("Copies you’ve already saved or shared will stay where you put them.")
+        } else {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 17) {
+                    titleBlock
+                    takePlayer(width: nil, height: 330)
+                    takeNotes
+                    takeActions
+                }
+                .padding(20)
+                .disabled(busy)
+            }
+        }
+    }
+
+    @ViewBuilder private func regularColumns(_ size: CGSize) -> some View {
+        if size.width >= 700 {
+            let aspect = max(0.3, min(2.5, clipAspect ?? Self.phoneTakeAspect))
+            let available = max(240, size.height - 40)
+            let columnWidth = min(360, available * 0.46)
+            let playerHeight = min(available, columnWidth / aspect)
+            HStack(alignment: .top, spacing: 24) {
+                VStack(alignment: .leading, spacing: 17) {
+                    takePlayer(width: min(columnWidth, playerHeight * aspect), height: playerHeight)
+                    takeNotes
+                }
+                .frame(width: columnWidth)
+                VStack(alignment: .leading, spacing: 17) {
+                    titleBlock
+                    takeActions
+                }
+                .frame(maxWidth: 420, alignment: .leading)
+            }
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        } else {
+            VStack(alignment: .leading, spacing: 17) {
+                titleBlock
+                takePlayer(width: nil, height: min(480, max(330, size.height * 0.5)))
+                takeNotes
+                takeActions
+            }
+            .padding(20)
+        }
+    }
+
+    /// A phone take, 720 x 1560, until the clip's own size is known.
+    private static let phoneTakeAspect: CGFloat = 720.0 / 1560.0
+
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(draft.displayTitle)
+                .font(.title2.weight(.semibold))
+                .accessibilityAddTraits(.isHeader)
+            Button {
+                player?.pause()
+                showNameEditor = true
+            } label: {
+                Label(draft.title == nil ? "Name private draft" : "Rename private draft", systemImage: "pencil")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("rename-private-draft")
+            .disabled(busy)
+        }
+    }
+
+    private func takePlayer(width: CGFloat?, height: CGFloat) -> some View {
+        VideoPlayer(player: finishing ? nil : player)
+            .frame(width: width, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .overlay {
+                if finishing {
+                    VStack(spacing: 10) {
+                        Text("Finishing take").font(.headline)
+                        ProgressView(value: store.reframeProgress[draft.id] ?? 0)
+                            .frame(maxWidth: 220)
+                    }
+                    .padding(18)
+                    .background(.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+                    .foregroundStyle(.white)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("finishing-take")
+                }
+            }
+    }
+
+    @ViewBuilder private var takeNotes: some View {
+        #if DEBUG
+        if let note = store.drafts.first(where: { $0.id == draft.id })?.captureNote {
+            Text(note)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("take-capture-readout")
+        }
+        if finishing, store.reframeHeld {
+            Button("Release reframe") { store.releaseHeldReframes() }
+                .font(.caption2)
+                .accessibilityIdentifier("uitest-release-reframe")
+        }
+        #endif
+    }
+
+    @ViewBuilder private var takeActions: some View {
+        if draft.recordedAtHalfSpeed == true {
+            Label("Recorded at half tempo. Preview and exports play at normal tempo.", systemImage: "tortoise")
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        if let message {
+            Text(message).font(.footnote).foregroundStyle(.secondary)
+                .accessibilityIdentifier("draft-message")
+        }
+        if busy { ProgressView("Preparing video") }
+        if SocialConfig.isConfigured {
+            postAction
+                .buttonStyle(StudioActionStyle())
+        }
+        AISongDraftButton(draft: draft, savedTrim: canExport ? savedTrim : nil, busy: busy,
+                          onWillPresent: { player?.pause() })
+        HStack(spacing: 12) {
+            Button("Save to Photos", systemImage: "photo.badge.plus") { export(saveToPhotos) }
+                .buttonStyle(.bordered)
+                .disabled(!canExport)
+            Menu("Share", systemImage: "square.and.arrow.up") {
+                Button("Share video", systemImage: "film") { export { share($0) } }
+                Button("Share audio (M4A)", systemImage: "waveform") { export(audioOnly: true) { share($0) } }
+            }
+            .buttonStyle(.bordered)
+            .disabled(!canExport)
+            .sharePresenter($shareRequest)
+            Spacer()
+            if let onRetake { Button("Retake", action: onRetake) }
+        }
+        if let trim = pendingTrim ?? savedTrim ?? DraftTrimSelection(duration: duration) {
+            trimControls(trim).disabled(finishing)
+        }
+        // The dialog sits on the button, so on iPad its popover points at it; iPhone shows the same action sheet.
+        Button("Delete draft", role: .destructive) { confirmDelete = true }
+            .padding(.top, 6)
+            .confirmationDialog("Delete this private draft?", isPresented: $confirmDelete, titleVisibility: .visible) {
+                Button("Delete draft", role: .destructive) {
+                    do { try store.delete(draft); dismiss() }
+                    catch { message = error.localizedDescription }
+                }
+            } message: {
+                Text("Copies you’ve already saved or shared will stay where you put them.")
+            }
+    }
+
+    /// Compact: today's share sheet. Regular: a popover pointing at the Share menu.
+    private func share(_ copy: RecordingDraftExport) {
+        if layout.isRegular {
+            sharedCopy?.remove()
+            sharedCopy = copy
+            shareRequest = ShareRequest(items: [copy.url])
+        } else {
+            sharing = copy
+        }
+    }
+
+    private func challenge(_ link: URL) {
+        if layout.isRegular {
+            challengeRequest = ShareRequest(items: [Self.challengeText, link])
+        } else {
+            challenging = link
         }
     }
 
@@ -746,8 +854,9 @@ private struct RecordingDraftEditor: View {
             .disabled(postStatus.isBusy)
         case .published(let id):
             Button("View post", systemImage: "play.rectangle") { onViewPost(id) }
-            Button("Challenge a friend", systemImage: "flag.checkered") { challenging = ChallengeLink.url(for: id) }
+            Button("Challenge a friend", systemImage: "flag.checkered") { challenge(ChallengeLink.url(for: id)) }
                 .accessibilityIdentifier("draft-challenge-friend")
+                .sharePresenter($challengeRequest)
         case nil:
             Button("Post to HandStrudel", systemImage: "arrow.up.circle") {
                 export { copy in

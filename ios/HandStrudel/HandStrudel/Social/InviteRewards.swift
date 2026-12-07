@@ -672,6 +672,7 @@ struct PublicIntroBadge: View {
 
 struct InviteRewardSheet: View {
     @Environment(\.studioPalette) private var palette
+    @Environment(\.layoutContext) private var layout
     let celebration: InviteCelebration
     let onDone: () -> Void
     @State private var appeared = false
@@ -715,7 +716,8 @@ struct InviteRewardSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.ink)
-        .presentationDetents([.medium, .large])
+        // Regular width: the whole form sheet. At the medium detent it cut off "Start playing".
+        .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
         .onAppear {
             withAnimation(.spring(response: 0.6, dampingFraction: 0.6)) { appeared = true }
             UINotificationFeedbackGenerator().notificationOccurred(.success)

@@ -42,12 +42,13 @@ extension ContentView {
             proPaywall(storeManager: storeManager, title: offer.title, detail: offer.detail)
                 .presentationDetents([.large])
                 .presentationDragIndicator(.visible)
-                .regularSheetSizing(when: layout.isRegular)
+                // Regular width: a page sheet, so the plan cards and their buttons fit without scrolling.
+                .regularSheetSizing(.page, when: layout.isRegular)
         }
         // "Store..." in the app menu, and the Store row of the Account settings list in regular width.
         .sheet(isPresented: $homeUI.showStore) {
             StoreView(storeManager: storeManager)
-                .regularSheetSizing(when: layout.isRegular)
+                .regularSheetSizing(.page, when: layout.isRegular)
         }))
     }
 

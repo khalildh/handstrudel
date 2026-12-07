@@ -17,17 +17,34 @@ private struct RemoteUpdatesModifier: ViewModifier {
     @Environment(\.layoutContext) private var layout
     @AppStorage("remoteUpdateDismissedVersion") private var dismissedVersion = ""
 
+    /// The version the soft banner offers, while it is to be shown.
+    private var bannerVersion: String? {
+        guard showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version
+        else { return nil }
+        return version
+    }
+
     func body(content: Content) -> some View {
         content
-            .overlay(alignment: .top) {
-                if showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version {
-                    // Regular width: centred over the content area beside the navigation rail, as the draft
-                    // notice is (the banner is only shown while no session runs, so the rail is on screen).
+            // Regular width: the banner takes its own band at the top and the window's content moves down
+            // under it, so it never covers a column (in landscape it covered the first sound setup row).
+            // Both modifiers are always present, so crossing between widths rebuilds nothing.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if layout.isRegular, let version = bannerVersion {
                     UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
-                        .frame(maxWidth: layout.isRegular ? 520 : nil)
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .padding(.leading, LayoutMetrics.navRailWidth)
+                        .frame(maxWidth: .infinity)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .overlay(alignment: .top) {
+                if !layout.isRegular, let version = bannerVersion {
+                    UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
-                        .padding(.leading, layout.isRegular ? LayoutMetrics.navRailWidth : 0)
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
             }

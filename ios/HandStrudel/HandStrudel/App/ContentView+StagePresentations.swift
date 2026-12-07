@@ -32,6 +32,8 @@ extension ContentView {
                 reviewingDraft = nil
             } : nil, onSuccessfulTake: recordReviewMilestone, onViewPost: viewDraftPost,
                 onReturnToMusic: returnToMusicAfterPosting, onPostUpdate: showDraftPostUpdate)
+                // Regular width: a page sheet, tall enough for the portrait take beside its controls (3.2).
+                .regularSheetSizing(.page, when: layout.isRegular)
                 .onAppear { engine.pause() }
         }
         .alert("Recording", isPresented: Binding(
@@ -61,6 +63,8 @@ extension ContentView {
                 LoopShelfView(engine: engine)
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
+                    // Regular width: the raised surface, so the popover stands out from the dark stage.
+                    .pickerPopoverSurface(palette, when: layout.isRegular)
             }
         }
         .anchoredPresentation(to: StageAnchor.presets) { anchor in
@@ -70,6 +74,7 @@ extension ContentView {
                     stageUI.showPresets = false
                     engine.applySoundSetup(setup, store: storeManager)
                 }
+                .pickerPopoverSurface(palette, when: layout.isRegular)
                 .onAppear {
                     guard !layout.isRegular else { return }
                     stageUI.presetsPausedEngine = true

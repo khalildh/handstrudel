@@ -128,11 +128,48 @@ struct StartOverlayView: View {
                 set: { flag.wrappedValue = $0 })
     }
 
+    /// The same, limited to one place a picker is attached: on its row inside the sound sheet (compact), or
+    /// over the inline row from Music home's root (regular width). Presented from the root, a popover does not
+    /// inherit the page's `foregroundStyle(palette.ink)`, which turns toolbar buttons white and hides their
+    /// disabled state.
+    private func pickerPresented(_ flag: Binding<Bool>, inSheet: Bool) -> Binding<Bool> {
+        Binding(get: { flag.wrappedValue && popoverHost == soundRowsHost && (soundRowsHost == .sheet) == inSheet },
+                set: { flag.wrappedValue = $0 })
+    }
+
+    /// The controls Music home's root-attached presentations point at.
+    private enum HomeAnchor: Hashable { case appearance, instrument, progression, scale }
+
     var body: some View {
         homeLayout
         .background(palette.background.ignoresSafeArea())
         .foregroundStyle(palette.ink)
         .tint(palette.accent)
+        // Attached outside the page's foreground style, as the appearance sheet of 1.0.3 was, so the screens
+        // they present draw their own accent buttons (iPhone: Done in lime, exactly as before).
+        .anchoredPresentation(to: HomeAnchor.appearance) { anchor in
+            anchor.adaptivePopover(isPresented: pickerPresented($showAppearance), size: LayoutMetrics.smallPopover) {
+                StudioThemePicker()
+            }
+        }
+        .anchoredPresentation(to: HomeAnchor.instrument) { anchor in
+            anchor.adaptivePopover(isPresented: pickerPresented($showInstrumentSheet, inSheet: false),
+                                   size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                instrumentPicker
+            }
+        }
+        .anchoredPresentation(to: HomeAnchor.progression) { anchor in
+            anchor.adaptivePopover(isPresented: pickerPresented($showProgressionSheet, inSheet: false),
+                                   size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                progressionPicker
+            }
+        }
+        .anchoredPresentation(to: HomeAnchor.scale) { anchor in
+            anchor.adaptivePopover(isPresented: pickerPresented($showScaleSheet, inSheet: false),
+                                   size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+                scalePicker
+            }
+        }
         .onChange(of: scenePhase) { if $0 != .active { stopPreview() } }
         .onChange(of: starting) { if $0 { stopPreview() } }
         .onDisappear {
@@ -540,9 +577,7 @@ struct StartOverlayView: View {
                 .hoverHighlight(Circle())
                 .accessibilityLabel("Appearance")
                 .accessibilityIdentifier("music-appearance")
-                .adaptivePopover(isPresented: pickerPresented($showAppearance), size: LayoutMetrics.smallPopover) {
-                    StudioThemePicker()
-                }
+                .popoverAnchorSource(HomeAnchor.appearance)
             }
             VStack(alignment: .leading, spacing: 7) {
                 Text("Play the air.")
@@ -788,14 +823,19 @@ struct StartOverlayView: View {
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("sounds-instrument")
-        .adaptivePopover(isPresented: pickerPresented($showInstrumentSheet), size: LayoutMetrics.pickerPopover,
-                          arrowEdge: pickerArrowEdge) {
-            InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument,
-                                  storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .pickerPopoverSurface(palette, when: !columns.isCompact)
+        .popoverAnchorSource(HomeAnchor.instrument)
+        .adaptivePopover(isPresented: pickerPresented($showInstrumentSheet, inSheet: true),
+                         size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+            instrumentPicker
         }
+    }
+
+    private var instrumentPicker: some View {
+        InstrumentPickerSheet(selected: $engine.selectedSoundFontInstrument,
+                              storeManager: storeManager)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .pickerPopoverSurface(palette, when: !columns.isCompact)
     }
 
     private var progressionChip: some View {
@@ -805,14 +845,19 @@ struct StartOverlayView: View {
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("sounds-progression")
-        .adaptivePopover(isPresented: pickerPresented($showProgressionSheet), size: LayoutMetrics.pickerPopover,
-                          arrowEdge: pickerArrowEdge) {
-            ProgressionPickerSheet(selected: $engine.chordMelodyProgression,
-                                   storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .pickerPopoverSurface(palette, when: !columns.isCompact)
+        .popoverAnchorSource(HomeAnchor.progression)
+        .adaptivePopover(isPresented: pickerPresented($showProgressionSheet, inSheet: true),
+                         size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+            progressionPicker
         }
+    }
+
+    private var progressionPicker: some View {
+        ProgressionPickerSheet(selected: $engine.chordMelodyProgression,
+                               storeManager: storeManager)
+            .presentationDetents([.large])
+            .presentationDragIndicator(.visible)
+            .pickerPopoverSurface(palette, when: !columns.isCompact)
     }
 
     private var keyChip: some View {
@@ -828,14 +873,19 @@ struct StartOverlayView: View {
         .buttonStyle(.plain)
         .hoverHighlight(Rectangle())
         .accessibilityIdentifier("scale-picker")
-        .adaptivePopover(isPresented: pickerPresented($showScaleSheet), size: LayoutMetrics.pickerPopover,
-                          arrowEdge: pickerArrowEdge) {
-            ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey,
-                             storeManager: storeManager)
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
-                .pickerPopoverSurface(palette, when: !columns.isCompact)
+        .popoverAnchorSource(HomeAnchor.scale)
+        .adaptivePopover(isPresented: pickerPresented($showScaleSheet, inSheet: true),
+                         size: LayoutMetrics.pickerPopover, arrowEdge: pickerArrowEdge) {
+            scalePicker
         }
+    }
+
+    private var scalePicker: some View {
+        ScalePickerSheet(selected: engine.scaleSelection, key: engine.selectedKey,
+                         storeManager: storeManager)
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .pickerPopoverSurface(palette, when: !columns.isCompact)
     }
 
     private var startButton: some View {
@@ -873,16 +923,17 @@ struct StartOverlayView: View {
     }
 }
 
-private extension View {
+extension View {
     /// Regular width: a picker popover is drawn on the raised surface colour instead of the page's, so it
     /// reads as a popover over Music home and not as a continuation of the page. Compact: unchanged.
     @ViewBuilder
     func pickerPopoverSurface(_ palette: StudioPalette, when regular: Bool) -> some View {
         if regular {
             if #available(iOS 16.4, *) {
-                environment(\.studioPalette, palette.raised).presentationBackground(palette.surface)
+                environment(\.studioPalette, palette.raised).tint(palette.accent)
+                    .presentationBackground(palette.surface)
             } else {
-                environment(\.studioPalette, palette.raised)
+                environment(\.studioPalette, palette.raised).tint(palette.accent)
             }
         } else {
             self
@@ -1225,9 +1276,9 @@ struct InstrumentPickerSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() } }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
                     .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(when: layout.isRegular)
+                    .regularSheetSizing(.page, when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }
@@ -1314,9 +1365,9 @@ struct ProgressionPickerSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() } }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
                     .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(when: layout.isRegular)
+                    .regularSheetSizing(.page, when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }
@@ -1442,9 +1493,9 @@ struct ScalePickerSheet: View {
             }
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
-                    // Regular width: a whole form sheet, not a half-height one cut off at the medium detent.
+                    // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
                     .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(when: layout.isRegular)
+                    .regularSheetSizing(.page, when: layout.isRegular)
                     .presentationDragIndicator(.visible)
             }
         }

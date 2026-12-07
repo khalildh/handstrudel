@@ -1123,6 +1123,11 @@ final class AISongPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
+/// The Share button of one version, which a share popover points at in regular width.
+struct AISongShareAnchor: Hashable {
+    let version: Int
+}
+
 struct AISongShareItem: Identifiable {
     let id = UUID()
     let url: URL
@@ -1150,6 +1155,11 @@ struct AISongJobView: View {
     @State private var loading: Int?
     @State private var cardErrors: [Int: String] = [:]
     @State private var sharing: AISongShareItem?
+    /// Regular width: the share popover of one version, pointing at that version's Share button.
+    @State private var shareRequest: ShareRequest?
+    @State private var sharedItem: AISongShareItem?
+    @State private var sharedVersion: AISongShareAnchor?
+    @Environment(\.layoutContext) private var layout
     @State private var exporting: AISongShareItem?
     @State private var reporting = false
     @State private var confirmDelete = false
@@ -1222,6 +1232,17 @@ struct AISongJobView: View {
         .sheet(item: $sharing, onDismiss: nil) { item in
             ShareSheet(activityItems: [item.url, item.text])
                 .onDisappear { AISongFiles.removeCopy(item.url) }
+        }
+        .anchoredPresentation(to: sharedVersion) { source in
+            source.sharePresenter($shareRequest)
+        }
+        .onChange(of: shareRequest?.id) { id in
+            // The share popover closed: the named copy is no longer needed.
+            if id == nil, let item = sharedItem {
+                AISongFiles.removeCopy(item.url)
+                sharedItem = nil
+                sharedVersion = nil
+            }
         }
         .sheet(item: $exporting) { item in
             AISongExporter(url: item.url) { saved in
@@ -1387,6 +1408,7 @@ struct AISongJobView: View {
                             .disabled(loading != nil)
                             .accessibilityLabel("Share version \(n)")
                             .accessibilityIdentifier("ai-song-version-\(n)-share")
+                            .popoverAnchorSource(AISongShareAnchor(version: n))
                     }
                 }
                 if loading == n {
@@ -1475,7 +1497,14 @@ struct AISongJobView: View {
                 cardErrors[version.n] = AISongText.downloadFailed
                 return
             }
-            sharing = AISongShareItem(url: copy, text: labels.shareText)
+            let item = AISongShareItem(url: copy, text: labels.shareText)
+            if layout.isRegular {
+                sharedItem = item
+                sharedVersion = AISongShareAnchor(version: version.n)
+                shareRequest = ShareRequest(items: [item.url, item.text])
+            } else {
+                sharing = item
+            }
         }
     }
 
