@@ -59,7 +59,8 @@ are switched off on the server until the owner decides otherwise (8.4).
 All cost control is on the server: a master switch (off), a per-account allowance per UTC
 calendar month (default 3 AI songs, and at most 2 more failed tries), a global cap per UTC day
 (default 20) that is taken at the moment a job is queued, one AI song in the making per player,
-an optional HandStrudel+ requirement checked against RevenueCat by the server, a breaker that
+an optional HandStrudel+ requirement checked against RevenueCat by the server (with one free AI
+song per account before it applies, 15.13), a breaker that
 pauses the public path when the provider keeps failing, and counts that are derived from job
 rows so nothing can be refunded twice.
 
@@ -220,8 +221,8 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    identifier `draft-ai-song`, and under it in `.caption` / `.secondary`: `copy.button_note`.
    If `status.active_job` belongs to this draft the title is **AI song in the making…**; if it
    belongs to another take the title stays and the tap explains (2.5). When
-   `status.requires_plus` and the device says the player has no HandStrudel+, the title carries
-   a small "PLUS" capsule built in the feature's own file (the app's existing badge views are
+   `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
+   HandStrudel+, the title carries a small "PLUS" capsule built in the feature's own file (the app's existing badge views are
    private). The button is disabled while the editor is busy or cannot export.
    **The button owns its own sheets**: one `.sheet(item:)` attached to the button view presents
    sign-in or the flow sheet (2.5); moving from one to the other happens in `onDismiss`, the
@@ -337,7 +338,9 @@ decline.
 6. **Capacity and allowance again**, now for the account: capacity full → the alert of step 2;
    `allowance.remaining == 0` → alert with the allowance line of 2.8. Stop.
 7. **Consent** when `status.consent.accepted` is false (2.6).
-8. **HandStrudel+** when `status.requires_plus` and the device says the player has none (2.7).
+8. **HandStrudel+** when `status.requires_plus`, `status.free_remaining` is 0 and the device
+   says the player has none (2.7). While a free creation is left (`free_remaining > 0`) there is
+   no HandStrudel+ page: the player goes straight on to create.
 9. **Create** (2.8).
 
 Steps 7 to 9 and the job screen are pages of **one flow sheet**; the sheet is presented once
@@ -365,24 +368,39 @@ becomes false and the page is shown again before the next AI song.
 
 ### 2.7 HandStrudel+ (only when `status.requires_plus` is true)
 
+Owner decision of 2026-12-07 (15.13): AI songs are a HandStrudel+ feature, and every account
+gets **one free AI song for its whole life** (`status.free_remaining`, from the server setting
+`free_creations`). HandStrudel+ means the subscription entitlement `plus_features`; the one-time
+Pro purchase does not count. Members make `allowance.limit` (5) AI songs per UTC month.
+
 The device's own purchase state (`storeManager.hasPlusFeatures` on iOS,
 `services.store.hasPlusFeatures` on Android) only chooses which page is shown; the server
 decides (8.3). It is asked after consent and after the capacity checks, so nobody pays and then
 meets a full day.
 
-- Device says no Plus: the flow sheet shows a page titled **AI songs come with HandStrudel+**
-  with `copy.plus_note` (its `{limit}` replaced), a primary button **See HandStrudel+**
-  (`ai-song-plus-open`) and **Not now**. The button opens the existing store as a nested sheet
-  (iOS `StoreView(storeManager:highlight: .plus, …)`; Android a `StoreEntryPoints` opener). When
+- `free_remaining > 0`: no HandStrudel+ page. Unless the device says HandStrudel+, the create
+  page shows, instead of the allowance line of 2.8, "Your free AI song" with "After this one, AI
+  songs come with HandStrudel+." in secondary text (`ai-song-free-note`).
+- `free_remaining == 0` and the device says no Plus: the flow sheet shows a page titled **AI
+  songs come with HandStrudel+** with "You've made your free AI song." over `copy.plus_note`
+  (its `{limit}` replaced), a primary button **See HandStrudel+** (`ai-song-plus-open`) and
+  **Not now**. The button opens the existing store as a nested sheet (iOS
+  `StoreView(storeManager:highlight: .plus, …)`; Android a `StoreEntryPoints` opener). When
   `hasPlusFeatures` becomes true, close the store and go on to the create page.
-- Device says Plus but `create` answers `PLUS_REQUIRED`: show on the create page "Your
+- `create` answers `PLUS_REQUIRED` although the device says Plus: show on the create page "Your
   HandStrudel+ membership isn't linked to this account yet. Open HandStrudel+ and tap Restore
   purchases, then try again." with a button to the store.
-- When `requires_plus` is false nothing about HandStrudel+ is shown.
+- `create` answers `PLUS_REQUIRED` while the device says no Plus (the free AI song was used
+  meanwhile, for example on another device): refresh `status` and show the HandStrudel+ page.
+- `status.plus_active` is the server's view (its newest RevenueCat lookup for the account in
+  the last day found HandStrudel+). It is display information only: false means "not seen",
+  never "has no HandStrudel+", and the apps never gate on it.
+- When `requires_plus` is false nothing about HandStrudel+ is shown (and `free_remaining` is 0:
+  everyone creates within the month's allowance).
 
-The owner must not set `requires_plus = true` before Suno has agreed in writing that AI songs
-may sit behind a paid subscription (section 13); until then the page's wording does not say
-"with Suno".
+The owner must not set `requires_plus = true` (with or without free creations) before Suno has
+agreed in writing that AI songs may be offered as a feature of a paid subscription, with one
+free creation per account (section 13); until then the page's wording does not say "with Suno".
 
 ### 2.8 The create page
 
@@ -614,7 +632,7 @@ up), never as a blocking system error.
 |---|---|---|
 | `SIGNED_OUT`, `PROFILE_REQUIRED` | (none) | present sign-in, then retry once |
 | `CONSENT_REQUIRED` | (none) | refresh `status`, show the consent page |
-| `PLUS_REQUIRED` | see 2.7 | |
+| `PLUS_REQUIRED` | see 2.7 (the free AI song is used and no membership was found) | refresh `status` |
 | `PLUS_CHECK_FAILED` | "Couldn't check your HandStrudel+ membership. Try again in a moment." | |
 | `AI_SONG_UNAVAILABLE` | "AI songs aren't available right now." | refresh `status` |
 | `UPDATE_REQUIRED` | "Update HandStrudel to make AI songs." | refresh `status` |
@@ -835,7 +853,8 @@ Signed out, available (exactly these eight keys):
 }
 ```
 
-Signed in (always all of these keys, whether or not `available` is true):
+Signed in (always all of these keys, whether or not `available` is true; `free_remaining` and
+`plus_active` since 20261207000200, 15.13):
 
 ```json
 {
@@ -844,6 +863,8 @@ Signed in (always all of these keys, whether or not `available` is true):
   "signed_in": true,
   "library": true,
   "requires_plus": false,
+  "free_remaining": 0,
+  "plus_active": false,
   "consent": {
     "version": 1,
     "accepted": true,
@@ -898,9 +919,11 @@ Field meanings:
 |---|---|
 | `available` | the caller may start AI songs right now (section 5.4 gives the exact rule) |
 | `library` | this build is supported, serving results is enabled, and the caller has at least one AI song that was queued and is not deleted |
-| `requires_plus` | creating needs HandStrudel+; the server checks it at `create` |
+| `requires_plus` | the feature needs HandStrudel+ beyond the free creations; the server checks it at `create` |
+| `free_remaining` | (15.13, additive) the free AI songs this account can still make without HandStrudel+: `max(0, min(free − made, free + slack − sent))` over the account's whole life, where `made` is its AI songs that were queued and have not failed (deleted ones included, whether made with HandStrudel+ or not), `sent` its jobs sent to the provider whatever their outcome, `free` the server's `free_creations` (1) and `slack` its `failure_slack`. 0 whenever `requires_plus` is false. Only in the signed-in answer; missing reads as 0 |
+| `plus_active` | (15.13, additive) true when the server's newest HandStrudel+ lookup for this account, in the last 24 hours, found it. Display only: false means "not seen", never "no membership"; only `create` decides. Only in the signed-in answer; missing reads as false |
 | `consent.accepted` | the caller's newest consent event is an agreement to the current `consent.version`; `accepted_at` is its time, else null |
-| `allowance.limit` | AI songs per UTC month |
+| `allowance.limit` | AI songs per UTC month (for a caller without HandStrudel+ while `requires_plus` is true, `create` honours `min(free_remaining, allowance.remaining)`) |
 | `allowance.used` | the caller's jobs queued this UTC month whose status is `queued`, `generating` or `ready` (deleted ones included) |
 | `allowance.remaining` | `max(0, min(limit − used, limit + slack − sent))`, where `sent` is the caller's jobs that were sent to the provider this month whatever their outcome and `slack` is the server's `failure_slack`. It is the number `create` will honour |
 | `allowance.resets_at` | the first instant of the next UTC month |
@@ -928,6 +951,8 @@ Decoding rules for the clients:
 - `copy` keys fall back one by one (2.1): a key whose value is missing, null, not a string or
   blank uses its default and the other keys keep the server's text. `save` and `share` default
   to false, `vocals` to false, `requires_plus` to true, `poll_seconds` to 5 when missing.
+  `free_remaining` defaults to 0 when missing, null or not a non-negative integer, and
+  `plus_active` to false when missing or not a boolean (an older server, or a signed-out answer).
 - `style` decodes when `presets` is an array; a preset without a string `id` and `label` is
   dropped, and a missing `text_min` or `text_max` is 3 or 120. `active_job` needs only `id`;
   its `created_at` may be missing.
@@ -1087,11 +1112,15 @@ Rules, in the order the server applies them (the first that fails is the answer)
    `queued` or `generating` → `ANOTHER_IN_PROGRESS`; too many reservations in the last hour →
    `RATE_LIMITED`; the month used up (4.2) → `ALLOWANCE_USED`; today full → `DAILY_CAP`.
 4. The provider is not ready, or storage is not configured → `AI_SONG_UNAVAILABLE`.
-5. HandStrudel+ is required: too many membership lookups in the last hour → `RATE_LIMITED`;
-   RevenueCat could not be asked → `PLUS_CHECK_FAILED`; no membership → `PLUS_REQUIRED`.
-6. Rule 3 again inside one transaction under the caller's lock; then the caller's earlier
-   reservations still `awaiting_upload` are closed as `failed` / `canceled` and the job row is
-   inserted.
+5. HandStrudel+ is required **and the caller has no free creation left** (15.13): too many
+   membership lookups in the last hour → `RATE_LIMITED`; RevenueCat could not be asked →
+   `PLUS_CHECK_FAILED`; no membership → `PLUS_REQUIRED`. With a free creation left RevenueCat is
+   not asked.
+6. Rule 3 again inside one transaction under the caller's lock, then, while HandStrudel+ is
+   required and rule 5 did not confirm it, the free creations again (none left →
+   `PLUS_REQUIRED`; when another request took the free creation after rule 3, rule 5 runs once
+   and rule 6 again); then the caller's earlier reservations still `awaiting_upload` are closed
+   as `failed` / `canceled` and the job row is inserted.
 
 A reservation holds nothing: not a unit of the month, not a place in the day. Both are taken at
 `submit`. The `DAILY_CAP` answer of `create` is an early warning, not a guarantee.
@@ -1228,7 +1257,7 @@ awaiting_upload ───────────► queued ──────�
 | 401 | `SIGNED_OUT` | no session or an invalid one | all |
 | 403 | `PROFILE_REQUIRED` | the account has no finished profile (username and accepted terms) | create |
 | 403 | `CONSENT_REQUIRED` | no agreement to the current disclosure version | create, submit |
-| 403 | `PLUS_REQUIRED` | HandStrudel+ is required and RevenueCat does not show it for this account | create |
+| 403 | `PLUS_REQUIRED` | HandStrudel+ is required, the account has used its free creations (`free_remaining` 0) and RevenueCat does not show the membership | create |
 | 404 | `NOT_FOUND` | no such job for this account | create (replay of a deleted job), submit, get, delete, report |
 | 405 | `BAD_REQUEST` | not a POST | all |
 | 409 | `UPDATE_REQUIRED` | this contract version is no longer or not yet served | all |
@@ -1270,7 +1299,8 @@ ready jobs when the owner has also disabled serving results (`library_enabled = 
 
 ```
 0. The tap order of 2.5 has passed: eligible, signed in, status fresh and available,
-   no active job, capacity open, remaining > 0, consent accepted, Plus page passed.
+   no active job, capacity open, remaining > 0, consent accepted, Plus page passed (or
+   skipped because `free_remaining > 0`).
 
 attempt.requestId = new UUID
   // A new one: each time the flow sheet is presented; whenever the style, the vocals switch
@@ -1588,9 +1618,10 @@ lowercase in keys. Nothing else may be put in a key.
 | `min_ios_build`, `min_android_build` | 0 | builds below this see nothing |
 | `min_contract` | 1 | raise to retire contract version 1 |
 | `blocked_regions` | `{}` | upper-case region codes that see nothing (client-declared, best effort) |
-| `requires_plus` | false | creating needs HandStrudel+ (checked by the server against RevenueCat) |
+| `requires_plus` | false | AI songs need HandStrudel+ beyond `free_creations` (checked by the server against RevenueCat; 15.13) |
+| `free_creations` | 1 | AI songs an account may make in its whole life without HandStrudel+ while `requires_plus` is true; counted like the month (queued and not failed, plus the `failure_slack` bound on tries), never given back by deleting or by HandStrudel+ ending; 0 makes it HandStrudel+ only |
 | `plus_counts_promotional` | false | whether promotional HandStrudel+ time (invite rewards) satisfies `requires_plus` |
-| `monthly_allowance` | 3 | AI songs per account per UTC calendar month |
+| `monthly_allowance` | 5 (3 before 20261207000200) | AI songs per account per UTC calendar month (for HandStrudel+ members while `requires_plus` is true); a row still at the old default 3 was moved to 5 |
 | `failure_slack` | 2 | extra tries per account per month: jobs sent to the provider, whatever their outcome, are bounded by allowance + slack |
 | `daily_global_cap` | 45 (20 before 1.0.3) | AI songs for everyone per UTC day; Suno publishes at most 100 songs a UTC day and each AI song is two, so keep it at 50 or below |
 | `suno_songs_playlist_id` | `be429198-eaf6-41ae-8859-6bf1e9a29986` | the public Suno playlist every song is added to ("HandStrudel"); null: found by name, or created |
@@ -1937,6 +1968,10 @@ Why this holds:
 - `ai_song_reserve` is the only code that inserts jobs; `ai_song_mark_uploaded` is the only
   code that queues them.
 - A replay restamps `upload_url_expires_at`, because the handler is about to sign a new link.
+- The free creation (15.13) is checked the same way: under the account lock, after every other
+  refusal, in the transaction that inserts the reservation, and only a reservation can become
+  `queued`; so two requests at once can never both take the single free creation
+  (`ai_songs_free_trial.test.sql` and scenario E of the concurrency script).
 
 ### 5.7 Finishing a job, counting and "refunds"
 
@@ -2272,7 +2307,10 @@ How `create` is put together (the rule order of 4.6):
    (that restamps the link expiry), sign a link if the job is `awaiting_upload`, answer.
 3. `providerFor(provider)` is null or not `ready()`, or the private bucket is not configured →
    `AI_SONG_UNAVAILABLE`. (So no reservation is ever made that could not be uploaded or sent.)
-4. If the dry run said `requires_plus`: the check of 8.3.
+4. If the dry run said `requires_plus` and `free_remaining` is 0 (or missing): the check of
+   8.3; the real reservation is then told HandStrudel+ was confirmed (`p_plus`). If the real
+   reservation answers `PLUS_REQUIRED` without it (the free creation went to another request),
+   the check of 8.3 once and the reservation again.
 5. `ai_song_reserve(…)` for real; sign the upload link for `ai-songs/<job id>/source.<format>`
    with the declared type and byte count (`presignPut`, 600 s, write-once); `upload.expires_at`
    is now + 600 s.
@@ -2603,8 +2641,12 @@ result shapes, the credits (10 per cover call, two songs each; uploads free), th
 credits, Suno pages are bot-protected). Songs are public on Suno and played in the apps through
 `https://suno.com/embed/<clip id>`.
 
-1. **Deploy** the migration `20261207000000_ai_songs_suno_live.sql` and the functions. Suno
-   stays dark: `enabled = false`, `provider = 'none'`.
+1. **Deploy** every pending migration first, including `20261207000000_ai_songs_suno_live.sql`
+   and `20261207000200_ai_songs_free_trial.sql`, and only then the functions. Suno stays dark:
+   `enabled = false`, `provider = 'none'`. The order matters: `ai-songs` from this tree calls
+   `ai_song_reserve` with `p_plus`, which a database without 20261207000200 does not have (every
+   create would fail), and an older `ai-songs` never passes `p_plus`, so with `requires_plus` on
+   it would refuse HandStrudel+ members who have used their free creation (`PLUS_REQUIRED`).
 2. **Sign in once** (the owner, on their own computer, against the project being connected;
    never by an agent, and never against production before step 5 is wanted):
 
@@ -2626,7 +2668,11 @@ credits, Suno pages are bot-protected). Songs are public on Suno and played in t
 4. **Rehearse** as a tester: `provider = 'suno'`, the tester's id in `tester_ids`, `enabled`
    still false. Watch `ai_song.step` logs, the songs on the "HandStrudel" playlist, and
    `ai_song_suno_status()`. (`fake-embed` rehearses the apps' embed player without Suno.)
-5. **Open it**: `enabled = true`.
+5. **Open it**: `enabled = true`. To launch it as a HandStrudel+ feature with one free AI song
+   per account (owner decision of 2026-12-07, 15.13), and only once Suno has agreed in writing
+   that AI songs may sit behind a paid subscription with a free creation (section 13, step 11):
+   `update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;`
+   Run it only after step 1 (the migration, then `ai-songs` from this tree) is live.
 6. **When the sign-in breaks** (`status: "broken"`, `last_error: "invalid_grant"`): Suno AI songs
    close by themselves; run step 2 again.
 7. **When Suno's developer API key arrives**: set the function secret `SUNO_API_KEY` (it wins
@@ -2727,13 +2773,14 @@ be redefined (5.1); the library's first row is the job.
 |---|---|---|
 | Master switch | off | `ai_song_settings.enabled`, read by every reservation, by the upload check and by the gate |
 | Provider readiness | not ready | `provider`, and for Suno `SUNO_API_KEY` or a stored, working Suno sign-in (6.7) |
-| Per-account AI songs | 3 per UTC month | counted under the account lock (5.6) |
-| Per-account tries | 3 + 2 per UTC month | `failure_slack`; counts everything sent to the provider |
+| Per-account AI songs | 5 per UTC month (3 before 20261207000200) | counted under the account lock (5.6) |
+| Per-account tries | 5 + 2 per UTC month | `failure_slack`; counts everything sent to the provider |
+| Free AI songs without HandStrudel+ | 1 per account, for life (1 + 2 tries) | `free_creations`, only while `requires_plus` (15.13) |
 | Global cap | 45 per UTC day (20 before 1.0.3) | taken under the global lock when a job is queued (5.6) |
 | One AI song in the making per account | always | `ANOTHER_IN_PROGRESS` |
 | Reservations | 6 per account per hour | `RATE_LIMITED` |
 | Membership lookups | 10 per account per hour, positives cached 10 minutes | 8.3 |
-| HandStrudel+ only | off | `requires_plus`, checked by the server (8.3) |
+| HandStrudel+ only (after the free creations) | off | `requires_plus`, checked by the server (8.3) |
 | No blind repeat of a provider call | always | the gate and `submit_started_at` (6.5) |
 | Breaker | 5 failures in a row | pauses the public path (5.7) |
 | Out of credit | pause at the first such answer | `ai_song_pause('no_credit')` |
@@ -2757,8 +2804,9 @@ accepted bound for 1.0.2 (Appendix C, SEC-01).
 
 ### 8.3 HandStrudel+ (`plus.ts`)
 
-Only when `requires_plus` is true, at `create`, after every cheap refusal and before the
-reservation:
+Only when `requires_plus` is true and the dry run says no free creation is left
+(`free_remaining` 0, 15.13), at `create`, after every cheap refusal and the provider check and
+before the reservation (a confirmed membership is passed to the reservation as `p_plus`):
 
 1. `ai_song_plus_begin(user)`: `'cached'` → allowed without a lookup; `'limited'` →
    `RATE_LIMITED`; `'check'` → step 2.
@@ -3137,6 +3185,7 @@ are injected fakes):
 | `safe-fetch_test.ts` | every rule of 8.6: http, IP literal, port, user info, host not listed, subdomain listed, redirect to a listed and to an unlisted host, a third redirect, a body over the cap, a time-out; `safeRequest`: exact host only, redirects refused |
 | `mcp-client_test.ts` | against a fake in-process MCP server (`fakeMcpServer`): JSON and SSE answers, session id and protocol header, session reuse and re-initialize after a 404 (a failed re-open still means not executed), a per-call time limit, version negotiation, pagination, `isError`, JSON-RPC errors, HTTP statuses (transient / permanent / not executed), malformed answers, byte limit, time-out and abort, unsafe endpoints and redirects, the key never logged |
 | `suno-mcp-inspect_test.ts` | the inspect tool lists every tool and calls none; the key is never printed, even when echoed; unsafe URLs send nothing |
+| `api-free-trial_test.ts` | (15.13) the free creation: no RevenueCat call while one is left; `PLUS_REQUIRED` after it; the order dry run → provider → RevenueCat → reservation with `p_plus`; the free creation taken between dry run and reservation (one lookup); an older database without `free_remaining` fails closed; replays never ask |
 | `plus_test.ts` | cached (no fetch), limited, active, lifetime (null expiry), expired, absent, promotional-only refused and accepted with `plus_counts_promotional`, 404, 500, time-out, key missing; the upper-cased id is used |
 | `provider-fake_test.ts` | every scenario of 6.6 against an injected clock; two jobs submitted in the same millisecond get different ids; the WAV is valid by `source-audio.ts`'s own reader |
 | `provider-suno_test.ts` | (1.0.3, 15.10) against an in-process fake Suno with the real result shapes (JSON text blocks, no session id) and argument schemas (`suno-mcp-tools.fixture.json`): the pipeline of 6.7 step by step; the upload link used only on a listed host and without the token; costless failures `not_accepted`; the cover error mapping; a lost answer recovered with the same idempotency key (one charge); a retry after a refusal with a new key; publish (`publish_pending`, 409, quota) and unpublish; playlist failures and find-or-create; SUNO_API_KEY wins over the sign-in; a 401 refreshes once; no secret in errors |
@@ -3441,7 +3490,8 @@ function, secret or Suno call was touched.
    `provider = 'fake'` for the length of the review, or a screen recording of the rehearsal of
    step 6 attached to the notes (then nothing is switched). A review account in `tester_ids`
    bypasses `enabled` and any pause, but not the limits: it can make `monthly_allowance`
-   (default 3) AI songs a month, at most `hourly_attempts` (6) reservations an hour, and its
+   (default 5; 3 before 20261207000200) AI songs a month (while `requires_plus` is true, only
+   its free creation without a sandbox HandStrudel+ subscription), at most `hourly_attempts` (6) reservations an hour, and its
    jobs take places in the public `daily_global_cap`. Raise `monthly_allowance` for the length
    of the review if the reviewer may need more, and put them back afterwards. Answer the age-rating
    questionnaires and review the privacy labels (9.4). After approval remove the review account
@@ -3456,8 +3506,20 @@ function, secret or Suno call was touched.
     real price; `generation_timeout_minutes` from the real latency. **Review and extend the
     block list** (slurs, names Suno wants filtered). **Decide vocals** only after Suno's answer
     on lyric moderation and the adversarial rehearsal of 8.4. **Set `requires_plus = true`
-    only with Suno's written yes** to a paid subscription (question 14), and then fix
-    `plus_note` to the approved wording. Update the store forms and, if it mentions the
+    only with Suno's written yes** (question 14) that AI songs may be offered as a feature of a
+    paid subscription with one free creation per account, and then fix `plus_note` to the
+    approved wording. The owner decision of 2026-12-07 (15.13) is launched with exactly:
+
+    ```sql
+    update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;
+    ```
+
+    Run it only after every pending migration (including `20261207000200_ai_songs_free_trial.sql`)
+    and then `ai-songs` from 1.0.3 are deployed (6.8 step 1, 15.13).
+
+    Everyone keeps one free AI song for life; after it, HandStrudel+ members make 5 a UTC
+    month; the one-time Pro purchase does not count. Without Suno's written yes keep
+    `requires_plus = false`: AI songs are then free for everyone within the month's allowance. Update the store forms and, if it mentions the
     feature, the listing text (only wording Suno approved).
 12. **Open to a small group first.** Add ten to twenty accounts to `tester_ids` with
     `provider = 'suno'` and `enabled` still false, for several days. Size `daily_global_cap`
@@ -3492,7 +3554,7 @@ unfavourable one.
 | 11 | Do the consumer download limits or any per-download fee apply to API output; may users save and share the file, or only stream it? | `allow_save` and `allow_share` are server switches, on by default, set before switching on |
 | 12 | Rate limits, concurrent jobs, any beta quota, how throttling and "no credit" are signalled? | One job per account, 20 per day, the worker handles one job at a time; "busy" answers are retried three times; "no credit" pauses the feature |
 | 13 | What causes a rejection, are reasons distinguishable, does Suno want a stable per-user identifier, what should be pre-filtered? | One generic rejection message; no user identifier is sent; names, links, imitation phrases and obvious sexual or violent requests are filtered before sending |
-| 14 | May a third-party consumer app offer this through one server-side key; may it sit behind a paid subscription; any revenue share? | Free for signed-in players within the allowance; `requires_plus` exists, is off, and is not to be turned on without a written yes |
+| 14 | May a third-party consumer app offer this through one server-side key; may it sit behind a paid subscription; any revenue share? | Free for signed-in players within the allowance; `requires_plus` (with `free_creations`, one free AI song per account, 15.13) exists, is off, and is not to be turned on without a written yes that covers the subscription and the free creation |
 | 15 | Who owns the output, what licence do app and user get, commercial use or personal only? | "For personal use." and no ownership claim anywhere |
 | 16 | May a result be posted in HandStrudel's public feed, and combined with the take's video? | Not built; follow-up 1 in section 1.2 |
 | 17 | Required or preferred attribution wording or logo; brand guidelines; use of the name in the app, the store listings, screenshots and release notes? | Text label "AI-generated · Made with Suno", changeable on the server; no logo, no store-listing mention until approved |
@@ -3920,12 +3982,82 @@ What Android does with `versions[].playback` (4.5). iOS is to follow the same ru
   and link cases in `SunoEmbedTests` (15.11). The app has no Compose UI test setup
   (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
 
+### 15.13 One free AI song, then HandStrudel+ (1.0.3, `release/1.0.3-ai-free-trial`)
+
+Owner decision of 2026-12-07: AI songs are a HandStrudel+ feature (subscription, RevenueCat
+entitlement `plus_features`; the one-time Pro purchase does not count). Every account gets
+exactly one free AI song for its lifetime; after that creating needs HandStrudel+, whose members
+get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_plus = false`).
+
+- **Migration** `20261207000200_ai_songs_free_trial.sql`:
+  - setting `free_creations` (integer, default 1, 0 to 1000); `monthly_allowance` defaults to 5,
+    and a row still at the old shipped default 3 is moved to 5 (an allowance the owner chose is
+    kept);
+  - `ai_song_jobs.free_trial` (whether the reservation took the free path; for the owner's
+    queries, nothing counts by it);
+  - `ai_song_internal.free_remaining(settings, user)`: 0 unless `requires_plus`; else
+    `max(0, min(free_creations − made, free_creations + failure_slack − sent))` over the account's
+    whole life, with the counting rules of 5.7 (`made`: queued and not failed, deleted ones
+    included; `sent`: `submit_started_at` set, any outcome). So a free creation that failed before
+    or without a song (expired, canceled, invalid file, paused, day full, "nothing started",
+    timeout or provider failure) is given back, but failures that reached the provider are
+    bounded at `1 + failure_slack` tries. An AI song made while a member also counts, so
+    cancelling HandStrudel+ never restores a free creation;
+  - `ai_song_internal.plus_seen(user)`: the newest `ai_song_plus_checks` row of the last day is
+    positive;
+  - `ai_song_reserve` gains `p_plus boolean default false` (old signature dropped, grants to
+    `service_role` only). After every earlier refusal (so after `ALLOWANCE_USED` and
+    `DAILY_CAP`), a dry run answers `free_remaining` too; a real reservation with
+    `requires_plus` on, `p_plus` false and no free creation left raises `PLUS_REQUIRED`. The
+    check runs under the account lock in the inserting transaction (5.6), so concurrent requests
+    cannot both take the one free creation. The monthly allowance applies to the free path too.
+  - `ai_song_status` adds `free_remaining` and `plus_active` to the signed-in answer (19 keys).
+    The signed-out answers keep their exact 4 and 8 keys.
+- **`ai-songs` create** (`api.ts`): RevenueCat is asked only when `requires_plus` and the dry
+  run's `free_remaining` is 0 or missing; a confirmed membership reaches the reservation as
+  `p_plus`. When the real reservation answers `PLUS_REQUIRED` without a lookup (the free
+  creation was taken in between), one lookup and one more reservation.
+- **Contract 1, additive**: the two status keys (4.2), the fixtures `status_signed_in_free_trial`,
+  `status_signed_in_free_used`, `status_signed_in_plus_member` and
+  `error_response_plus_required`; the existing signed-in status fixtures gained
+  `"free_remaining": 0, "plus_active": false` and are otherwise unchanged (their allowance stays
+  3, as an example). Appendix A: 24587 bytes now.
+- **What the apps do** (2.3, 2.5 step 8, 2.7, 2.15, 4.11): with `requires_plus` and
+  `free_remaining > 0` there is no HandStrudel+ page and no PLUS capsule, and the create page
+  says it is the free AI song; with `free_remaining == 0` the HandStrudel+ page (device's
+  purchase state) as before; `PLUS_REQUIRED` from `create` refreshes `status` and shows 2.7.
+  Never gate on `plus_active`.
+- **Testers** (`tester_ids`) behave as before: they bypass the switch and pauses, not the
+  limits, and so not the HandStrudel+ rule either (their free creation, then a membership).
+- **Tests**: `supabase/tests/database/ai_songs_free_trial.test.sql` (settings and defaults,
+  privileges, the free creation used once, given back by failures that made nothing, the
+  try bound, two reservations for one free creation, members' 5 a month, no return when
+  HandStrudel+ ends, `free_creations` 0 and 2, signed-out shapes, testers, `plus_active`,
+  replays); concurrency scenario E (six simultaneous requests, one free creation: exactly one
+  queued, the next refused `PLUS_REQUIRED`); `api-free-trial_test.ts`; contract cases.
+- **Deploy order**: apply all pending migrations, including
+  `20261207000200_ai_songs_free_trial.sql`, before deploying `ai-songs` (6.8 step 1). A new
+  `ai-songs` against an old database fails every create (no `ai_song_reserve` with `p_plus`); an
+  old `ai-songs` against a new database with `requires_plus` on refuses members who have used
+  their free creation. Run the launch statement only once `ai-songs` from this tree is deployed.
+- **Signed out**: `free_remaining` and `plus_active` are missing from both signed-out answers (and
+  from servers before 20261207000200); the apps read them as 0 and false (4.2).
+- **Owner**: launch with the statement of section 13 step 11 (also 6.8 step 5), only with
+  Suno's written yes, and only after the deploy order above. How many creations took the free
+  path:
+  `select count(*) from public.ai_song_jobs where free_trial and uploaded_at is not null and status in ('queued', 'generating', 'ready');`
+  `free_trial` means "reserved on the free path" (`free_remaining > 0`, so RevenueCat was not
+  asked), not "made by a non-member": a HandStrudel+ member's first AI song also takes the free
+  path and is counted here, and such a member's `plus_active` stays false until a later create
+  looks the membership up. Entitlements are unaffected; only these counts and the display are.
+
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
 One example of every request and response of section 4, one per line. The file is the text of
 the block below followed by a single newline (LF line endings, UTF-8, no byte-order mark):
-18310 bytes, SHA-256
-`980ca19e002193dc5330e44e2ee942f7095674585144359a5d80e19b7af167b1`.
+24587 bytes, SHA-256
+`4a0425e20dce58d3919527da8c7b15a2b077c6363de6175d599bec944f192ba2` (since 15.13; 18310 bytes
+before).
 Whoever adds the file copies it exactly and checks the hash (`contract_test.ts` does it on the
 backend); the backend, iOS and Android tests all read this one file. The storage addresses in
 it are made-up examples of HandStrudel's own storage. The Suno addresses are the public terms
@@ -3938,10 +4070,13 @@ describes Suno's API.
 "contract": 1,
 "status_signed_out_unavailable": {"contract": 1, "available": false, "signed_in": false, "library": false},
 "status_signed_out_available": {"contract": 1, "available": true, "signed_in": false, "library": false, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}},
-"status_signed_in_first_use": {"contract": 1, "available": true, "signed_in": true, "library": false, "requires_plus": false, "consent": {"version": 1, "accepted": false, "accepted_at": null, "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 0, "remaining": 3, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
-"status_signed_in": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 1, "remaining": 2, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
-"status_signed_in_making": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 2, "remaining": 1, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "source_id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "created_at": "2026-12-10T18:04:00.000Z"}, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
-"status_signed_in_off_with_library": {"contract": 1, "available": false, "signed_in": true, "library": true, "requires_plus": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 1, "remaining": 2, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_first_use": {"contract": 1, "available": true, "signed_in": true, "library": false, "requires_plus": false, "free_remaining": 0, "plus_active": false, "consent": {"version": 1, "accepted": false, "accepted_at": null, "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 0, "remaining": 3, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": false, "free_remaining": 0, "plus_active": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 1, "remaining": 2, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_making": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": false, "free_remaining": 0, "plus_active": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 2, "remaining": 1, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": {"id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "source_id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "created_at": "2026-12-10T18:04:00.000Z"}, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_off_with_library": {"contract": 1, "available": false, "signed_in": true, "library": true, "requires_plus": false, "free_remaining": 0, "plus_active": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 3, "used": 1, "remaining": 2, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_free_trial": {"contract": 1, "available": true, "signed_in": true, "library": false, "requires_plus": true, "free_remaining": 1, "plus_active": false, "consent": {"version": 1, "accepted": false, "accepted_at": null, "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 5, "used": 0, "remaining": 5, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_free_used": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": true, "free_remaining": 0, "plus_active": false, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 5, "used": 1, "remaining": 4, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
+"status_signed_in_plus_member": {"contract": 1, "available": true, "signed_in": true, "library": true, "requires_plus": true, "free_remaining": 0, "plus_active": true, "consent": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z", "title": "Before you make an AI song", "body": ["AI songs are made by Suno, a separate company that makes music with AI.", "Second paragraph."], "agree": "I'm 18 or older. Send my takes to Suno", "links": [{"label": "Suno Terms of Service", "url": "https://suno.com/terms-of-service"}, {"label": "HandStrudel Privacy Policy", "url": "https://handstrudel.com/privacy"}]}, "allowance": {"limit": 5, "used": 3, "remaining": 2, "resets_at": "2027-01-01T00:00:00.000Z"}, "daily_capacity": "open", "daily_resets_at": "2026-12-11T00:00:00.000Z", "active_job": null, "vocals": false, "save": true, "share": true, "source": {"format": "wav", "content_type": "audio/wav", "min_seconds": 6, "max_seconds": 60, "max_bytes": 12582912}, "style": {"text_min": 3, "text_max": 120, "presets": [{"id": "lofi", "label": "Lo-fi"}, {"id": "pop", "label": "Pop"}]}, "copy": {"label": "AI-generated · Made with Suno", "share_text": "AI-generated song made with HandStrudel and Suno.", "file_suffix": "Made with Suno", "button_note": "AI-generated with Suno", "send_note": "Sends this take's sound to Suno.", "create_note": "Suno makes a new AI version inspired by your take. It can sound different from what you played. It usually takes a few minutes and comes back as one or two versions.", "vocals_note": "Off makes an instrumental. On, the AI version can include sung vocals.", "waiting_note": "Suno is working on it. This usually takes a few minutes.", "rights_note": "For personal use. AI songs are generated by Suno and can differ from what you played.", "plus_note": "Make up to {limit} AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro."}, "poll_seconds": 5},
 "accept_terms_request": {"p_version": 1, "p_platform": "ios"},
 "accept_terms_response": {"version": 1, "accepted": true, "accepted_at": "2026-12-10T18:03:11.000Z"},
 "create_request": {"v": 1, "action": "create", "request_id": "7f1e2d3c-4b5a-4c6d-8e9f-0a1b2c3d4e5f", "platform": "ios", "build": 44, "region": "US", "style": {"preset": "lofi"}, "instrumental": true, "source": {"kind": "draft", "id": "5d2c7a52-58a0-4f8d-b5f3-2b0d1f6c9e10", "format": "wav", "bytes": 7497644, "seconds": 42.5}},
@@ -3964,6 +4099,7 @@ describes Suno's API.
 "report_request": {"v": 1, "action": "report", "id": "0b6f0c1e-6a55-4d0e-9a53-0e3f0a3f2c11", "version": 1, "reason": "offensive", "note": null},
 "report_response": {"reported": true},
 "error_response": {"error": "You've made your AI songs for this month.", "code": "ALLOWANCE_USED"},
+"error_response_plus_required": {"error": "AI songs need HandStrudel+.", "code": "PLUS_REQUIRED"},
 "push_ready": {"kind": "ai_song_ready", "title": "Your AI song is ready", "body": "Tap to listen to the versions made from your take.", "link": "handstrudel://ai-songs"},
 "push_failed": {"kind": "ai_song_failed", "title": "Your AI song didn't work", "body": "Tap to see what happened.", "link": "handstrudel://ai-songs"}
 }

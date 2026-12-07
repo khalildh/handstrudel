@@ -118,11 +118,11 @@ export function privateStorage(): AISongStorage {
 
 function apiDb(call: Rpc): ApiDb {
   return {
-    reserve: (a, dryRun) => call<ReserveAnswer>("ai_song_reserve", {
+    reserve: (a, dryRun, plus) => call<ReserveAnswer>("ai_song_reserve", {
       p_user: a.user, p_request: a.request, p_platform: a.platform, p_build: a.build, p_contract: a.contract,
       p_region: a.region, p_preset: a.preset, p_text: a.text, p_instrumental: a.instrumental,
       p_source_kind: a.sourceKind, p_source_id: a.sourceId, p_format: a.format, p_bytes: a.bytes,
-      p_seconds: a.seconds, p_dry_run: dryRun,
+      p_seconds: a.seconds, p_dry_run: dryRun, p_plus: plus ?? false,
     }),
     markUploaded: (user, job, valid, seconds) =>
       call("ai_song_mark_uploaded", { p_user: user, p_job: job, p_valid: valid, p_seconds: seconds }),
