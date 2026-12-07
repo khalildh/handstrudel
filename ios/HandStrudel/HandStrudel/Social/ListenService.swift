@@ -51,15 +51,15 @@ enum ListenText {
     static let settingsRow = "Listen"
     static let settingsTitle = "Listen"
     static let settingsToggle = "Include my posts in Listen"
-    static let settingsFooter = "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included."
+    static let settingsFooter = "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
     static let saveFailed = "Couldn't save. Try again."
-    // App strings reused in Listen (not in the contract).
-    static let settingsSignedOut = "Sign in to choose whether your posts are in Listen."
     /// The one-time notice that a creator's posts are in Listen (`ListenIncludedNotice`).
     static let includedNoticeTitle = "Your posts are in Listen"
     static let includedNoticeBody = "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu."
     static let includedNoticeSettings = "Settings"
     static let includedNoticeOK = "OK"
+    // App strings reused in Listen (not in the contract).
+    static let settingsSignedOut = "Sign in to choose whether your posts are in Listen."
     static let followSignInReason = "Sign in to follow this creator."
 
     /// Every string by its contract id, for the contract test.
@@ -83,6 +83,8 @@ enum ListenText {
         "settings_row": settingsRow, "settings_title": settingsTitle, "settings_toggle": settingsToggle,
         "settings_footer": settingsFooter,
         "save_failed": saveFailed,
+        "notice_title": includedNoticeTitle, "notice_body": includedNoticeBody,
+        "notice_settings": includedNoticeSettings, "notice_ok": includedNoticeOK,
     ]
 
     /// "Now playing <title> by @username", announced on a track change made with VoiceOver.
@@ -291,7 +293,7 @@ protocol ListenServicing: AnyObject {
     func hasAnyFollows(user: UUID) async -> Bool?
     /// The account setting; no `listen_preferences` row means included (true).
     func includePosts(user: UUID) async throws -> Bool
-    /// Whether the user has at least one public post; nil when the probe failed.
+    /// Whether the user owns at least one post; nil when the probe failed.
     func hasAnyPosts(user: UUID) async -> Bool?
     func setIncludePosts(_ include: Bool) async throws
     func postState(video: UUID) async throws -> ListenPostState
@@ -334,9 +336,11 @@ final class ListenLiveService: ListenServicing {
     }
 
     func hasAnyPosts(user: UUID) async -> Bool? {
-        guard let count = try? await supabase.from("feed_videos").select("id", head: true, count: .exact)
-            .eq("user_id", value: user).execute().count else { return nil }
-        return count > 0
+        // docs/listen.md 3.2: any post the user owns, as a limit-1 select on `videos`.
+        struct Row: Decodable { let id: UUID }
+        guard let rows: [Row] = try? await supabase.from("videos").select("id")
+            .eq("user_id", value: user).limit(1).execute().value else { return nil }
+        return !rows.isEmpty
     }
 
     func setIncludePosts(_ include: Bool) async throws {

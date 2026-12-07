@@ -703,7 +703,7 @@ final class ListenTests: XCTestCase {
     func testOptOutCopy() {
         XCTAssertEqual(ListenText.settingsToggle, "Include my posts in Listen")
         XCTAssertEqual(ListenText.settingsFooter,
-                       "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included.")
+                       "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.")
         XCTAssertEqual(ListenText.emptyBody, "Posts show up here as people share them.")
         XCTAssertEqual(ListenText.postAccountOff, "Your posts aren't in Listen. Turn it on in Settings → Listen.")
         XCTAssertEqual(ListenText.includedNoticeTitle, "Your posts are in Listen")
@@ -717,6 +717,30 @@ final class ListenTests: XCTestCase {
     }
 
     // MARK: One-time notice
+
+    func testIncludedNoticeMatchesTheContractCases() throws {
+        let consent = try XCTUnwrap(contract()["consent"] as? [String: Any])
+        XCTAssertEqual(consent["account_no_row"] as? Bool, true)
+        let cases = try XCTUnwrap(contract()["notice_cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for c in cases {
+            let id = c["id"] as? String ?? "?"
+            let got = try ListenIncludedNotice.decide(enabled: XCTUnwrap(c["enabled"] as? Bool),
+                                                      signedIn: XCTUnwrap(c["signed_in"] as? Bool),
+                                                      hasPosts: XCTUnwrap(c["has_posts"] as? Bool),
+                                                      shownForUser: XCTUnwrap(c["shown_for_user"] as? Bool),
+                                                      capturing: XCTUnwrap(c["capturing"] as? Bool))
+            let expected = try XCTUnwrap(c["expect_show"] as? Bool)
+            XCTAssertEqual(got, expected, id)
+        }
+        let notice = try XCTUnwrap(contract()["notice"] as? [String: Any])
+        let strings = try XCTUnwrap(contract()["strings"] as? [String: String])
+        for key in try XCTUnwrap(notice["strings"] as? [String]) {
+            XCTAssertEqual(ListenText.all[key], strings[key], key)
+        }
+        XCTAssertFalse(ListenIncludedNotice.shouldShow(enabled: true, user: UUID(), hasPosts: true, capturing: true,
+                                                       defaults: defaults), "never over capture")
+    }
 
     func testIncludedNoticeRule() {
         let me = UUID()

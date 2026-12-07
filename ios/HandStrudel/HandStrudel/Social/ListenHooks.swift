@@ -268,10 +268,17 @@ enum ListenIncludedNotice {
         defaults.set(true, forKey: defaultsKey(for: user))
     }
 
-    /// The rule: Listen on, signed in, at least one post (a failed probe is not "yes"), not shown yet.
-    static func shouldShow(enabled: Bool, user: UUID?, hasPosts: Bool?, defaults: UserDefaults = .standard) -> Bool {
-        guard enabled, let user, hasPosts == true else { return false }
-        return !wasShown(to: user, defaults: defaults)
+    /// The rule (docs/listen.md 3.2, contract `notice_cases`): Listen on, signed in, at least one post,
+    /// not shown to this user yet, and not capturing.
+    static func decide(enabled: Bool, signedIn: Bool, hasPosts: Bool, shownForUser: Bool, capturing: Bool) -> Bool {
+        enabled && signedIn && hasPosts && !shownForUser && !capturing
+    }
+
+    /// `decide` with this device's memory; a failed probe (`hasPosts == nil`) is not "yes".
+    static func shouldShow(enabled: Bool, user: UUID?, hasPosts: Bool?, capturing: Bool = false,
+                           defaults: UserDefaults = .standard) -> Bool {
+        decide(enabled: enabled, signedIn: user != nil, hasPosts: hasPosts == true,
+               shownForUser: user.map { wasShown(to: $0, defaults: defaults) } ?? false, capturing: capturing)
     }
 
     /// Asks the server about posts only when the notice could still show. When it returns true the
