@@ -24,11 +24,27 @@
   "consent": {
     "account_table": "listen_preferences",
     "account_column": "include_posts",
-    "account_default": false,
+    "account_default": true,
     "post_column": "listen_excluded",
     "post_default": false,
-    "track_when": "include_posts and not listen_excluded and not is_play_along"
+    "account_no_row": true,
+    "track_when": "coalesce(include_posts, true) and not listen_excluded and not is_play_along"
   },
+  "notice": {
+    "show_when": "listen.enabled and signed_in and has_posts and not shown_for_user and not capturing",
+    "remember": "per signed-in user id, on the device (UserDefaults / SharedPreferences); set when the notice is shown",
+    "moment": "a calm moment such as the feed or home appearing; never over capture or recording; never blocks launch",
+    "strings": ["notice_title", "notice_body", "notice_settings", "notice_ok"],
+    "settings_opens": "the Listen settings screen"
+  },
+  "notice_cases": [
+    { "id": "shows_once", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": false, "expect_show": true },
+    { "id": "already_shown", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": true, "capturing": false, "expect_show": false },
+    { "id": "switch_off", "enabled": false, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "signed_out", "enabled": true, "signed_in": false, "has_posts": false, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "no_posts", "enabled": true, "signed_in": true, "has_posts": false, "shown_for_user": false, "capturing": false, "expect_show": false },
+    { "id": "capturing_waits", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": true, "expect_show": false }
+  ],
   "visibility_cases": [
     { "id": "public_opted_in_included", "expect_listed": true },
     { "id": "creator_not_opted_in_excluded", "expect_listed": false },
@@ -98,7 +114,7 @@
     "open_button_label": "Listen", "title": "Listen", "close": "Close",
     "mode_top": "Top", "mode_latest": "Latest", "mode_following": "Following",
     "fallback_title": "Performance", "no_sound": "No sound",
-    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here when their creators include them in Listen.",
+    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here as people share them.",
     "empty_top_title": "Nothing in Top this month", "see_latest": "See Latest",
     "following_none_body": "Follow creators to hear their new posts here.",
     "empty_following_title": "No tracks from people you follow yet", "browse_top": "Browse Top",
@@ -110,9 +126,12 @@
     "play": "Play", "pause": "Pause", "next": "Next track", "previous": "Previous track", "open_player_hint": "Opens the player",
     "view_post": "View post", "like": "Like", "unlike": "Unlike", "play_tracks": "Play tracks",
     "post_menu_item": "Listen", "post_toggle": "Include this post in Listen",
-    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen.",
+    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen. Turn it on in Settings → Listen.",
     "settings_row": "Listen", "settings_title": "Listen", "settings_toggle": "Include my posts in Listen",
-    "settings_footer": "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
-    "save_failed": "Couldn't save. Try again."
+    "settings_footer": "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
+    "save_failed": "Couldn't save. Try again.",
+    "notice_title": "Your posts are in Listen",
+    "notice_body": "Listen plays the audio from public posts. You can turn this off for all your posts in Settings → Listen, or for one post from its menu.",
+    "notice_settings": "Settings", "notice_ok": "OK"
   }
 }

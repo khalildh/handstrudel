@@ -7,13 +7,20 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -24,11 +31,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.handstrudel.BuildConfig
+import com.handstrudel.app.SharedPrefsStore
 import com.handstrudel.remote.RemoteKeys
 import com.handstrudel.remote.RemoteValues
 import com.handstrudel.social.SocialServices
 import com.handstrudel.social.listen.ListenController
 import com.handstrudel.social.listen.ListenGates
+import com.handstrudel.social.listen.ListenIncludedNotice
 import com.handstrudel.social.listen.ListenPlayer
 import com.handstrudel.social.listen.ListenRoute
 import com.handstrudel.social.listen.ListenStrings
@@ -38,13 +47,17 @@ import com.handstrudel.ui.listen.ListenPostSheet
 import com.handstrudel.ui.listen.ListenScreen
 import com.handstrudel.ui.listen.ListenSettingsScreen
 import com.handstrudel.ui.social.ProfileActionButton
+import com.handstrudel.ui.social.SocialMaterialTheme
+import com.handstrudel.ui.social.rememberSocial
 import com.handstrudel.ui.social.feed.PerformanceStart
+import kotlinx.coroutines.delay
 import java.util.UUID
 
 /**
  * Listen's hooks (docs/listen.md 3.6, 8). Every call site is one line; nothing here shows
  * unless remote config turns it on:
  * - `listen.enabled`: [HeaderIcon], [OptionsItem], [PlayTracksButton] and [Host].
+ * - `listen.enabled`: [IncludedNotice] (the one-time "Your posts are in Listen").
  * - `listen.creator_controls || listen.enabled`: [SettingsRow], [SettingsSheet], the post item
  *   ([postAction]) and [PostSheet].
  *
@@ -167,4 +180,49 @@ object ListenSlots {
     /** The per-post sheet ("Include this post in Listen"). */
     @Composable
     fun PostSheet(video: UUID, onDismiss: () -> Unit) = ListenPostSheet(video, onDismiss)
+
+    /**
+     * The one-time "Your posts are in Listen" notice ([ListenIncludedNotice], contract `notice`):
+     * only with `listen.enabled`, signed in, with at least one public post, once per user id on
+     * this device. It waits while [calm] is false (a sheet open, capture or recording, the screen
+     * hidden) and a moment after it turns true, so it never blocks launch. "Settings" calls
+     * [onOpenSettings], which opens the Listen settings screen.
+     */
+    @Composable
+    fun IncludedNotice(calm: Boolean, onOpenSettings: () -> Unit) {
+        val on = enabled()
+        val social = rememberSocial() ?: return
+        val context = LocalContext.current
+        val user by social.auth.userId.collectAsState()
+        val store = remember(context) { SharedPrefsStore(context.applicationContext) }
+        val service = remember(social) { LiveListenService(social.rest, BuildConfig.VERSION_NAME) }
+        var showing by remember { mutableStateOf(false) }
+        val calmNow by rememberUpdatedState(calm)
+        LaunchedEffect(on, user, calm) {
+            val viewer = user
+            if (!on || viewer == null || !calm || showing || ListenIncludedNotice.wasShown(store, viewer)) return@LaunchedEffect
+            // Let the screen settle first; a change of any key cancels this.
+            delay(NOTICE_DELAY_MS)
+            if (ListenIncludedNotice.check(
+                    enabled = on, user = viewer, capturing = !calm, store = store,
+                    hasPosts = { service.hasAnyPosts(it) },
+                    stillCalm = { calmNow && social.auth.userId.value == viewer },
+                )
+            ) showing = true
+        }
+        if (!showing) return
+        SocialMaterialTheme {
+            AlertDialog(
+                onDismissRequest = { showing = false },
+                title = { Text(ListenStrings.NOTICE_TITLE) },
+                text = { Text(ListenStrings.NOTICE_BODY) },
+                dismissButton = {
+                    TextButton(onClick = { showing = false; onOpenSettings() }) { Text(ListenStrings.NOTICE_SETTINGS) }
+                },
+                confirmButton = { TextButton(onClick = { showing = false }) { Text(ListenStrings.NOTICE_OK) } },
+            )
+        }
+    }
+
+    private const val NOTICE_DELAY_MS = 2_000L
 }

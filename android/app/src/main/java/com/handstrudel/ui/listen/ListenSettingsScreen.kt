@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.BuildConfig
+import com.handstrudel.social.listen.ListenConsent
 import com.handstrudel.social.listen.ListenStrings
 import com.handstrudel.social.listen.ListenTags
 import com.handstrudel.social.listen.LiveListenService
@@ -43,7 +44,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Account → Listen (spec 3.2), on the `NotificationSettingsScreen` template: "Include my posts in
- * Listen", disabled until loaded; a failed load or save shows an alert and the toggle reverts.
+ * Listen" (on by default: Listen is opt-out), disabled until loaded; a failed load or save shows an alert and the toggle reverts.
  */
 @Composable
 internal fun ListenSettingsScreen(onDismiss: () -> Unit) {
@@ -56,7 +57,7 @@ internal fun ListenSettingsScreen(onDismiss: () -> Unit) {
     val light = iosLight()
     val service = remember { LiveListenService(social.rest, BuildConfig.VERSION_NAME) }
     val userId by social.auth.userId.collectAsState()
-    var include by remember { mutableStateOf(false) }
+    var include by remember { mutableStateOf(ListenConsent.ACCOUNT_DEFAULT) }
     var loaded by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }

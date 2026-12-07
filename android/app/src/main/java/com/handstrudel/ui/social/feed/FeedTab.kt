@@ -197,6 +197,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     // docs/listen.md: Listen covers the feed while open; the owner post sheet.
     val listenOpen by com.handstrudel.social.listen.ListenController.isOpen.collectAsState()
     var listenPost by remember { mutableStateOf<UUID?>(null) }
+    var listenSettings by remember { mutableStateOf(false) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var showsFullscreenControls by remember { mutableStateOf(true) }
     var headerHeight by remember { mutableStateOf(100.dp) }
@@ -207,7 +208,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     val allowsFeedPlayback = isActive && resumed && commenting == null && !showActivity && creatorVideo == null &&
         sourceVideo == null && soundVideo == null && instrumentVideo == null && remixVideo == null && !showSaved && !showSearch &&
         openChallenge == null && !showSignIn && reporting == null && deleting == null && confirmingAudioPermission == null && !preparingAudio &&
-        !listenOpen && listenPost == null
+        !listenOpen && listenPost == null && !listenSettings
     val selectedVideo = videos.getOrNull(current)
     val engagementTarget = if (allowsFeedPlayback && !isFullscreen) selectedVideo?.id else null
 
@@ -584,6 +585,10 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     // ---- Sheets ------------------------------------------------------------------------
     ListenSlots.Host(ListenSlots.FEED_HOST, onStart = ::startPerformance)
     listenPost?.let { id -> ListenSlots.PostSheet(id, onDismiss = { listenPost = null }) }
+    // The one-time "Your posts are in Listen": only while the feed is the calm, visible tab
+    // (no session, capture or recording: [isActive]; no sheet open; not fullscreen playback).
+    ListenSlots.IncludedNotice(calm = allowsFeedPlayback && !sessionRunning && !isFullscreen, onOpenSettings = { listenSettings = true })
+    if (listenSettings) ListenSlots.SettingsSheet(onDismiss = { listenSettings = false })
     if (showSignIn) SignInSheet(onDismiss = {
         showSignIn = false
         val video = pendingBookmark
