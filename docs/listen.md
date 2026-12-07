@@ -195,6 +195,7 @@ Sections 3.4 and 3.6 give the mechanism.
 ### 3.2 Creator controls (both platforms; visible when `creator_controls || enabled`)
 
 **Account settings.** A "Listen" row in the profile gear menu (iOS `ProfileView` menu, Android `AccountSettings` `AccountSheet.LISTEN`).
+- Signed out, iOS still shows the row and the sheet asks the user to sign in. Android shows the row only when signed in, because it has no signed-out Listen settings state in 1.0.3. Both hide it while both switches are off.
 - It opens a settings screen built on the `NotificationSettingsView` / `NotificationSettingsScreen` template. The toggle is disabled until loaded, and errors show an alert.
 - **Toggle** "Include my posts in Listen". Default off. Turning it on or off upserts `listen_preferences` with `{include_posts}` only.
 - Footer: "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."

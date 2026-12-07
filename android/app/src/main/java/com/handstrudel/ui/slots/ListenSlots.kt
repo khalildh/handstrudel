@@ -28,6 +28,7 @@ import com.handstrudel.remote.RemoteKeys
 import com.handstrudel.remote.RemoteValues
 import com.handstrudel.social.SocialServices
 import com.handstrudel.social.listen.ListenController
+import com.handstrudel.social.listen.ListenGates
 import com.handstrudel.social.listen.ListenPlayer
 import com.handstrudel.social.listen.ListenRoute
 import com.handstrudel.social.listen.ListenStrings
@@ -60,18 +61,22 @@ object ListenSlots {
 
     /** Whether the listening surface is on (remote `listen.enabled`, or the debug force). */
     @Composable
-    fun enabled(): Boolean = values().listenEnabled || forced(LocalContext.current)
+    fun enabled(): Boolean = ListenGates.entryPoints(values(), forced(LocalContext.current))
 
     /** Whether the creator controls show (`listen.creator_controls || listen.enabled`, or the debug force). */
     @Composable
-    fun creatorControls(): Boolean = values().listenCreatorControls || forced(LocalContext.current)
+    fun creatorControls(): Boolean = ListenGates.creatorControls(values(), forced(LocalContext.current))
 
     private fun forced(context: Context): Boolean = BuildConfig.DEBUG && runCatching {
         context.getSharedPreferences("listen_debug", Context.MODE_PRIVATE).getBoolean("forceListen", false)
     }.getOrDefault(false)
 
-    /** Opens Listen in host [hostKey] (or pushes [route] onto the open one). */
+    /**
+     * Opens Listen in host [hostKey] (or pushes [route] onto the open one). Re-checks the switch
+     * (iOS `ListenPresence.open` guards `isEnabled()`), so a stale entry point can't open it.
+     */
     fun open(context: Context, hostKey: String, route: ListenRoute = ListenRoute.Home) {
+        if (!ListenGates.entryPoints(RemoteKeys.current, forced(context))) return
         val social = SocialServices.getOrNull(context) ?: return
         val app = context.applicationContext
         ListenController.service = LiveListenService(social.rest, BuildConfig.VERSION_NAME)
@@ -134,10 +139,14 @@ object ListenSlots {
         ListenScreen(onStart = onStart)
     }
 
-    /** Account gear menu row (`listen-settings-row`), signed in only. */
+    /**
+     * Account gear menu row (`listen-settings-row`), signed in only. iOS also shows it signed
+     * out and asks to sign in from the sheet; Android has no signed-out Listen settings state in
+     * 1.0.3, so it hides the row instead (docs/listen.md 3.2).
+     */
     @Composable
     fun SettingsRow(signedIn: Boolean, onOpen: () -> Unit) {
-        if (!signedIn || !creatorControls()) return
+        if (!ListenGates.settingsRow(values(), signedIn, forced(LocalContext.current))) return
         DropdownMenuItem(
             text = { Text(ListenStrings.SETTINGS_ROW) },
             trailingIcon = { Icon(Icons.Outlined.Headphones, null) },
@@ -153,7 +162,7 @@ object ListenSlots {
     /** The owner post menu's "Listen" action, or null when the item should not show. */
     @Composable
     fun postAction(isMine: Boolean, action: () -> Unit): (() -> Unit)? =
-        if (isMine && creatorControls()) action else null
+        if (ListenGates.postItem(values(), isMine, forced(LocalContext.current))) action else null
 
     /** The per-post sheet ("Include this post in Listen"). */
     @Composable
