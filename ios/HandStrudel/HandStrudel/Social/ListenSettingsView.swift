@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Account settings → Listen (docs/listen.md 3.2): "Include my posts in Listen", off until the
-/// creator turns it on. Built like `NotificationSettingsView`.
+/// Account settings → Listen (docs/listen.md 3.2): "Include my posts in Listen", on until the
+/// creator turns it off (no `listen_preferences` row means included). Built like `NotificationSettingsView`.
 struct ListenSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var auth: AuthManager
@@ -22,7 +22,8 @@ struct ListenSettingsForm: View {
     let service: ListenServicing
     /// Called after the setting was saved.
     var onChange: ((Bool) -> Void)? = nil
-    @State private var include = false
+    /// Included by default: a creator with no saved setting is in Listen.
+    @State private var include = true
     @State private var loaded = false
     @State private var alert: String?
     @State private var saveTask: Task<Void, Never>?

@@ -24,7 +24,7 @@
   "consent": {
     "account_table": "listen_preferences",
     "account_column": "include_posts",
-    "account_default": false,
+    "account_default": true,
     "post_column": "listen_excluded",
     "post_default": false,
     "track_when": "include_posts and not listen_excluded and not is_play_along"
@@ -98,7 +98,7 @@
     "open_button_label": "Listen", "title": "Listen", "close": "Close",
     "mode_top": "Top", "mode_latest": "Latest", "mode_following": "Following",
     "fallback_title": "Performance", "no_sound": "No sound",
-    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here when their creators include them in Listen.",
+    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here as people share them.",
     "empty_top_title": "Nothing in Top this month", "see_latest": "See Latest",
     "following_none_body": "Follow creators to hear their new posts here.",
     "empty_following_title": "No tracks from people you follow yet", "browse_top": "Browse Top",
@@ -110,9 +110,9 @@
     "play": "Play", "pause": "Pause", "next": "Next track", "previous": "Previous track", "open_player_hint": "Opens the player",
     "view_post": "View post", "like": "Like", "unlike": "Unlike", "play_tracks": "Play tracks",
     "post_menu_item": "Listen", "post_toggle": "Include this post in Listen",
-    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen.",
+    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen. Turn it on in Settings → Listen.",
     "settings_row": "Listen", "settings_title": "Listen", "settings_toggle": "Include my posts in Listen",
-    "settings_footer": "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
+    "settings_footer": "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included.",
     "save_failed": "Couldn't save. Try again."
   }
 }

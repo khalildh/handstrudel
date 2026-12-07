@@ -247,3 +247,99 @@ struct ListenSettingsRow: View {
         }
     }
 }
+
+// MARK: - One-time "Your posts are in Listen" notice
+
+/// Creators are in Listen by default, so each signed-in creator with at least one public post
+/// is told once, on this device, the first time Listen is on for them. Remembered per user id.
+@MainActor
+enum ListenIncludedNotice {
+    static let defaultsKeyPrefix = "listenIncludedNoticeShown."
+
+    static func defaultsKey(for user: UUID) -> String {
+        defaultsKeyPrefix + user.uuidString.lowercased()
+    }
+
+    static func wasShown(to user: UUID, defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: defaultsKey(for: user))
+    }
+
+    static func markShown(to user: UUID, defaults: UserDefaults = .standard) {
+        defaults.set(true, forKey: defaultsKey(for: user))
+    }
+
+    /// The rule: Listen on, signed in, at least one post (a failed probe is not "yes"), not shown yet.
+    static func shouldShow(enabled: Bool, user: UUID?, hasPosts: Bool?, defaults: UserDefaults = .standard) -> Bool {
+        guard enabled, let user, hasPosts == true else { return false }
+        return !wasShown(to: user, defaults: defaults)
+    }
+
+    /// Asks the server about posts only when the notice could still show. When it returns true the
+    /// notice is marked shown, so the caller must present it right away.
+    static func check(enabled: Bool, user: UUID?, service: ListenServicing,
+                      defaults: UserDefaults = .standard) async -> Bool {
+        guard enabled, let user, !wasShown(to: user, defaults: defaults) else { return false }
+        let hasPosts = await service.hasAnyPosts(user: user)
+        guard !Task.isCancelled, shouldShow(enabled: enabled, user: user, hasPosts: hasPosts, defaults: defaults) else {
+            return false
+        }
+        markShown(to: user, defaults: defaults)
+        return true
+    }
+}
+
+extension View {
+    /// Shows the one-time notice on this screen while `isCalm` (visible, nothing else presented,
+    /// not capturing). "Settings" opens Listen settings through this screen's `listenHost(id: host)`.
+    @MainActor
+    func listenIncludedNotice(host: String, auth: AuthManager, isCalm: Bool) -> some View {
+        modifier(ListenIncludedNoticeModifier(host: host, auth: auth, isCalm: isCalm))
+    }
+}
+
+@MainActor
+struct ListenIncludedNoticeModifier: ViewModifier {
+    private struct Trigger: Equatable {
+        let enabled: Bool
+        let user: UUID?
+        let calm: Bool
+    }
+
+    @ObservedObject var config = RemoteConfig.shared
+    let host: String
+    @ObservedObject var auth: AuthManager
+    let isCalm: Bool
+    @State private var showing = false
+
+    init(host: String, auth: AuthManager, isCalm: Bool) {
+        self.host = host
+        self.auth = auth
+        self.isCalm = isCalm
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Trigger(enabled: config.listenEnabled, user: auth.userId, calm: isCalm)) {
+                guard isCalm, config.listenEnabled, auth.userId != nil, !showing else { return }
+                // Never during launch: let the screen settle first. A change cancels this.
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                guard !Task.isCancelled else { return }
+                if await ListenIncludedNotice.check(enabled: config.listenEnabled, user: auth.userId,
+                                                    service: ListenPresence.shared.service) {
+                    showing = true
+                }
+            }
+            .alert(ListenText.includedNoticeTitle, isPresented: $showing) {
+                Button(ListenText.includedNoticeSettings) {
+                    // Present the settings sheet once the alert has gone.
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 400_000_000)
+                        ListenPresence.shared.openSettings(host: host)
+                    }
+                }
+                Button(ListenText.includedNoticeOK, role: .cancel) {}
+            } message: {
+                Text(ListenText.includedNoticeBody)
+            }
+    }
+}
