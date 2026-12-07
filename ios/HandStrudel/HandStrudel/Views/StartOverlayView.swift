@@ -128,8 +128,14 @@ struct StartOverlayView: View {
 
     /// Under the carousel the rows sit in the lower half of the window: a picker opens above its row, where
     /// it has the height it needs (below it, its navigation bar was pushed out of the popover).
+    /// In the trailing column the lower rows (Scale, Chords) left too little height below them in landscape,
+    /// so the picker opens beside the column, over the hero card, with the window's full height (ipad-10).
     private var pickerArrowEdge: Edge {
-        soundRowsHost == .column ? .bottom : .top
+        switch soundRowsHost {
+        case .column: return .bottom
+        case .trailing: return .trailing
+        case .sheet: return .top
+        }
     }
 
     private func openPicker(_ flag: Binding<Bool>) {
