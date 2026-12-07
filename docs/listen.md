@@ -798,6 +798,7 @@ No Edge Function changes. `functions-tests.yml` is untouched.
 - `Social/ListenPostSheet.swift`
 - `Social/ListenSettingsView.swift`
 - `Social/ListenHooks.swift`: `ListenHooks.headerButton`, `.optionsMenuItem`, `.postMenuItem(video:)`, `.settingsRow`, `.playTracksButton(user:)`, and the `.listenHost` modifier
+- One-time notice (revision 3): `ListenNotice` (decision and per-user key) in `ListenService.swift`, `ListenPresence.considerNotice`, and the `.listenNotice(host:auth:isCalm:)` modifier in `ListenHooks.swift`
 - tests
 
 **One-line hooks.** Each hook is a single call into `ListenHooks`, so a merge conflict is one line. Anchors are given on release/1.0.3 and on ipad/native-social:
@@ -811,6 +812,7 @@ No Edge Function changes. `functions-tests.yml` is untouched.
 | `Social/FeedView.swift` | header button in `feedActions` | ~:485-515 | ~:921 |
 | `Social/FeedView.swift` | options-menu item | near `feed-options` :482 | same menu |
 | `Social/FeedView.swift` | `.listenHost` + `onListenClose` like sync | FeedView body | same |
+| `Social/FeedView.swift` | `.listenNotice(host: "feed", …, isCalm: allowsFeedPlayback …)` (revision 3) | FeedView body | same |
 | `Social/FeedView.swift` | owner item in `FeedActionRail` | near "Delete post" :2348 | moves to `FeedCell.swift` (docs/ipad-native.md §4.2) |
 | `Social/ProfileView.swift` | gear menu row, "Play tracks", own-post menu item (:631), `.listenHost` | | ProfileView rewrite |
 | `HandStrudel.xcodeproj/project.pbxproj` | contiguous blocks | | |

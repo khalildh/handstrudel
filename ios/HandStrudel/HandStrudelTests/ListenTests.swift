@@ -670,16 +670,123 @@ final class ListenTests: XCTestCase {
                        .toggle(included: false))
     }
 
+    func testNoSavedSettingMeansIncluded() async throws {
+        // Opt-out (L4): with no listen_preferences row the account setting reads as on.
+        let service = ListenFixtureService(tracks: [])
+        let include = try await service.includePosts(user: UUID())
+        XCTAssertTrue(include)
+        let consent = try XCTUnwrap(contract()["consent"] as? [String: Any])
+        XCTAssertEqual(consent["account_default"] as? Bool, true)
+        XCTAssertEqual(consent["account_no_row"] as? Bool, true)
+        // So a fresh creator's post sheet shows the per-post toggle, on.
+        XCTAssertEqual(ListenPostSheetState.resolve(post: ListenPostState(excluded: false, isPlayAlong: false), includePosts: include),
+                       .toggle(included: true))
+    }
+
+    // MARK: One-time notice
+
+    func testNoticeCasesFromTheContract() throws {
+        let cases = try XCTUnwrap(contract()["notice_cases"] as? [[String: Any]])
+        XCTAssertFalse(cases.isEmpty)
+        for item in cases {
+            let id = try XCTUnwrap(item["id"] as? String)
+            let enabled = try XCTUnwrap(item["enabled"] as? Bool)
+            let signedIn = try XCTUnwrap(item["signed_in"] as? Bool)
+            let hasPosts = try XCTUnwrap(item["has_posts"] as? Bool)
+            let shown = try XCTUnwrap(item["shown_for_user"] as? Bool)
+            let capturing = try XCTUnwrap(item["capturing"] as? Bool)
+            let expected = try XCTUnwrap(item["expect_show"] as? Bool)
+            let show = ListenNotice.shouldShow(enabled: enabled, signedIn: signedIn, hasPosts: hasPosts,
+                                               shownForUser: shown, capturing: capturing)
+            XCTAssertEqual(show, expected, id)
+        }
+        let notice = try XCTUnwrap(contract()["notice"] as? [String: Any])
+        let strings = try XCTUnwrap(contract()["strings"] as? [String: String])
+        for key in try XCTUnwrap(notice["strings"] as? [String]) {
+            XCTAssertNotNil(ListenText.all[key], key)
+            XCTAssertEqual(ListenText.all[key], strings[key], key)
+        }
+    }
+
+    func testNoticeShowsOncePerUser() async {
+        let service = ListenFixtureService(tracks: [])
+        service.hasPostsValue = true
+        let presence = makePresence(service)
+        let alice = UUID(), bob = UUID()
+
+        await presence.considerNotice(host: "feed", user: alice)
+        XCTAssertEqual(presence.noticeHost, "feed")
+        XCTAssertTrue(ListenNotice.wasShown(user: alice, defaults: defaults))
+        XCTAssertEqual(defaults.bool(forKey: "listen.notice_shown.\(alice.uuidString.lowercased())"), true)
+
+        // Dismissed ("OK"), then the feed appears again: not shown a second time.
+        presence.noticeHost = nil
+        await presence.considerNotice(host: "feed", user: alice)
+        XCTAssertNil(presence.noticeHost)
+
+        // Another account on the same device gets its own notice.
+        await presence.considerNotice(host: "feed", user: bob)
+        XCTAssertEqual(presence.noticeHost, "feed")
+    }
+
+    func testNoticeNeedsListenASignedInUserAndPosts() async {
+        let service = ListenFixtureService(tracks: [])
+        service.hasPostsValue = true
+        let presence = makePresence(service)
+        let user = UUID()
+
+        // Listen off: nothing, and the server is not asked.
+        presence.isEnabled = { false }
+        await presence.considerNotice(host: "feed", user: user)
+        XCTAssertNil(presence.noticeHost)
+        XCTAssertFalse(service.calls.contains("hasPosts"))
+
+        // Signed out: nothing.
+        presence.isEnabled = { true }
+        await presence.considerNotice(host: "feed", user: nil)
+        XCTAssertNil(presence.noticeHost)
+
+        // No posts, or the probe failed: nothing, and it is not remembered, so it can show later.
+        service.hasPostsValue = false
+        await presence.considerNotice(host: "feed", user: user)
+        XCTAssertNil(presence.noticeHost)
+        service.hasPostsValue = nil
+        await presence.considerNotice(host: "feed", user: user)
+        XCTAssertNil(presence.noticeHost)
+        XCTAssertFalse(ListenNotice.wasShown(user: user, defaults: defaults))
+
+        // The first post: shown.
+        service.hasPostsValue = true
+        await presence.considerNotice(host: "feed", user: user)
+        XCTAssertEqual(presence.noticeHost, "feed")
+    }
+
+    func testNoticeSettingsOpensListenSettingsOnTheSameHost() async {
+        let service = ListenFixtureService(tracks: [])
+        service.hasPostsValue = true
+        let presence = makePresence(service)
+        await presence.considerNotice(host: "feed", user: UUID())
+        XCTAssertEqual(presence.noticeHost, "feed")
+        // What the "Settings" button does.
+        presence.noticeHost = nil
+        presence.openSettings(host: "feed")
+        XCTAssertEqual(presence.settingsHost, "feed")
+        XCTAssertEqual(ListenText.noticeSettings, "Settings")
+        XCTAssertEqual(ListenText.noticeOK, "OK")
+    }
+
     func testCreatorControlsWriteOnlyTheirOwnFields() async throws {
         let service = ListenFixtureService(tracks: [])
         let video = UUID()
-        try await service.setIncludePosts(true)
+        try await service.setIncludePosts(false)
         try await service.setPostIncluded(false, video: video)
-        XCTAssertEqual(service.calls, ["setIncludePosts:true", "setPostIncluded:false"])
+        XCTAssertEqual(service.calls, ["setIncludePosts:false", "setPostIncluded:false"])
         let state = try await service.postState(video: video)
         XCTAssertEqual(state, ListenPostState(excluded: true, isPlayAlong: false))
+        // An explicit opt-out sticks.
         let include = try await service.includePosts(user: UUID())
-        XCTAssertTrue(include)
+        XCTAssertFalse(include)
+        XCTAssertEqual(ListenPostSheetState.resolve(post: state, includePosts: include), .accountOff)
 
         service.failWrites = true
         do {

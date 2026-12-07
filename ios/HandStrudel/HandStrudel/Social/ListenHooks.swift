@@ -92,6 +92,68 @@ extension View {
     }
 }
 
+extension View {
+    /// The one-time "Your posts are in Listen" notice (docs/listen.md 3.2). Apply on a screen that
+    /// also has `.listenHost(id: host, ...)`, so "Settings" can open the Listen settings there.
+    /// `isCalm` is false while the engine runs, a recording is going or anything covers the screen;
+    /// the notice waits until it is true again.
+    @MainActor
+    func listenNotice(host: String, auth: AuthManager, isCalm: Bool) -> some View {
+        modifier(ListenNoticeModifier(host: host, auth: auth, isCalm: isCalm))
+    }
+}
+
+struct ListenNoticeModifier: ViewModifier {
+    @ObservedObject var presence = ListenPresence.shared
+    @ObservedObject var config = RemoteConfig.shared
+    let host: String
+    @ObservedObject var auth: AuthManager
+    let isCalm: Bool
+
+    init(host: String, auth: AuthManager, isCalm: Bool) {
+        self.host = host
+        self.auth = auth
+        self.isCalm = isCalm
+    }
+
+    private struct Trigger: Equatable {
+        var user: UUID?
+        var enabled: Bool
+        var calm: Bool
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: Trigger(user: auth.userId, enabled: config.listenEnabled, calm: isCalm)) {
+                guard isCalm else { return }
+                await presence.considerNotice(host: host, user: auth.userId)
+            }
+            .alert(ListenText.noticeTitle, isPresented: shownBinding) {
+                Button(ListenText.noticeSettings) {
+                    guard presence.noticeHost == host else { return }
+                    presence.noticeHost = nil
+                    // Let the alert go away before the settings sheet comes up.
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 350_000_000)
+                        presence.openSettings(host: host)
+                    }
+                }
+                .accessibilityIdentifier("listen-notice-settings")
+                Button(ListenText.noticeOK, role: .cancel) {
+                    if presence.noticeHost == host { presence.noticeHost = nil }
+                }
+                .accessibilityIdentifier("listen-notice-ok")
+            } message: {
+                Text(ListenText.noticeBody)
+            }
+    }
+
+    private var shownBinding: Binding<Bool> {
+        Binding(get: { isCalm && presence.noticeHost == host },
+                set: { _ in })
+    }
+}
+
 struct ListenHostModifier: ViewModifier {
     @ObservedObject var presence = ListenPresence.shared
     let id: String
