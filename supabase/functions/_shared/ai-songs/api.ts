@@ -24,12 +24,16 @@ export type ReserveArgs = {
 
 export type ReserveAnswer =
   | { replayed: true; job: JobJson; source: { format: SourceFormat; bytes: number } }
-  | { replayed: false; dry_run: true; provider: string; requires_plus: boolean; plus_counts_promotional: boolean }
+  | { replayed: false; dry_run: true; provider: string; requires_plus: boolean; plus_counts_promotional: boolean;
+      /** Free creations left (15.12); 0 while HandStrudel+ is not required. Missing (an older database) reads as 0. */
+      free_remaining?: number }
   | { replayed: false; dry_run: false; job: JobJson; source: { format: SourceFormat; bytes: number } };
 
 /** The service functions of 5.5 the actions use. Refusals are thrown as AISongError. */
 export type ApiDb = {
-  reserve(args: ReserveArgs, dryRun: boolean): Promise<ReserveAnswer>;
+  /** `plus`: HandStrudel+ was confirmed by RevenueCat for this request (8.3); only then may a
+   *  reservation go past the free creations while `requires_plus` is on. */
+  reserve(args: ReserveArgs, dryRun: boolean, plus?: boolean): Promise<ReserveAnswer>;
   markUploaded(user: string, job: string, valid: boolean, seconds: number | null): Promise<{ job: JobJson; refusal: string | null }>;
   /** `forSubmit` skips the `library_enabled` rule, so a repeated `submit` answers the job as it is (4.6). */
   get(user: string, job: string, forSubmit?: boolean): Promise<{ job: JobJson; nudge: boolean; source: { format: SourceFormat; bytes: number } }>;
@@ -128,13 +132,30 @@ export async function createAction(deps: ApiDeps, user: User, body: Body) {
   const args = parseCreate(body, user);
   // Replay, or the cheap refusals, before anything outside the database is asked.
   const dry = await deps.db.reserve(args, true);
+  let plus = false;
+  const checkPlus = async (countsPromotional: boolean) => {
+    await requirePlus(deps.plus, user.id, countsPromotional, deps.now());
+    plus = true;
+  };
   if (!dry.replayed && dry.dry_run) {
     const provider = deps.provider(dry.provider);
     if (!provider || !(await isReady(provider)) || !deps.storage.configured()) throw new AISongError("AI_SONG_UNAVAILABLE");
-    if (dry.requires_plus) await requirePlus(deps.plus, user.id, dry.plus_counts_promotional, deps.now());
+    // A free creation left needs no membership, so RevenueCat is asked only once none is (15.12).
+    if (dry.requires_plus && !((dry.free_remaining ?? 0) > 0)) await checkPlus(dry.plus_counts_promotional);
   }
   // For a replay this restamps the link expiry; otherwise it re-checks everything under the lock and inserts.
-  const real = await deps.db.reserve(args, false);
+  let real: ReserveAnswer;
+  try {
+    real = await deps.db.reserve(args, false, plus);
+  } catch (error) {
+    // The free creation went to another request between the dry run and the reservation: the
+    // membership decides after all. Asked once; the reservation re-checks everything again.
+    if (!(error instanceof AISongError) || error.code !== "PLUS_REQUIRED" || plus || dry.replayed || !dry.dry_run) {
+      throw error;
+    }
+    await checkPlus(dry.plus_counts_promotional);
+    real = await deps.db.reserve(args, false, plus);
+  }
   if (!("job" in real)) throw new Error("reserve answered a dry run");
   const upload = await uploadFor(deps, real.job, real.source);
   if (!real.replayed) deps.log({ event: "ai_song.created", job: real.job.id, user: user.id, provider: real.job.provider });
