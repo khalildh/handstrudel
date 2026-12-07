@@ -125,6 +125,7 @@ struct ReplyStrip: View {
                     ForEach(replies) { reply in
                         Button { open(reply) } label: { tile(reply) }
                             .buttonStyle(.plain)
+                            .hoverLift()
                             .accessibilityLabel("Take by @\(reply.username ?? "creator")")
                             .accessibilityIdentifier("reply-clip")
                     }

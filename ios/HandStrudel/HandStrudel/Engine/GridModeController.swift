@@ -10,9 +10,7 @@ final class GridModeController: ModeController {
         let haptics = engine.haptics
         let loopRecorder = engine.loopRecorder
 
-        gridModeManager.videoAspect = engine.handTracker.videoWidth / engine.handTracker.videoHeight
-        let screenBounds = UIScreen.main.bounds
-        gridModeManager.screenAspect = screenBounds.width / screenBounds.height
+        gridModeManager.projection = engine.stageProjection
 
         // Finger count octave: non-pinching hand's fingers set the octave
         if engine.fingerOctaveEnabled {

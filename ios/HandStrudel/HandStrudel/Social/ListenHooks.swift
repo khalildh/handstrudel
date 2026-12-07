@@ -118,9 +118,11 @@ struct ListenHostModifier: ViewModifier {
             }
             .sheet(item: postBinding) { target in
                 ListenPostSheet(video: target.video, auth: auth, service: presence.service)
+                    .socialFormSheet()
             }
             .sheet(isPresented: settingsBinding) {
                 ListenSettingsView(auth: auth, service: presence.service)
+                    .socialFormSheet()
             }
             .onChange(of: auth.userId) { user in
                 if presence.hostID == id { presence.setViewer(user) }
@@ -169,6 +171,7 @@ struct ListenOpenButton: View {
                     Image(systemName: "headphones").font(.system(size: 18, weight: .semibold)).frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
+                .hoverHighlight()
                 .accessibilityLabel(ListenText.openButtonLabel)
                 .accessibilityIdentifier("listen-open")
             case .icon:

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 final class GridModeManager {
@@ -85,16 +86,19 @@ final class GridModeManager {
         }
     }
 
-    /// Video aspect ratio for correcting Y position (set from HandTrackingManager)
-    var videoAspect: CGFloat = 0.75
-    var screenAspect: CGFloat = 0.46  // iPhone ~390/844
+    /// Camera picture to stage canvas (set from the engine each tick). On every iPhone the picture is only
+    /// cropped left and right, so `y` passes through unchanged.
+    var projection = StageProjection(videoAspect: 0.75, stageAspect: 0.46)
+    /// The share of the canvas above and below the lanes (docs/ipad-native.md, section 2.3).
+    var lanePadding: (top: Double, bottom: Double) = (0.15, 0.20)
 
     func yToNoteIndex(y: Double, noteCount: Int) -> Int {
         guard noteCount > 0 else { return 0 }
-        // Map Y from padded range (15% top, 20% bottom = usable 0.15-0.80)
-        let topPad = 0.15
-        let bottomPad = 0.20
-        let usable = 1.0 - topPad - bottomPad
+        // Map Y from padded range (15% top, 20% bottom = usable 0.15-0.80 on iPhone)
+        let y = Double(projection.stage(fromCamera: CGPoint(x: 0.5, y: y)).y)
+        let topPad = lanePadding.top
+        let bottomPad = lanePadding.bottom
+        let usable = max(0.01, 1.0 - topPad - bottomPad)
         let normalized = 1 - max(0, min(1, (y - topPad) / usable))
         return max(0, min(noteCount - 1, Int(normalized * Double(noteCount))))
     }

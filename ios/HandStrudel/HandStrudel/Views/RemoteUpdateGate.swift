@@ -14,12 +14,34 @@ private struct RemoteUpdatesModifier: ViewModifier {
     let showsBanner: Bool
     @ObservedObject private var config = RemoteConfig.shared
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.layoutContext) private var layout
     @AppStorage("remoteUpdateDismissedVersion") private var dismissedVersion = ""
+
+    /// The version the soft banner offers, while it is to be shown.
+    private var bannerVersion: String? {
+        guard showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version
+        else { return nil }
+        return version
+    }
 
     func body(content: Content) -> some View {
         content
+            // Regular width: the banner takes its own band at the top and the window's content moves down
+            // under it, so it never covers a column (in landscape it covered the first sound setup row).
+            // Both modifiers are always present, so crossing between widths rebuilds nothing.
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if layout.isRegular, let version = bannerVersion {
+                    UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
+                        .frame(maxWidth: 520)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .padding(.leading, LayoutMetrics.navRailWidth)
+                        .frame(maxWidth: .infinity)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
             .overlay(alignment: .top) {
-                if showsBanner, case .recommended(let version) = config.updateRequirement, dismissedVersion != version {
+                if !layout.isRegular, let version = bannerVersion {
                     UpdateBanner(message: config.updateMessage, url: config.appStoreURL) { dismissedVersion = version }
                         .padding(.horizontal, 16)
                         .padding(.top, 8)
@@ -88,6 +110,7 @@ struct UpdateBanner: View {
 struct UpdateRequiredView: View {
     let message: String?
     let url: URL
+    @Environment(\.layoutContext) private var layout
     @Environment(\.openURL) private var openURL
     @Environment(\.studioPalette) private var palette
 
@@ -112,6 +135,7 @@ struct UpdateRequiredView: View {
                 .controlSize(.large)
                 .accessibilityIdentifier("update-required-open")
             }
+            .frame(maxWidth: layout.isRegular ? 420 : nil)
             .padding(32)
         }
         .accessibilityElement(children: .contain)

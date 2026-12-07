@@ -76,6 +76,26 @@ struct StudioPalette {
         self.overtone = Color(rgb: overtone)
         border = Color(rgb: ink).opacity(borderOpacity)
     }
+
+    private init(_ base: StudioPalette, background: Color, surface: Color) {
+        self.background = background
+        self.surface = surface
+        ink = base.ink
+        muted = base.muted
+        accent = base.accent
+        onAccent = base.onAccent
+        mediaAccent = base.mediaAccent
+        mediaOnAccent = base.mediaOnAccent
+        glow = base.glow
+        overtone = base.overtone
+        border = base.border
+    }
+
+    /// The palette of a popover over the page: its background is the page's surface colour and its own
+    /// surfaces are a shade of ink above that, so the popover stands apart from the page behind it.
+    var raised: StudioPalette {
+        StudioPalette(self, background: surface, surface: ink.opacity(0.07))
+    }
 }
 
 private extension Color {
@@ -114,6 +134,7 @@ struct StudioThemePicker: View {
                             themeCard(option)
                         }
                         .buttonStyle(.plain)
+                        .hoverLift()
                         .accessibilityIdentifier("theme-\(option.rawValue)")
                         .accessibilityLabel(option.title)
                         .accessibilityHint(option.subtitle)
@@ -128,7 +149,7 @@ struct StudioThemePicker: View {
             .navigationTitle("Appearance")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() }
             }
         }
         .tint(palette.accent)

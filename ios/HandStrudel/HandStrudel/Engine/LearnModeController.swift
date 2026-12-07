@@ -23,7 +23,9 @@ final class LearnModeController: ModeController {
         func cameraLane(_ hand: HandData?) -> Int? {
             guard let hand else { return nil }
             return LearnLaneLayout.cameraLane(y: hand.pinchY, noteCount: gridNotes.count,
-                                              videoAspect: videoAspect, viewportAspect: engine.learnViewportAspect)
+                                              videoAspect: videoAspect, viewportAspect: engine.learnViewportAspect,
+                                              top: Double(engine.stageLayout.laneTop),
+                                              bottom: Double(engine.stageLayout.laneBottom))
         }
         let leftLane = cameraLane(leftHand)
         let rightLane = cameraLane(rightHand)

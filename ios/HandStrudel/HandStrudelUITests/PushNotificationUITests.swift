@@ -80,10 +80,7 @@ final class PushNotificationUITests: XCTestCase {
         let signIn = app.buttons["Sign in"].firstMatch
         if !signIn.waitForExistence(timeout: 5) {
             // A session left over from an earlier run (the seed recreates the account): sign out first.
-            app.buttons["Account settings"].tap()
-            let signOut = app.buttons["Sign out"]
-            XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-            signOut.tap()
+            XCTAssertTrue(app.openAccountSetting("Sign out"), "signed out of the earlier account")
         }
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         signIn.tap()
@@ -106,12 +103,7 @@ final class PushNotificationUITests: XCTestCase {
 
     private func openNotificationSettings() {
         element("tab-account").tap()
-        let gear = app.buttons["Account settings"]
-        XCTAssertTrue(gear.waitForExistence(timeout: 10))
-        gear.tap()
-        let item = app.buttons["Notifications"]
-        XCTAssertTrue(item.waitForExistence(timeout: 5))
-        item.tap()
+        XCTAssertTrue(app.openAccountSetting("Notifications", timeout: 10), "opened Notifications from Account settings")
         XCTAssertTrue(app.navigationBars["Notifications"].waitForExistence(timeout: 5))
     }
 

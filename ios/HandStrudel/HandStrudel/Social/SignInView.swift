@@ -8,6 +8,7 @@ struct SignInView: View {
     @ObservedObject var auth: AuthManager
     var reason = "Sign in to post your performances."
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.layoutContext) private var layout
 
     @State private var email = ""
     @State private var code = ""
@@ -23,6 +24,8 @@ struct SignInView: View {
                     signInForm
                 }
             }
+            // Regular width: a 420 pt column in the form sheet. Compact: unchanged.
+            .readableWidth(420)
             .scrollContentBackground(.hidden)
             .background(palette.background)
             .navigationTitle(auth.isSignedIn ? "Your profile" : "Sign in")
@@ -73,26 +76,34 @@ struct SignInView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .listRowBackground(palette.surface)
+                    .onSubmit { if layout.isRegular && !codeSent { sendCode() } }
                 if codeSent {
                     TextField("6-digit code", text: $code)
                         .textContentType(.oneTimeCode)
                         .keyboardType(.numberPad)
                         .listRowBackground(palette.surface)
-                    Button("Sign in") {
-                        Task { busy = true; await auth.verifyEmailCode(code, email: email); busy = false }
-                    }
+                        .onSubmit { if layout.isRegular { verifyCode() } }
+                    Button("Sign in", action: verifyCode)
                     .accessibilityIdentifier("verify-sign-in-code")
                     .disabled(code.count < 6 || busy)
                     .listRowBackground(palette.surface)
                 } else {
-                    Button("Email me a code") {
-                        Task { busy = true; codeSent = await auth.sendEmailCode(to: email); busy = false }
-                    }
+                    Button("Email me a code", action: sendCode)
                     .disabled(!email.contains("@") || busy)
                     .listRowBackground(palette.surface)
                 }
             }
         }
+    }
+
+    private func sendCode() {
+        guard email.contains("@"), !busy else { return }
+        Task { busy = true; codeSent = await auth.sendEmailCode(to: email); busy = false }
+    }
+
+    private func verifyCode() {
+        guard code.count >= 6, !busy else { return }
+        Task { busy = true; await auth.verifyEmailCode(code, email: email); busy = false }
     }
 }
 

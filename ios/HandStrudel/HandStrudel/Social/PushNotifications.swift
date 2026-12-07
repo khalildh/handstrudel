@@ -221,7 +221,7 @@ struct NotificationSettingsView: View {
                     switch push.authorization {
                     case .denied:
                         Text("Notifications are off for HandStrudel.")
-                        Button("Open iPhone Settings") {
+                        Button("Open \(DeviceCopy.name) Settings") {
                             if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
                         }
                     case .notDetermined:
@@ -230,7 +230,7 @@ struct NotificationSettingsView: View {
                         Label("Notifications are on", systemImage: "bell.badge")
                     }
                 } footer: {
-                    Text("Choose which activity sends a notification to this iPhone.")
+                    Text("Choose which activity sends a notification to this \(DeviceCopy.name).")
                 }
                 if auth.isSignedIn {
                     Section("Notify me about") {

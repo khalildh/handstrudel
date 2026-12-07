@@ -1165,6 +1165,11 @@ final class AISongPlayer: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 }
 
+/// The Share button of one version, which a share popover points at in regular width.
+struct AISongShareAnchor: Hashable {
+    let version: Int
+}
+
 struct AISongShareItem: Identifiable {
     let id = UUID()
     let url: URL
@@ -1194,6 +1199,11 @@ struct AISongJobView: View {
     @State private var loading: Int?
     @State private var cardErrors: [Int: String] = [:]
     @State private var sharing: AISongShareItem?
+    /// Regular width: the share popover of one version, pointing at that version's Share button.
+    @State private var shareRequest: ShareRequest?
+    @State private var sharedItem: AISongShareItem?
+    @State private var sharedVersion: AISongShareAnchor?
+    @Environment(\.layoutContext) private var layout
     @State private var exporting: AISongShareItem?
     @State private var reporting = false
     @State private var confirmDelete = false
@@ -1267,6 +1277,17 @@ struct AISongJobView: View {
             ShareSheet(activityItems: [item.url, item.text])
                 .onDisappear { if item.isFileCopy { AISongFiles.removeCopy(item.url) } }
         }
+        .anchoredPresentation(to: sharedVersion) { source in
+            source.sharePresenter($shareRequest)
+        }
+        .onChange(of: shareRequest?.id) { id in
+            // The share popover closed: the named copy is no longer needed.
+            if id == nil, let item = sharedItem {
+                if item.isFileCopy { AISongFiles.removeCopy(item.url) }
+                sharedItem = nil
+                sharedVersion = nil
+            }
+        }
         .sheet(item: $exporting) { item in
             AISongExporter(url: item.url) { saved in
                 exporting = nil
@@ -1283,14 +1304,6 @@ struct AISongJobView: View {
                 }
             }
         }
-        .confirmationDialog("Delete this AI song?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete AI song", role: .destructive) { delete() }
-        } message: {
-            Text("Its versions are removed from HandStrudel. Copies you saved or shared stay where you put them. Deleting doesn't give back the AI song it used.")
-        }
-        .confirmationDialog("Remove this from your AI songs?", isPresented: $confirmRemove, titleVisibility: .visible) {
-            Button("Remove", role: .destructive) { delete() }
-        }
     }
 
     private var menu: some View {
@@ -1306,6 +1319,12 @@ struct AISongJobView: View {
         }
         .accessibilityLabel("More")
         .accessibilityIdentifier("ai-song-menu")
+        // On the button that asks, so on iPad the dialog's popover points at it.
+        .confirmationDialog("Delete this AI song?", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete AI song", role: .destructive) { delete() }
+        } message: {
+            Text("Its versions are removed from HandStrudel. Copies you saved or shared stay where you put them. Deleting doesn't give back the AI song it used.")
+        }
     }
 
     // MARK: Waiting
@@ -1440,6 +1459,7 @@ struct AISongJobView: View {
                             .disabled(loading != nil)
                             .accessibilityLabel("Share version \(n)")
                             .accessibilityIdentifier("ai-song-version-\(n)-share")
+                            .popoverAnchorSource(AISongShareAnchor(version: n))
                     }
                 }
                 if loading == n {
@@ -1499,7 +1519,7 @@ struct AISongJobView: View {
                 Spacer(minLength: 8)
                 if center.status?.share == true, let songURL = version.songURL {
                     Button {
-                        sharing = AISongShareItem(url: songURL, text: labels.shareText, isFileCopy: false)
+                        present(AISongShareItem(url: songURL, text: labels.shareText, isFileCopy: false), version: n)
                     } label: {
                         Label("Share", systemImage: "square.and.arrow.up")
                     }
@@ -1507,6 +1527,7 @@ struct AISongJobView: View {
                     .frame(minHeight: 44)
                     .accessibilityLabel("Share version \(n)")
                     .accessibilityIdentifier("ai-song-version-\(n)-share")
+                    .popoverAnchorSource(AISongShareAnchor(version: n))
                 }
             }
         } else {
@@ -1594,7 +1615,18 @@ struct AISongJobView: View {
                 cardErrors[version.n] = AISongText.downloadFailed
                 return
             }
-            sharing = AISongShareItem(url: copy, text: labels.shareText)
+            present(AISongShareItem(url: copy, text: labels.shareText), version: version.n)
+        }
+    }
+
+    /// Compact: the share sheet. Regular: a popover pointing at that version's Share button.
+    private func present(_ item: AISongShareItem, version n: Int) {
+        if layout.isRegular {
+            sharedItem = item
+            sharedVersion = AISongShareAnchor(version: n)
+            shareRequest = ShareRequest(items: [item.url, item.text])
+        } else {
+            sharing = item
         }
     }
 
@@ -1620,6 +1652,9 @@ struct AISongJobView: View {
                 .frame(minHeight: 44)
                 .disabled(working)
                 .accessibilityIdentifier("ai-song-remove")
+                .confirmationDialog("Remove this from your AI songs?", isPresented: $confirmRemove, titleVisibility: .visible) {
+                    Button("Remove", role: .destructive) { delete() }
+                }
         }
     }
 
@@ -1862,6 +1897,11 @@ struct AISongPrivacyView: View {
                         .frame(minHeight: 44)
                         .disabled(working || center.account == nil)
                         .accessibilityIdentifier("ai-song-withdraw")
+                        .confirmationDialog("Withdraw permission?", isPresented: $confirm, titleVisibility: .visible) {
+                            Button("Withdraw permission", role: .destructive) { withdraw() }
+                        } message: {
+                            Text("You'll be asked again before your next AI song. An AI song that hasn't been sent yet is stopped. AI songs you already made stay in your library until you delete them. Audio already sent to Suno can't be recalled.")
+                        }
                 }
                 if let error {
                     Text(error).font(.subheadline).foregroundStyle(palette.ink)
@@ -1878,11 +1918,6 @@ struct AISongPrivacyView: View {
             ToolbarItem(placement: .confirmationAction) {
                 if let onClose { Button("Done", action: onClose) }
             }
-        }
-        .confirmationDialog("Withdraw permission?", isPresented: $confirm, titleVisibility: .visible) {
-            Button("Withdraw permission", role: .destructive) { withdraw() }
-        } message: {
-            Text("You'll be asked again before your next AI song. An AI song that hasn't been sent yet is stopped. AI songs you already made stay in your library until you delete them. Audio already sent to Suno can't be recalled.")
         }
     }
 

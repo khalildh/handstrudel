@@ -184,6 +184,7 @@ final class AppAnalytics {
 
 struct UsageAnalyticsSettings: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.layoutContext) private var layout
     @AppStorage(AppAnalytics.optInKey) private var optedIn = false
 
     var body: some View {
@@ -192,15 +193,16 @@ struct UsageAnalyticsSettings: View {
                 Section {
                     Toggle("Share usage analytics", isOn: $optedIn)
                 } footer: {
-                    Text("Help improve HandStrudel by sharing counts of app use, first notes, recordings and posts, store visits and purchases, invites, replies, daily sounds and opened notifications, plus crash and hang reports. Crash reports include the app and iOS version, the iPhone model and where in the app the problem happened. We don't send audio, camera or gesture data, custom scale names, or account or device IDs. You can turn this off at any time.")
+                    Text("Help improve HandStrudel by sharing counts of app use, first notes, recordings and posts, store visits and purchases, invites, replies, daily sounds and opened notifications, plus crash and hang reports. Crash reports include the app and iOS version, the \(DeviceCopy.name) model and where in the app the problem happened. We don't send audio, camera or gesture data, custom scale names, or account or device IDs. You can turn this off at any time.")
                 }
             }
             .navigationTitle("Usage Analytics")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() }.closesWithEscape() }
             }
             .onChange(of: optedIn) { if $0 { AppAnalytics.shared.recordActiveDay() } }
         }
+        .regularSheetSizing(when: layout.isRegular)
     }
 }

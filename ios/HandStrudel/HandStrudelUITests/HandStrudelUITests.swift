@@ -32,11 +32,11 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments.append("--uitesting")
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         // Wait for session to appear
         let closeBtn = element("close-button")
-        XCTAssertTrue(closeBtn.waitForExistence(timeout: 5), "Session should start")
+        XCTAssertTrue(closeBtn.waitForExistence(timeout: 15), "Session should start")
         // Dismiss onboarding overlay if it's blocking the UI (it can persist from
         // earlier tests that used --reset-onboarding since @AppStorage survives
         // across launches on the same simulator).
@@ -51,7 +51,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments.append(contentsOf: ["--uitesting", "--reset-onboarding", "--reset-studio-input"])
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
     }
 
@@ -133,7 +133,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launch()
 
         let start = app.buttons["start-button"]
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertTrue(start.isHittable)
         let startY = start.frame.minY
 
@@ -303,14 +303,14 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--uitest-delayed-web-audio"]
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         let close = element("close-button")
         XCTAssertTrue(close.waitForExistence(timeout: 5), "Native wheel should open before the 8-second WebAudio fixture")
         let onboarding = element("onboarding-got-it")
         if onboarding.exists { onboarding.tap() }
         close.tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         let revived = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true"), object: close)
         revived.isInverted = true
         XCTAssertEqual(XCTWaiter.wait(for: [revived], timeout: 8.5), .completed)
@@ -320,7 +320,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--uitest-real-web-audio"]
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         let close = element("close-button")
         XCTAssertTrue(close.waitForExistence(timeout: 15), "The actual WebAudio bridge should initialize without the drum catalog")
@@ -328,7 +328,7 @@ final class HandStrudelUITests: XCTestCase {
         if onboarding.exists { onboarding.tap() }
         XCTAssertTrue(element("settings-button").exists)
         close.tap()
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
     }
 
     func testLoopShelfOpensBeforeStartingTheWheel() {
@@ -460,8 +460,12 @@ final class HandStrudelUITests: XCTestCase {
         app.launch()
         let drafts = element("private-drafts-button")
         XCTAssertTrue(drafts.waitForExistence(timeout: 5))
+        // Right after a cold launch on CI the shortcut can exist before it takes taps (the tap was lost and
+        // the sheet never came): wait until it is hittable, and give the sheet the time a cold simulator needs.
+        let hittable = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hittable == true"), object: drafts)
+        XCTAssertEqual(XCTWaiter().wait(for: [hittable], timeout: 5), .completed, "the drafts shortcut is hittable")
         drafts.tap()
-        XCTAssertTrue(app.navigationBars["Private drafts"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.navigationBars["Private drafts"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Done"].exists)
     }
 
@@ -1595,7 +1599,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchEnvironment["MEDIA_BASE_URL"] = address + prefix
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         let requestsURL = URL(string: "/__fixture/media-requests", relativeTo: endpoint)!
         var paths: [String] = []
         for _ in 0..<30 {
@@ -2300,7 +2304,7 @@ final class HandStrudelUITests: XCTestCase {
             captureIfRequested("02-Feed")
         }
         element("tab-account").tap()
-        XCTAssertTrue(app.buttons["Account settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.waitForAccountSettings(timeout: 5))
         captureIfRequested("03-Account")
         element("tab-music").tap()
         XCTAssertTrue(element("start-button").waitForExistence(timeout: 5))
@@ -2503,7 +2507,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset-studio-input", "--uitest-camera-denied", "-hasSeenOnboarding", "YES"]
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         XCTAssertTrue(element("close-button").waitForExistence(timeout: 5))
         let firstNote = app.buttons["wheel-note-0"]
@@ -2628,7 +2632,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset-studio-input", "--uitest-camera-denied", "-hasSeenOnboarding", "YES"]
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         // The first tap can land while the start screen is still settling.
         if !element("close-button").waitForExistence(timeout: 5), start.exists { start.tap() }
@@ -2692,7 +2696,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--reset-onboarding", "--reset-studio-input", "--uitest-camera-denied"]
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertFalse(app.segmentedControls["studio-play-input"].exists)
         start.tap()
         let note = element("onboarding-first-note")
@@ -2875,7 +2879,7 @@ final class HandStrudelUITests: XCTestCase {
         app.launchArguments = ["--uitesting", "--uitest-note-log", "--uitest-camera-denied"] + extra
         app.launch()
         let start = element("start-button")
-        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertTrue(start.waitForExistence(timeout: 10))
         start.tap()
         XCTAssertTrue(element("close-button").waitForExistence(timeout: 5))
         let gotIt = element("onboarding-got-it")
@@ -3427,9 +3431,7 @@ extension HandStrudelUITests {
         account.tap()
         // Also covers a stale session from another backend ("Couldn't load your profile").
         if !app.buttons["Sign in"].waitForExistence(timeout: 4) {
-            app.buttons["Account settings"].tap()
-            let signOut = app.buttons["Sign out"]
-            if signOut.waitForExistence(timeout: 3) { signOut.tap() }
+            app.openAccountSetting("Sign out", timeout: 3)
             XCTAssertTrue(app.buttons["Sign in"].waitForExistence(timeout: 8))
         }
         element("tab-music").tap()

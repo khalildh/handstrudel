@@ -64,6 +64,9 @@ struct PostComposerView: View {
     @State private var commentsEnabled = true
     @State private var hasAudio: Bool?
     @State private var postAsReply = true
+    @Environment(\.layoutContext) private var layout
+    /// The clip's own shape (width / height), read from its video track; used in regular width.
+    @State private var clipAspect: CGFloat?
 
     private var submission: DraftPostSubmission? {
         auth.userId.flatMap { drafts.postSubmission(for: draftID, accountID: $0) }
@@ -76,92 +79,30 @@ struct PostComposerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 16) {
-                    VideoPlayer(player: player)
-                        .aspectRatio(9 / 19.5, contentMode: .fit)
-                        .clipShape(RoundedRectangle(cornerRadius: 14))
-                        .frame(maxHeight: 360)
+                if layout.isRegular {
+                    // Regular width: the clip beside the options, so the caption, the options and Post all fit
+                    // the form sheet without scrolling (docs/ipad-native.md, ipad-16).
+                    HStack(alignment: .top, spacing: 20) {
+                        VideoPlayer(player: player)
+                            .aspectRatio(clipAspect ?? 9 / 19.5, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .frame(width: 180)
+                            .frame(maxHeight: 420)
+                        VStack(alignment: .leading, spacing: 14) { options }
+                    }
+                    .padding()
+                } else {
+                    VStack(spacing: 16) {
+                        // The clip's real shape in every width (docs/ipad-native.md, 1.12 item 3); a phone take is 9:19.5.
+                        VideoPlayer(player: player)
+                            .aspectRatio(clipAspect ?? 9 / 19.5, contentMode: .fit)
+                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                            .frame(maxHeight: 360)
 
-                    TextField("Say something about it…", text: $caption, axis: .vertical)
-                        .lineLimit(1...3)
-                        .padding(12)
-                        .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
-                        .onChange(of: caption) { caption = String($0.prefix(150)) }
-                        .disabled(uploader.isBusy || submission != nil)
-
-                    if let instrument {
-                        Label(instrument, systemImage: "music.note").font(.footnote).foregroundStyle(.secondary)
+                        options
                     }
-                    if let soundSetup, soundSetup.isValid {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle("Share playable preset", isOn: $sharing.sharePlayablePreset)
-                                .font(.subheadline)
-                                .disabled(uploader.isBusy || submission != nil)
-                            Text(sharing.sharePlayablePreset
-                                 ? soundSetup.presetDetails + (noteTrack == nil ? "" : " · Learn to play")
-                                 : "Your instrument settings and notes won't be shared.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    DailyTakeHint(setup: soundSetup, sharesPreset: sharing.sharePlayablePreset)
-                    if let replyTo {
-                        Toggle(isOn: $postAsReply) {
-                            Label("Reply to @\(replyTo.username)", systemImage: "arrowshape.turn.up.left")
-                        }
-                        .font(.subheadline)
-                        .disabled(uploader.isBusy || submission != nil)
-                        .accessibilityIdentifier("post-as-reply")
-                    }
-                    if let playedInstrument {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Toggle("Share instrument: \(playedInstrument.document.name)", isOn: $sharing.shareInstrument)
-                                .font(.subheadline)
-                                .disabled(uploader.isBusy || submission != nil)
-                                .accessibilityIdentifier("share-post-instrument")
-                            if sharing.shareInstrument {
-                                Toggle("Allow remixes", isOn: $sharing.allowRemixes)
-                                    .font(.subheadline)
-                                    .disabled(uploader.isBusy || submission != nil)
-                                    .accessibilityIdentifier("allow-instrument-remixes")
-                            }
-                            Text(sharing.shareInstrument
-                                 ? (sharing.allowRemixes ? "Viewers can play, save and remix this instrument, with credit to you."
-                                                         : "Viewers can play this instrument but not save or remix it.")
-                                 : "Your instrument won't be shared.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle("Allow comments", isOn: $commentsEnabled)
-                        .font(.subheadline)
-                        .disabled(uploader.isBusy || submission != nil)
-                    if let backingCredit {
-                        Label("Inspired by @\(backingCredit.username)", systemImage: "waveform")
-                            .font(.subheadline).foregroundStyle(.secondary)
-                    } else if PostSharingOptions.canShareBacking(hasAudio: hasAudio == true, backingCredit: backingCredit) {
-                        Toggle("Allow others to play along", isOn: $sharing.allowPlayAlong)
-                            .font(.subheadline).disabled(uploader.isBusy || submission != nil)
-                        Text("When on, anyone can reuse this clip's audio, including any voice, as a credited backing loop.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    } else {
-                        Text(checkingAudio ? "Checking for play-along audio…" : "Play-along audio isn't available for this take.")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-
-                    status
-
-                    Button(action: post) {
-                        Text(postLabel).font(.headline).frame(maxWidth: .infinity).padding()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(uploader.isBusy || auth.userId == nil || (submission == nil && checkingAudio)
-                              || (submission != nil && submission?.isPending == false))
-                    Text("We check your video and thumbnail before they appear publicly.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    .padding()
                 }
-                .padding()
             }
             .navigationTitle("New post")
             .navigationBarTitleDisplayMode(.inline)
@@ -169,6 +110,16 @@ struct PostComposerView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(submission == nil ? "Cancel" : "Done") { dismiss() }
                         .disabled(uploader.isBusy)
+                }
+                // Regular width: the primary action is in the bar too, whatever the sheet's height.
+                if layout.isRegular {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button(action: post) {
+                            Text(uploader.isBusy ? "Posting…" : (submission?.isPending == true ? "Check" : "Post"))
+                        }
+                        .disabled(postDisabled)
+                        .accessibilityIdentifier("post-composer-toolbar-post")
+                    }
                 }
             }
         }
@@ -184,7 +135,106 @@ struct PostComposerView: View {
             let tracks = try? await AVURLAsset(url: clip).loadTracks(withMediaType: .audio)
             if !Task.isCancelled { hasAudio = tracks?.isEmpty == false }
         }
+        .task(id: clip) { clipAspect = await Self.aspect(of: clip) }
         .interactiveDismissDisabled(uploader.isBusy)
+        .socialFormSheet()
+    }
+
+    /// Width over height of the clip as it is shown (its transform applied), or nil when it cannot be read.
+    private static func aspect(of url: URL) async -> CGFloat? {
+        guard let track = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+              let loaded = try? await track.load(.naturalSize, .preferredTransform) else { return nil }
+        let shown = loaded.0.applying(loaded.1)
+        let width = abs(shown.width), height = abs(shown.height)
+        guard width > 0, height > 0 else { return nil }
+        return width / height
+    }
+
+    /// Caption, sharing options, status and the Post button: under the clip on a phone, beside it in regular width.
+    @ViewBuilder private var options: some View {
+        TextField("Say something about it…", text: $caption, axis: .vertical)
+            .lineLimit(1...3)
+            .padding(12)
+            .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+            .onChange(of: caption) { caption = String($0.prefix(150)) }
+            .disabled(uploader.isBusy || submission != nil)
+
+        if let instrument {
+            Label(instrument, systemImage: "music.note").font(.footnote).foregroundStyle(.secondary)
+        }
+        if let soundSetup, soundSetup.isValid {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Share playable preset", isOn: $sharing.sharePlayablePreset)
+                    .font(.subheadline)
+                    .disabled(uploader.isBusy || submission != nil)
+                Text(sharing.sharePlayablePreset
+                     ? soundSetup.presetDetails + (noteTrack == nil ? "" : " · Learn to play")
+                     : "Your instrument settings and notes won't be shared.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        DailyTakeHint(setup: soundSetup, sharesPreset: sharing.sharePlayablePreset)
+        if let replyTo {
+            Toggle(isOn: $postAsReply) {
+                Label("Reply to @\(replyTo.username)", systemImage: "arrowshape.turn.up.left")
+            }
+            .font(.subheadline)
+            .disabled(uploader.isBusy || submission != nil)
+            .accessibilityIdentifier("post-as-reply")
+        }
+        if let playedInstrument {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Share instrument: \(playedInstrument.document.name)", isOn: $sharing.shareInstrument)
+                    .font(.subheadline)
+                    .disabled(uploader.isBusy || submission != nil)
+                    .accessibilityIdentifier("share-post-instrument")
+                if sharing.shareInstrument {
+                    Toggle("Allow remixes", isOn: $sharing.allowRemixes)
+                        .font(.subheadline)
+                        .disabled(uploader.isBusy || submission != nil)
+                        .accessibilityIdentifier("allow-instrument-remixes")
+                }
+                Text(sharing.shareInstrument
+                     ? (sharing.allowRemixes ? "Viewers can play, save and remix this instrument, with credit to you."
+                                             : "Viewers can play this instrument but not save or remix it.")
+                     : "Your instrument won't be shared.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        Toggle("Allow comments", isOn: $commentsEnabled)
+            .font(.subheadline)
+            .disabled(uploader.isBusy || submission != nil)
+        if let backingCredit {
+            Label("Inspired by @\(backingCredit.username)", systemImage: "waveform")
+                .font(.subheadline).foregroundStyle(.secondary)
+        } else if PostSharingOptions.canShareBacking(hasAudio: hasAudio == true, backingCredit: backingCredit) {
+            Toggle("Allow others to play along", isOn: $sharing.allowPlayAlong)
+                .font(.subheadline).disabled(uploader.isBusy || submission != nil)
+            Text("When on, anyone can reuse this clip's audio, including any voice, as a credited backing loop.")
+                .font(.caption).foregroundStyle(.secondary)
+        } else {
+            Text(checkingAudio ? "Checking for play-along audio…" : "Play-along audio isn't available for this take.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+
+        status
+
+        Button(action: post) {
+            Text(postLabel).font(.headline).frame(maxWidth: .infinity).padding()
+        }
+        .buttonStyle(.borderedProminent)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(postDisabled)
+        Text("We check your video and thumbnail before they appear publicly.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+    }
+
+    private var postDisabled: Bool {
+        uploader.isBusy || auth.userId == nil || (submission == nil && checkingAudio)
+            || (submission != nil && submission?.isPending == false)
     }
 
     private var postLabel: String {

@@ -16,45 +16,53 @@ final class WatermarkManager {
         return UIImage(ciImage: scaledImage)
     }
 
-    /// Create a watermark overlay — positioned in the safe zone that Instagram won't crop
-    static func createWatermarkView(frame: CGRect, credit: BackingCredit? = nil) -> UIView {
+    /// Create a watermark overlay — positioned in the safe zone that Instagram won't crop.
+    /// `frame` is the take region in window coordinates (the window's bounds on iPhone). `scale` makes the
+    /// mark the same share of the finished video as on an iPhone once the region is scaled to 720 px
+    /// (`TakeFramer.watermarkScale`, docs/ipad-native.md section 2.7); it is exactly 1 on iPhone.
+    static func createWatermarkView(frame: CGRect, credit: BackingCredit? = nil, scale: CGFloat = 1) -> UIView {
         // Position: right side, 30% from top — safe from Instagram's top/bottom crop
-        let w: CGFloat = credit == nil ? 140 : 178
-        let h: CGFloat = 50
+        let s = scale > 0 && scale.isFinite ? scale : 1
+        let w: CGFloat = (credit == nil ? 140 : 178) * s
+        let h: CGFloat = 50 * s
         let container = UIView(frame: CGRect(
-            x: frame.width - w - 16,
-            y: frame.height * 0.30,
+            x: frame.maxX - w - 16 * s,
+            y: frame.minY + frame.height * 0.30,
             width: w,
             height: h
         ))
         container.backgroundColor = UIColor.black.withAlphaComponent(0.5)
-        container.layer.cornerRadius = 12
+        container.layer.cornerRadius = 12 * s
         container.isUserInteractionEnabled = false
+        #if DEBUG
+        // Read by the iPad smoke tests (section 4.6); the mark itself stays out of VoiceOver.
+        container.accessibilityIdentifier = "recording-watermark"
+        #endif
         container.accessibilityElementsHidden = true
 
         // QR code
         let link = credit.map { "https://handstrudel.com/watch?v=\($0.videoId.uuidString.lowercased())" }
-        if let qrImage = generateQR(for: link ?? "https://handstrudel.com", size: 34) {
+        if let qrImage = generateQR(for: link ?? "https://handstrudel.com", size: 34 * s) {
             let qrView = UIImageView(image: qrImage)
-            qrView.frame = CGRect(x: 8, y: 8, width: 34, height: 34)
+            qrView.frame = CGRect(x: 8 * s, y: 8 * s, width: 34 * s, height: 34 * s)
             qrView.backgroundColor = .white
-            qrView.layer.cornerRadius = 4
+            qrView.layer.cornerRadius = 4 * s
             container.addSubview(qrView)
         }
 
         // Text stack
         let label = UILabel()
         label.text = credit == nil ? "handstrudel" : "Inspired by"
-        label.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .bold)
+        label.font = UIFont.monospacedSystemFont(ofSize: 11 * s, weight: .bold)
         label.textColor = UIColor(red: 0, green: 1, blue: 0.62, alpha: 1)
-        label.frame = CGRect(x: 48, y: 10, width: w - 55, height: 16)
+        label.frame = CGRect(x: 48 * s, y: 10 * s, width: w - 55 * s, height: 16 * s)
         container.addSubview(label)
 
         let sublabel = UILabel()
         sublabel.text = credit.map { "@\($0.username)" } ?? "scan to play 🎵"
-        sublabel.font = UIFont.systemFont(ofSize: 9, weight: .medium)
+        sublabel.font = UIFont.systemFont(ofSize: 9 * s, weight: .medium)
         sublabel.textColor = UIColor.white.withAlphaComponent(0.7)
-        sublabel.frame = CGRect(x: 48, y: 27, width: w - 55, height: 14)
+        sublabel.frame = CGRect(x: 48 * s, y: 27 * s, width: w - 55 * s, height: 14 * s)
         container.addSubview(sublabel)
 
         return container

@@ -8,6 +8,9 @@ struct HandStrudelApp: App {
     @UIApplicationDelegateAdaptor(PushAppDelegate.self) private var pushDelegate
 
     init() {
+        #if DEBUG
+        UITestState.resetIfRequested()
+        #endif
         restoreInstrumentAudio()
 
         if StoreConfiguration.shouldConfigurePurchases {
@@ -21,14 +24,17 @@ struct HandStrudelApp: App {
 
     var body: some Scene {
         WindowGroup {
+            // Frozen after the iPad foundation (docs/ipad-native.md, section 4.5). The system-overlays
+            // preference that used to be here is set in ContentView, where it can depend on the screen.
             ContentView(theme: theme)
+                .layoutRoot()
                 .environment(\.studioPalette, theme.palette)
                 .tint(theme.palette.accent)
-                .persistentSystemOverlays(.hidden)
                 .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
                 }
         }
+        .commands { AppCommands(router: .shared) }
     }
 }
 
