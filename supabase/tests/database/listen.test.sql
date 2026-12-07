@@ -530,14 +530,14 @@ select is((select listen_excluded from public.videos where id = 'd0000000-0000-4
 select pg_temp.as_anon();
 select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000030', 'c0000000-0000-4000-8000-000000000001'),
   'a new post is a track with no extra step');
--- Opting out also covers posts made after the switch was turned off.
+-- Opting out also covers new posts.
+select pg_temp.as_admin_db();
 update public.listen_preferences set include_posts = false where user_id = 'c0000000-0000-4000-8000-000000000001';
 select pg_temp.as_anon();
 select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000030', 'c0000000-0000-4000-8000-000000000001'),
   'a new post by a creator who opted out is not a track');
 select pg_temp.as_admin_db();
 update public.listen_preferences set include_posts = true where user_id = 'c0000000-0000-4000-8000-000000000001';
-select pg_temp.as_admin_db();
 
 -- Owners read the opt-out flag with their post (the post sheet's select).
 select pg_temp.act_as('c0000000-0000-4000-8000-000000000001');
