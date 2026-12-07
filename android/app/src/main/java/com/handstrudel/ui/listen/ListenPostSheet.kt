@@ -29,6 +29,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.handstrudel.BuildConfig
+import com.handstrudel.social.listen.ListenConsent
 import com.handstrudel.social.listen.ListenPostState
 import com.handstrudel.social.listen.ListenStrings
 import com.handstrudel.social.listen.ListenTags
@@ -44,7 +45,8 @@ import java.util.UUID
 
 /**
  * The owner post menu's "Listen" sheet (spec 3.2). Loads the post's state on appear:
- * play-alongs say they are never included; with the account setting off it points to Listen
+ * play-alongs say they are never included; with the account setting turned off (it is on by
+ * default: no `listen_preferences` row means included) it points to Listen
  * settings; otherwise "Include this post in Listen" PATCHes `listen_excluded`, reverting with
  * "Couldn't save. Try again." when no row changed or the call failed.
  */
@@ -56,7 +58,7 @@ internal fun ListenPostSheet(video: UUID, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
     val service = remember { LiveListenService(social.rest, BuildConfig.VERSION_NAME) }
     var post by remember { mutableStateOf<ListenPostState?>(null) }
-    var accountOn by remember { mutableStateOf(false) }
+    var accountOn by remember { mutableStateOf(ListenConsent.ACCOUNT_DEFAULT) }
     var loading by remember { mutableStateOf(true) }
     var loadFailed by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
@@ -94,8 +96,8 @@ internal fun ListenPostSheet(video: UUID, onDismiss: () -> Unit) {
                             Text("${ListenStrings.ERROR_BODY}", color = p.muted, fontSize = 15.sp)
                             ProfileActionButton(ListenStrings.TRY_AGAIN, onClick = { scope.launch { load() } }, modifier = Modifier.fillMaxWidth())
                         }
-                        state.isPlayAlong -> Text(ListenStrings.POST_PLAY_ALONG, color = p.ink, fontSize = 16.sp)
-                        !accountOn -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        ListenConsent.postSheet(state, accountOn) == ListenConsent.PostSheet.PLAY_ALONG -> Text(ListenStrings.POST_PLAY_ALONG, color = p.ink, fontSize = 16.sp)
+                        ListenConsent.postSheet(state, accountOn) == ListenConsent.PostSheet.ACCOUNT_OFF -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(ListenStrings.POST_ACCOUNT_OFF, color = p.ink, fontSize = 16.sp)
                             ProfileActionButton(ListenStrings.OPEN_SETTINGS, onClick = { showSettings = true }, modifier = Modifier.fillMaxWidth())
                         }

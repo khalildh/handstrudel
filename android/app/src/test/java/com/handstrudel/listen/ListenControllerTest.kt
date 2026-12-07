@@ -47,7 +47,8 @@ class ListenControllerTest {
             if (off) throw ListenError.Off
             return if (cursor == null) pages[source.mode].orEmpty() else emptyList()
         }
-        override suspend fun includePosts(user: UUID) = false
+        override suspend fun includePosts(user: UUID) = true
+        override suspend fun hasAnyPosts(user: UUID): Boolean? = false
         override suspend fun setIncludePosts(include: Boolean) = Unit
         override suspend fun postState(video: UUID): ListenPostState? = null
         override suspend fun setPostExcluded(video: UUID, excluded: Boolean) = Unit

@@ -19,8 +19,14 @@ interface ListenServicing {
     /** One page of `listen_tracks`. Throws [ListenError]. */
     suspend fun tracks(source: ListenSource, cursor: ListenCursor?, limit: Int): List<ListenTrack>
 
-    /** The caller's `listen_preferences.include_posts`; no row means false. */
+    /**
+     * The caller's `listen_preferences.include_posts`. Listen is opt-out (docs/listen.md, contract
+     * `consent.account_no_row`): no row means true, the creator's public posts are in Listen.
+     */
     suspend fun includePosts(user: UUID): Boolean
+
+    /** Whether [user] has at least one public post (the one-time notice); null when the probe failed. */
+    suspend fun hasAnyPosts(user: UUID): Boolean?
 
     /** Upserts `listen_preferences` with `{include_posts}` only (never `user_id`). */
     suspend fun setIncludePosts(include: Boolean)
@@ -57,11 +63,19 @@ class LiveListenService(
         }
     }
 
-    @Serializable private data class PreferenceRow(@SerialName("include_posts") val includePosts: Boolean = false)
+    @Serializable private data class PreferenceRow(@SerialName("include_posts") val includePosts: Boolean = true)
 
     override suspend fun includePosts(user: UUID): Boolean =
         rest.from("listen_preferences").select("include_posts").eq("user_id", user).limit(1)
-            .decodeList<PreferenceRow>().firstOrNull()?.includePosts ?: false
+            .decodeList<PreferenceRow>().firstOrNull()?.includePosts ?: ListenConsent.ACCOUNT_DEFAULT
+
+    override suspend fun hasAnyPosts(user: UUID): Boolean? = try {
+        rest.from("feed_videos").select("id").eq("user_id", user).limit(1).decodeList<IdRow>().isNotEmpty()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
 
     override suspend fun setIncludePosts(include: Boolean) {
         rest.from("listen_preferences").upsert(buildJsonObject { put("include_posts", include) }, onConflict = "user_id").execute()

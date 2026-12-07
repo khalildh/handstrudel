@@ -141,7 +141,7 @@ object ListenStrings {
     const val FALLBACK_TITLE = "Performance"
     const val NO_SOUND = "No sound"
     const val EMPTY_TITLE = "Nothing to listen to yet"
-    const val EMPTY_BODY = "Posts show up here when their creators include them in Listen."
+    const val EMPTY_BODY = "Posts show up here as people share them."
     const val EMPTY_TOP_TITLE = "Nothing in Top this month"
     const val SEE_LATEST = "See Latest"
     const val FOLLOWING_NONE_BODY = "Follow creators to hear their new posts here."
@@ -171,13 +171,19 @@ object ListenStrings {
     const val POST_MENU_ITEM = "Listen"
     const val POST_TOGGLE = "Include this post in Listen"
     const val POST_PLAY_ALONG = "Play-alongs aren't included in Listen."
-    const val POST_ACCOUNT_OFF = "Your posts aren't in Listen."
+    const val POST_ACCOUNT_OFF = "Your posts aren't in Listen. Turn it on in Settings → Listen."
     const val SETTINGS_ROW = "Listen"
     const val SETTINGS_TITLE = "Listen"
     const val SETTINGS_TOGGLE = "Include my posts in Listen"
-    const val SETTINGS_FOOTER = "Covers your old and new posts. To leave one out, use Listen in that post's menu. " +
-        "Posts recorded in a jam include the other players' sound."
+    const val SETTINGS_FOOTER = "Your public posts' audio is in Listen unless you turn this off. Play-alongs are never included. " +
+        "To leave one post out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound."
     const val SAVE_FAILED = "Couldn't save. Try again."
+    /** The one-time "Your posts are in Listen" notice ([ListenIncludedNotice]). */
+    const val NOTICE_TITLE = "Your posts are in Listen"
+    const val NOTICE_BODY = "Listen plays the audio from public posts. You can turn this off for all your posts in " +
+        "Settings → Listen, or for one post from its menu."
+    const val NOTICE_SETTINGS = "Settings"
+    const val NOTICE_OK = "OK"
 
     /** Contract id → string, for the fixture test. */
     val byId: Map<String, String> = linkedMapOf(
@@ -200,6 +206,8 @@ object ListenStrings {
         "settings_row" to SETTINGS_ROW, "settings_title" to SETTINGS_TITLE, "settings_toggle" to SETTINGS_TOGGLE,
         "settings_footer" to SETTINGS_FOOTER,
         "save_failed" to SAVE_FAILED,
+        "notice_title" to NOTICE_TITLE, "notice_body" to NOTICE_BODY,
+        "notice_settings" to NOTICE_SETTINGS, "notice_ok" to NOTICE_OK,
     )
 }
 
