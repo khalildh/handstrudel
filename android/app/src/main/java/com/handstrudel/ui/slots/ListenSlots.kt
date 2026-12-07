@@ -210,7 +210,9 @@ object ListenSlots {
                 )
             ) showing = true
         }
-        if (!showing) return
+        // FeedTab stays composed (invisible) under other tabs and sessions, and a dialog is its own
+        // window: hold it back while not calm, so it never covers capture or recording.
+        if (!showing || !calm) return
         SocialMaterialTheme {
             AlertDialog(
                 onDismissRequest = { showing = false },
