@@ -130,8 +130,10 @@ class SupabaseRest(
             prefer += "resolution=merge-duplicates"
             prefer += if (returnMinimal) "return=minimal" else "return=representation"
         }
-        fun update(json: JsonObject): Query = apply {
-            method = "PATCH"; body = json.toString().toByteArray(); prefer += "return=minimal"
+        /** PATCH. [returnRepresentation] returns the changed rows, so a caller can tell 0 rows from success. */
+        fun update(json: JsonObject, returnRepresentation: Boolean = false): Query = apply {
+            method = "PATCH"; body = json.toString().toByteArray()
+            prefer += if (returnRepresentation) "return=representation" else "return=minimal"
         }
         fun delete(): Query = apply { method = "DELETE"; prefer += "return=minimal" }
 

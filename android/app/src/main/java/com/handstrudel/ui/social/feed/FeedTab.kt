@@ -96,6 +96,7 @@ import com.handstrudel.social.model.Video
 import com.handstrudel.social.model.WeeklyChallenge
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.ListenSlots
 import com.handstrudel.ui.slots.SharingSlots
 import com.handstrudel.ui.social.FeedVideoIcon
 import com.handstrudel.ui.social.SocialMaterialTheme
@@ -193,6 +194,9 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     var deleting by remember { mutableStateOf<Video?>(null) }
     var confirmingAudioPermission by remember { mutableStateOf<Video?>(null) }
     var feedMenu by remember { mutableStateOf(false) }
+    // docs/listen.md: Listen covers the feed while open; the owner post sheet.
+    val listenOpen by com.handstrudel.social.listen.ListenController.isOpen.collectAsState()
+    var listenPost by remember { mutableStateOf<UUID?>(null) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
     var showsFullscreenControls by remember { mutableStateOf(true) }
     var headerHeight by remember { mutableStateOf(100.dp) }
@@ -202,7 +206,8 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     val signedIn = userId != null
     val allowsFeedPlayback = isActive && resumed && commenting == null && !showActivity && creatorVideo == null &&
         sourceVideo == null && soundVideo == null && instrumentVideo == null && remixVideo == null && !showSaved && !showSearch &&
-        openChallenge == null && !showSignIn && reporting == null && deleting == null && confirmingAudioPermission == null && !preparingAudio
+        openChallenge == null && !showSignIn && reporting == null && deleting == null && confirmingAudioPermission == null && !preparingAudio &&
+        !listenOpen && listenPost == null
     val selectedVideo = videos.getOrNull(current)
     val engagementTarget = if (allowsFeedPlayback && !isFullscreen) selectedVideo?.id else null
 
@@ -288,6 +293,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
         refreshBadge()
     }
     LaunchedEffect(engagementTarget) { engagementTarget?.let { model.refreshEngagement(it) } }
+    LaunchedEffect(listenOpen) { if (!listenOpen) model.applyListenChanges(com.handstrudel.social.listen.ListenController.takeCloseChanges()) }
     LaunchedEffect(userId, isActive && resumed) {
         challenge = null
         if (!isActive || !resumed) return@LaunchedEffect
@@ -461,6 +467,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                     delete = { deleting = selectedVideo },
                     report = { requireSignIn { reporting = selectedVideo } },
                     block = { act { model.block(selectedVideo.userId, it); show("Blocked @${selectedVideo.username ?: "user"}") } },
+                    listen = ListenSlots.postAction(selectedVideo.userId == userId && selectedVideo.hidden != true) { listenPost = selectedVideo.id },
                 ),
                 modifier = Modifier.align(Alignment.BottomEnd)
                     .padding(end = 15.dp, bottom = navigationHeight + FeedProgressStripHeight + 3.dp),
@@ -517,6 +524,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                                             modifier = Modifier.testTag("feed-mode-${option.title.lowercase()}"),
                                         )
                                     }
+                                    ListenSlots.OptionsItem(dismiss = { feedMenu = false })
                                     HorizontalDivider()
                                     DropdownMenuItem(
                                         text = { Text("Refresh feed") }, enabled = !loading,
@@ -527,6 +535,7 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
                             }
                         }
                         Spacer(Modifier.weight(1f))
+                        ListenSlots.HeaderIcon(ink)
                         HeaderIcon(Icons.Filled.Search, "Search posts", "search-posts", ink) { showSearch = true }
                         HeaderIcon(Icons.Outlined.BookmarkBorder, "Saved performances", "saved-performances", ink) { requireSignIn { showSaved = true } }
                         Box {
@@ -573,6 +582,8 @@ fun FeedTab(isActive: Boolean, onFullscreenChanged: (Boolean) -> Unit, tabBar: @
     }
 
     // ---- Sheets ------------------------------------------------------------------------
+    ListenSlots.Host(ListenSlots.FEED_HOST, onStart = ::startPerformance)
+    listenPost?.let { id -> ListenSlots.PostSheet(id, onDismiss = { listenPost = null }) }
     if (showSignIn) SignInSheet(onDismiss = {
         showSignIn = false
         val video = pendingBookmark

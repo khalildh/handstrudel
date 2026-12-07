@@ -66,6 +66,21 @@ class FeedModel(
         videos.value = videos.value.map { if (it.id == id) transform(it) else it }
     }
 
+    /**
+     * What Listen changed (docs/listen.md 3.4, 3.6), applied when it closes: likes, and posts
+     * reported or creators blocked there leave the feed as the feed's own Report and Block do.
+     */
+    fun applyListenChanges(changes: com.handstrudel.social.listen.ListenCloseChanges) {
+        if (changes.isEmpty) return
+        if (changes.likes.isNotEmpty()) {
+            videos.value = videos.value.map { video ->
+                changes.likes[video.id]?.let { video.copy(likedByMe = it.liked, likeCount = it.count) } ?: video
+            }
+        }
+        if (changes.reported.isNotEmpty()) remove { it.id in changes.reported }
+        changes.blocked.forEach(::removeBlockedAuthor)
+    }
+
     fun recordViewCount(count: Int, videoId: UUID) {
         val video = videos.value.firstOrNull { it.id == videoId } ?: return
         if (count < 0 || count <= (video.viewCount ?: -1)) return

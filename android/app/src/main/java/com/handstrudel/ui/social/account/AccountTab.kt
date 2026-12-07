@@ -46,6 +46,7 @@ import com.handstrudel.social.invite.GrowthServices
 import com.handstrudel.social.model.Video
 import com.handstrudel.ui.nav.Destination
 import com.handstrudel.ui.nav.LocalAppNavigator
+import com.handstrudel.ui.slots.ListenSlots
 import com.handstrudel.ui.slots.PlatformSlots
 import com.handstrudel.ui.social.ProfileActionButton
 import com.handstrudel.ui.social.ProfileEyebrow
@@ -88,6 +89,7 @@ fun AccountTab() {
     var showSignIn by remember { mutableStateOf(false) }
     var showEdit by remember { mutableStateOf(false) }
     var deleteError by remember { mutableStateOf(false) }
+    var listenPost by remember { mutableStateOf<java.util.UUID?>(null) }
     // 1.0.2 #119: the Moderation row is for moderators only; checked whenever the account changes
     // (iOS `.task(id: auth.userId) { await moderation.refresh(signedIn:) }`).
     val moderation = GrowthServices.current?.moderationAccess
@@ -130,6 +132,7 @@ fun AccountTab() {
                     CreatorProfileHeader(username, current.displayName, current.avatarKey, counts, counts?.likesReceived, counts?.viewsReceived, isOwner = true) {
                         ProfileActionButton("Edit profile", icon = Icons.Filled.Edit, onClick = { showEdit = true }, modifier = Modifier.fillMaxWidth().testTag("edit-profile"))
                     }
+                    ListenSlots.PlayTracksButton(current.id, username, ListenSlots.ACCOUNT_HOST)
                     // 1.0.2 #113: invite link, intro tally and badge (nothing until the summary loads).
                     InviteFriendsCard(onStart = { start(it) })
                     CreatorPortfolio(
@@ -138,6 +141,7 @@ fun AccountTab() {
                         retry = { scope.launch { portfolio.load(current.id) } },
                         loadMore = { scope.launch { portfolio.load(current.id, append = true) } },
                         makeMusic = makeMusic, delete = { confirmDeleteVideo = it },
+                        listen = if (ListenSlots.creatorControls()) { video -> listenPost = video.id } else null,
                     )
                 }
                 }
@@ -188,9 +192,12 @@ fun AccountTab() {
         })
         // 1.0.2 #119: admin review of reported posts and comments.
         AccountSheet.MODERATION -> ModerationScreen(onDismiss = { sheet = null })
+        AccountSheet.LISTEN -> ListenSlots.SettingsSheet(onDismiss = { sheet = null })
         null -> Unit
     }
     if (showDeletionFailure) AccountDeletionUnconfirmedDialog { showDeletionFailure = false }
+    ListenSlots.Host(ListenSlots.ACCOUNT_HOST, onStart = { start(it) })
+    listenPost?.let { id -> ListenSlots.PostSheet(id, onDismiss = { listenPost = null }) }
     playing?.let { video ->
         CreatorVideoSheet(video, onDismiss = { playing = null }, allowsSharing = video.hidden != true,
             playlist = portfolio.videos.collectAsState().value, onStart = { start(it) })

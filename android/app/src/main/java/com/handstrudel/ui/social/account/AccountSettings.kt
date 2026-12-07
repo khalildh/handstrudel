@@ -51,7 +51,7 @@ import com.handstrudel.ui.social.openUrl
 import com.handstrudel.ui.theme.LocalStudioPalette
 
 /** Which account sheet the gear menu opened. */
-enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, NOTIFICATIONS, BLOCKED, DELETE_ACCOUNT, MODERATION }
+enum class AccountSheet { APPEARANCE, USAGE_ANALYTICS, NOTIFICATIONS, BLOCKED, DELETE_ACCOUNT, MODERATION, LISTEN }
 
 /**
  * iOS `ProfileView.header` menu: Appearance, Usage Analytics, Notifications, (signed in) Blocked
@@ -81,6 +81,8 @@ fun AccountSettingsMenu(signedIn: Boolean, onOpen: (AccountSheet) -> Unit, onSig
                     DropdownMenuItem(text = { Text("Notifications") }, trailingIcon = { Icon(Icons.Outlined.Notifications, null) },
                         onClick = { go { onOpen(AccountSheet.NOTIFICATIONS) } }, modifier = Modifier.testTag("profile-notifications"))
                 }
+                // docs/listen.md 3.2: only with `listen.creator_controls || listen.enabled`.
+                com.handstrudel.ui.slots.ListenSlots.SettingsRow(signedIn) { go { onOpen(AccountSheet.LISTEN) } }
                 if (signedIn) {
                     DropdownMenuItem(text = { Text("Blocked users") }, onClick = { go { onOpen(AccountSheet.BLOCKED) } }, modifier = Modifier.testTag("menu-blocked-users"))
                     DropdownMenuItem(text = { Text("Sign out") }, onClick = { go(onSignOut) }, modifier = Modifier.testTag("menu-sign-out"))

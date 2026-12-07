@@ -45,6 +45,13 @@ data class RemoteValues(
     val instrumentSurfacesEnabled: Boolean = false,
     /** `ai_instruments.enabled`: "Make an instrument". Debug builds can force it on (ai's switch, not here). */
     val aiInstrumentsEnabled: Boolean = false,
+    /** `listen.enabled`: the Listen entry points and screen (docs/listen.md). Off by default. */
+    val listenEnabled: Boolean = false,
+    /**
+     * `listen.creator_controls || listen.enabled`: the creator's Listen settings row and the
+     * per-post Listen item. Off by default.
+     */
+    val listenCreatorControls: Boolean = false,
 )
 
 object RemoteKeys {

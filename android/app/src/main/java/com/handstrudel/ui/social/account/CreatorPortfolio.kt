@@ -90,6 +90,8 @@ fun CreatorPortfolio(
     loadMore: () -> Unit,
     makeMusic: (() -> Unit)? = null,
     delete: ((Video) -> Unit)? = null,
+    /** Owner "Listen" item (docs/listen.md 3.2); null hides it. */
+    listen: ((Video) -> Unit)? = null,
 ) {
     val social = rememberSocial() ?: return
     val p = LocalStudioPalette.current
@@ -199,6 +201,12 @@ fun CreatorPortfolio(
                             Tile(video, onClick = { open(video) }, onLongClick = if (delete != null) ({ menu = true }) else null)
                             if (delete != null) {
                                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                                    // A hidden post can never be a track (docs/listen.md 3.2).
+                                    if (listen != null && video.hidden != true) {
+                                        DropdownMenuItem(text = { Text(com.handstrudel.social.listen.ListenStrings.POST_MENU_ITEM) },
+                                            onClick = { menu = false; listen(video) },
+                                            modifier = Modifier.testTag(com.handstrudel.social.listen.ListenTags.POST_ITEM))
+                                    }
                                     DropdownMenuItem(text = { Text("Delete post", color = p.recording) }, onClick = { menu = false; delete(video) })
                                 }
                             }
