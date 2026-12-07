@@ -77,7 +77,8 @@ enum AISongFlow {
 /// the entry button, the line on the create page and whether the HandStrudel+ page comes before
 /// creating. The server decides who may create (8.3); `status.plus_active` is never read here.
 enum AISongPlusOffer: Equatable {
-    /// `requires_plus` is off (or there is no answer yet): nothing about HandStrudel+ is shown.
+    /// `requires_plus` is off, there is no answer yet, or the player is signed out (the account
+    /// they sign in with decides): nothing about HandStrudel+ is shown.
     case none
     /// The device says HandStrudel+: the month's allowance, as before.
     case member
@@ -134,7 +135,10 @@ enum AISongPlusOffer: Equatable {
     }
 
     static func decide(_ status: AISongStatus?, deviceHasPlus: Bool) -> AISongPlusOffer {
-        guard let status else { return .none }
+        // Signed out, the answer carries neither `requires_plus` nor `free_remaining` (4.2), so it
+        // says nothing about the account the player will sign in with: no badge. The tap goes to
+        // sign-in first and the signed-in status decides (2.3, as on Android).
+        guard let status, status.signedIn else { return .none }
         return decide(requiresPlus: status.requiresPlus, freeRemaining: status.freeRemaining,
                       freeRemainingKnown: status.freeRemainingKnown, deviceHasPlus: deviceHasPlus)
     }

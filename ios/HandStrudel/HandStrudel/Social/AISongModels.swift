@@ -1087,22 +1087,17 @@ enum AISongText {
     static let plusBadge = "PLUS"
     static let plusBadgeLabel = "Needs HandStrudel+"
 
-    /// The HandStrudel+ page's text: the server's `plus_note` when it sent one (with `{limit}`
-    /// replaced), else "HandStrudel+ includes {limit} AI songs a month."
-    static func plusPageNote(_ copy: AISongCopy, limit: Int?) -> String {
-        if let sent = copy.values[AISongCopy.Key.plusNote.rawValue],
-           !sent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return plusNote(copy, limit: limit)
-        }
-        guard let limit else { return "HandStrudel+ includes AI songs every month." }
-        return "HandStrudel+ includes \(limit) AI songs a month."
+    /// The monthly number named on the HandStrudel+ page: `allowance.limit` (the server's
+    /// `monthly_allowance`) when known and positive, else 5 (Android `memberLimit`).
+    static let defaultMemberLimit = 5
+    static func memberLimit(_ allowance: AISongAllowance?) -> Int {
+        if let limit = allowance?.limit, limit > 0 { return limit }
+        return defaultMemberLimit
     }
 
-    /// The HandStrudel+ page's text under its title: "You've used your free AI song." first when
-    /// the server said the free one is gone.
-    static func plusPageBody(_ copy: AISongCopy, limit: Int?, usedFree: Bool) -> String {
-        let note = plusPageNote(copy, limit: limit)
-        return usedFree ? "\(freeUsed) \(note)" : note
+    /// The HandStrudel+ page's first line (2.7), the same on both platforms.
+    static func plusFreeUsed(limit: Int) -> String {
+        "\(freeUsed) HandStrudel+ includes \(limit) AI songs a month."
     }
 
     static func plusNote(_ copy: AISongCopy, limit: Int?) -> String {

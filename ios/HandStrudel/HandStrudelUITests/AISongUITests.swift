@@ -207,10 +207,10 @@ final class AISongUITests: XCTestCase {
 
         let open = element("ai-song-plus-open")
         XCTAssertTrue(open.waitForExistence(timeout: 10), "the HandStrudel+ page")
-        let note = element("ai-song-plus-note")
-        XCTAssertTrue(note.exists)
-        XCTAssertTrue(note.label.hasPrefix("You've used your free AI song."), note.label)
-        XCTAssertTrue(note.label.contains("5 AI songs"), note.label)
+        let used = element("ai-song-plus-free-used")
+        XCTAssertTrue(used.exists)
+        XCTAssertEqual(used.label, "You've used your free AI song. HandStrudel+ includes 5 AI songs a month.")
+        XCTAssertTrue(element("ai-song-plus-note").exists, "the server's plus_note under it")
         XCTAssertFalse(element("ai-song-create").exists)
         XCTAssertFalse(fakeCalls().contains("create"), "nothing is sent")
     }
@@ -223,9 +223,9 @@ final class AISongUITests: XCTestCase {
         XCTAssertTrue(element("ai-song-free-note").waitForExistence(timeout: 10))
         chooseLofiAndCreate()
 
-        let note = element("ai-song-plus-note")
-        XCTAssertTrue(note.waitForExistence(timeout: 20), "the HandStrudel+ page after PLUS_REQUIRED")
-        XCTAssertTrue(note.label.hasPrefix("You've used your free AI song."), note.label)
+        let used = element("ai-song-plus-free-used")
+        XCTAssertTrue(used.waitForExistence(timeout: 20), "the HandStrudel+ page after PLUS_REQUIRED")
+        XCTAssertTrue(used.label.hasPrefix("You've used your free AI song."), used.label)
         XCTAssertTrue(element("ai-song-plus-open").exists)
         XCTAssertFalse(element("ai-song-error").exists, "no inline error")
     }

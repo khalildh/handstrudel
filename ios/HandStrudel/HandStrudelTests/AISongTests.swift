@@ -681,6 +681,14 @@ final class AISongTests: XCTestCase {
                                               deviceHasPlus: false), .needsPlus(usedFree: false))
         // No answer yet: nothing.
         XCTAssertEqual(AISongPlusOffer.decide(nil, deviceHasPlus: false), .none)
+        // Signed out: nothing, not PLUS. The signed-out answers carry neither requires_plus nor
+        // free_remaining; the account the player signs in with decides (2.3, as on Android).
+        for key in ["status_signed_out_available", "status_signed_out_unavailable"] {
+            let signedOut = AISongPlusOffer.decide(try status(key), deviceHasPlus: false)
+            XCTAssertEqual(signedOut, .none, key)
+            XCTAssertNil(signedOut.badge, key)
+            XCTAssertFalse(signedOut.showsPlusPage, key)
+        }
 
         // From the contract fixtures. plus_active never decides anything.
         XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in_free_trial"), deviceHasPlus: false),
@@ -714,17 +722,22 @@ final class AISongTests: XCTestCase {
         XCTAssertEqual(AISongText.freeBadge(remaining: 1), "1 free AI song")
         XCTAssertEqual(AISongText.freeBadge(remaining: 3), "3 free AI songs")
 
-        // The HandStrudel+ page: the built-in sentence without a server plus_note…
-        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(), limit: 5, usedFree: true),
+        // The HandStrudel+ page: the fixed first line (as Android's ai_song_plus_free_used), with
+        // the allowance's limit, else 5…
+        XCTAssertEqual(AISongText.plusFreeUsed(limit: 5),
                        "You've used your free AI song. HandStrudel+ includes 5 AI songs a month.")
-        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(values: ["plus_note": "  "]), limit: 5, usedFree: false),
-                       "HandStrudel+ includes 5 AI songs a month.")
-        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(), limit: nil, usedFree: false),
-                       "HandStrudel+ includes AI songs every month.")
-        // …and the server's, with {limit} filled in, when it sends one.
+        XCTAssertEqual(AISongText.memberLimit(allowance), 5)
+        XCTAssertEqual(AISongText.memberLimit(nil), 5)
+        XCTAssertEqual(AISongText.memberLimit(AISongAllowance(limit: 0, used: 0, remaining: 0,
+                                                              resetsAt: Self.date("2027-01-01T00:00:00.000Z"))), 5)
+        XCTAssertEqual(AISongText.memberLimit(AISongAllowance(limit: 8, used: 0, remaining: 8,
+                                                              resetsAt: Self.date("2027-01-01T00:00:00.000Z"))), 8)
+        // …and under it the server's plus_note, with {limit} filled in.
         let used = try status("status_signed_in_free_used")
-        XCTAssertEqual(AISongText.plusPageBody(used.copy, limit: used.allowance?.limit, usedFree: true),
-                       "You've used your free AI song. Make up to 5 AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro.")
+        XCTAssertEqual(AISongText.plusFreeUsed(limit: AISongText.memberLimit(used.allowance)),
+                       "You've used your free AI song. HandStrudel+ includes 5 AI songs a month.")
+        XCTAssertEqual(AISongText.plusNote(used.copy, limit: used.allowance?.limit),
+                       "Make up to 5 AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro.")
     }
 
     func testFlowWithAFreeCreation() throws {

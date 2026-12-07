@@ -438,8 +438,6 @@ final class AISongFlowModel: ObservableObject, Identifiable {
     @Published var page: Page
     @Published var alert: String?
     @Published var closeRequested = false
-    /// `create` answered `PLUS_REQUIRED`: the free AI song is gone, even if no fresh status says so.
-    @Published var freeUsedConfirmed = false
     /// The job `submit` returned, shown while the first `get` is on its way.
     var startedJob: AISongJob?
     let runner: AISongCreateRunner
@@ -563,8 +561,7 @@ struct AISongFlowSheet: View {
             AISongConsentPage(accept: { version in try await model.acceptConsent(version: version) },
                               onAgreed: { Task { await model.continueFlow() } }, onDecline: { model.decline() })
         case .plus:
-            AISongPlusPage(freeUsedConfirmed: model.freeUsedConfirmed,
-                           onContinue: { Task { await model.continueFlow() } }, onDecline: { dismiss() })
+            AISongPlusPage(onContinue: { Task { await model.continueFlow() } }, onDecline: { dismiss() })
         case .create:
             AISongCreatePage(model: model, onClose: { dismiss() })
         case .job(let jobID):
@@ -712,17 +709,9 @@ struct AISongConsentLinks: View {
 struct AISongPlusPage: View {
     @ObservedObject private var center = AISongCenter.shared
     @Environment(\.studioPalette) private var palette
-    var freeUsedConfirmed = false
     let onContinue: () -> Void
     let onDecline: () -> Void
     @State private var showStore = false
-
-    /// "You've used your free AI song." when the server said so, or `create` just refused.
-    private var usedFree: Bool {
-        if freeUsedConfirmed { return true }
-        if case .needsPlus(usedFree: true) = AISongPlusOffer.decide(center.status, deviceHasPlus: false) { return true }
-        return false
-    }
 
     var body: some View {
         ScrollView {
@@ -733,9 +722,13 @@ struct AISongPlusPage: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("ai-song-plus-title")
-                Text(AISongText.plusPageBody(center.status?.copy ?? .fallback, limit: center.status?.allowance?.limit,
-                                             usedFree: usedFree))
+                Text(AISongText.plusFreeUsed(limit: AISongText.memberLimit(center.status?.allowance)))
                     .foregroundStyle(palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("ai-song-plus-free-used")
+                Text(AISongText.plusNote(center.status?.copy ?? .fallback, limit: center.status?.allowance?.limit))
+                    .font(.subheadline)
+                    .foregroundStyle(palette.muted)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("ai-song-plus-note")
                 Button("See HandStrudel+") { showStore = true }
@@ -1059,7 +1052,6 @@ struct AISongCreatePage: View {
                     // The free AI song was used meanwhile (a stale status, another device):
                     // refresh, then the HandStrudel+ page (2.7). A new attempt after it.
                     runner.resetAttempt()
-                    model.freeUsedConfirmed = true
                     _ = await center.refresh()
                     guard model.isPresented else { return }
                     model.page = .plus

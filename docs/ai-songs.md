@@ -220,8 +220,8 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    shown: a full-width `.bordered` button, SF Symbol `wand.and.stars`, title **Make an AI song**,
    identifier `draft-ai-song`, and under it in `.caption` / `.secondary`: `copy.button_note`.
    If `status.active_job` belongs to this draft the title is **AI song in the making…**; if it
-   belongs to another take the title stays and the tap explains (2.5). When
-   `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
+   belongs to another take the title stays and the tap explains (2.5). When the player is
+   signed in, `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
    HandStrudel+, the title carries a small "PLUS" capsule built in the feature's own file (the app's existing badge views are
    private). The button is disabled while the editor is busy or cannot export.
    **The button owns its own sheets**: one `.sheet(item:)` attached to the button view presents
@@ -385,10 +385,10 @@ meets a full day.
   than one left: "Your next {n} AI songs are free. After that, AI songs come with
   HandStrudel+.").
 - `free_remaining == 0` and the device says no Plus: the flow sheet shows a page titled **AI
-  songs come with HandStrudel+** with "You've used your free AI song." (only when the answer
-  carried `free_remaining`, or `create` just answered `PLUS_REQUIRED`) followed by
-  `copy.plus_note` with its `{limit}` replaced, or, when the server sent no `plus_note`,
-  "HandStrudel+ includes {limit} AI songs a month." (`ai-song-plus-note`), a primary button
+  songs come with HandStrudel+** with "You've used your free AI song. HandStrudel+ includes
+  {limit} AI songs a month." (`ai-song-plus-free-used`; `{limit}` is `allowance.limit` when
+  positive, else 5), under it as secondary text `copy.plus_note` with its `{limit}` replaced
+  (`ai-song-plus-note`), a primary button
   **See HandStrudel+** (`ai-song-plus-open`) and
   **Not now**. The button opens the existing store as a nested sheet (iOS
   `StoreView(storeManager:highlight: .plus, …)`; Android a `StoreEntryPoints` opener). When
@@ -3989,7 +3989,7 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   their free creation. Run the launch statement only once `ai-songs` from this tree is deployed.
 - **iOS** (`release/1.0.3-ai-free-trial-ios`): `AISongStatus` decodes `free_remaining` and
   `plus_active` leniently (4.2). `AISongPlusOffer` (in `AISongFlow.swift`) is the pure decision:
-  `none` (`requires_plus` off), `member` (device says HandStrudel+: the month's allowance),
+  `none` (`requires_plus` off, or signed out), `member` (device says HandStrudel+: the month's allowance),
   `free(remaining:)` (entry label, free note, no HandStrudel+ page) or `needsPlus(usedFree:)`
   (PLUS capsule, HandStrudel+ page); it also picks the account line of the create page, the
   library and a failed job, and what `PLUS_REQUIRED` leads to. UI-test scenarios `free`,
