@@ -733,6 +733,7 @@ Unit tests live in `app/src/test/java/com/handstrudel/`.
   - the close rules: a navigator sheet, a destination change or `isRunning` closes Listen
   - a second open pushes instead of opening a second host
   - only the token's host renders
+- `listen/ListenGatesTest`: the Android counterpart of `testListenHiddenByDefault` and `testCreatorControlsWithoutListen`, at gate level. Every `ListenSlots` hook (`listen-open`, `listen-options-item`, `profile-play-tracks`, `listen-settings-row`, `listen-post-item`) reads `ListenGates`, and with default `RemoteValues` every gate is false. The app has no Robolectric or Compose UI test dependency, and 1.0.3 adds none, so no test renders `FeedTab` or the gear menu. A rendered check is listed for 1.0.4 (Appendix B).
 
 Build with the command in the task brief: `:app:assembleDebug :app:testDebugUnitTest`.
 
@@ -1014,6 +1015,8 @@ No new dependencies.
 **Shared**
 - Funnel events `listen_opened`, `listen_track_played` and `listen_track_completed`, in a funnel migration that updates iOS `DiagnosticsFunnelTests` (split event and detail helpers) and Android `FunnelTest` + `FunnelAllowListTest` (event file path, count) together.
 - Optionally a server jam flag, an AAC rendition, creator-diversity ranking in Top, and a Top index.
+- Android: a Robolectric or Compose UI test that renders the feed header and the gear menu with default `RemoteValues` and asserts the five Listen tags are absent, matching iOS `testListenHiddenByDefault`. 1.0.3 covers this at gate level only (`ListenGatesTest`, section 7.4).
+- Optionally align the signed-out Listen settings row (section 3.2: iOS shows it and asks to sign in, Android hides it).
 
 ## Appendix C: critique suggestions not taken
 
