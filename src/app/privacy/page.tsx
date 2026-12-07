@@ -7,7 +7,7 @@ export const viewport = infoViewport;
 export default function Privacy() {
   return (
     <SiteInfoPage title="Privacy Policy" path="/privacy">
-      <p><strong>Last updated:</strong> December 2026</p>
+      <p><strong>Last updated:</strong> December 7, 2026</p>
 
       <h2>Overview</h2>
       <p>HandStrudel is a hand-tracking musical instrument app. Your privacy matters to us. This policy explains what data we collect and how we use it. You can play, watch videos, and read comments without an account. You need an account to post videos or comments and use other social features.</p>
@@ -34,12 +34,17 @@ export default function Privacy() {
       </ul>
       <p>We use this only to run HandStrudel: to sign you in, show your posts, power the feed, keep the community safe, and contact you about your account. We don&apos;t sell your data, show ads, or track you across other apps or websites.</p>
 
+      <h2>Listen</h2>
+      <p>Where it is available, Listen is an audio-only feed inside the HandStrudel app. It plays the sound of public posts, the same posts anyone can already watch in the feed, without the video. <strong>The audio of your public posts appears in Listen by default.</strong> Listen shows each track with your username, display name, profile photo, caption and the post&apos;s thumbnail, as the feed does.</p>
+      <p>You can turn this off for all your posts in Account settings (<strong>Listen → Include my posts in Listen</strong>), or for a single post from that post&apos;s menu (<strong>Listen</strong>). Play-alongs are never included in Listen. Private drafts, deleted posts and posts removed by moderation are not in Listen. Listen does not keep a history of what you listen to, and playing a track in Listen is not counted as a view.</p>
+
       <h2>Invites</h2>
       <p>Your account has an invite code. If someone signs up with it, we record that they used your code so we can grant the reward and keep your intro tally. You can see the username and profile photo of each person who joined with your code, and whether they&apos;ve posted. The person who joined can see who invited them. Nobody else can see who introduced whom. Your intro count and milestone badge are public on your profile.</p>
       <p>We don&apos;t use device identifiers, IP addresses or other device signals for invites. Rewards are granted through RevenueCat using your account ID.</p>
 
       <h2>AI songs</h2>
       <p>Where it is available, you can ask HandStrudel to turn one of your takes into an AI-generated song. It is optional and nothing is sent until you agree in the app. When you make an AI song, we upload the audio of the take you choose and the style you pick, and send them to Suno, the company that generates the song. We do not send Suno your name, email address or account details.</p>
+      <p><strong>AI songs made with Suno are public.</strong> Each finished song gets a public page on Suno and is added to HandStrudel&apos;s public playlist on Suno, where anyone can listen to it. Deleting the AI song in HandStrudel, or a report that hides it, makes it private on Suno again and removes it from that playlist.</p>
       <p>Suno handles what it receives under its own terms and privacy notice, which may allow it to keep the audio and use it to improve its services; we cannot recall audio after it has been sent. We delete our copy of the uploaded audio when the AI song is finished or has failed. The AI songs we store for you stay until you delete them or your account. We keep a record that you agreed, to which text, and when. You can withdraw your agreement in the app at any time.</p>
       <p>If you delete your account we delete your AI songs and keep only counts that no longer point to you (dates and outcomes), so that usage limits keep working. To find out whether AI songs are available to you, the app sends its platform, version number and your device&apos;s region setting. AI songs are for people 18 and older.</p>
 
@@ -76,6 +81,7 @@ export default function Privacy() {
         <li>Replace or remove your public photo from Edit Profile. Previously shared image URLs may remain in caches for a limited time.</li>
         <li>Delete your comments using the menu beside them.</li>
         <li>Delete your account from your profile (<strong>⋯ → Delete account</strong>). This permanently removes your profile, posts, comments, and files from our systems.</li>
+        <li>Keep your posts out of Listen in Account settings (<strong>Listen</strong>), or leave out one post from its menu.</li>
         <li>Choose which notifications you get in Account settings (<strong>Notifications</strong>), or turn them off in iPhone Settings. Signing out removes this device&apos;s push token from your account.</li>
         <li>Delete an AI song from the AI songs list, and withdraw your agreement to send takes to Suno under <strong>Privacy</strong> there.</li>
         <li>Email us to ask for a copy of your data or to correct it.</li>

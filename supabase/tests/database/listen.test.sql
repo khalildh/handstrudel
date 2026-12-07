@@ -1,8 +1,11 @@
 -- Listen (docs/listen.md): consent, server switch, visibility, modes and paging.
+-- Consent is opt-out (L4, owner decision 2026-12-07): a creator with no listen_preferences
+-- row is included; include_posts = false or videos.listen_excluded takes posts out;
+-- play-alongs are never tracks.
 -- Each `-- case:<id>` matches a visibility_cases id in shared/listen/contract.json
 -- (the iOS and Android contract tests check that every id appears here).
 begin;
-select plan(105);
+select plan(117);
 
 create function pg_temp.act_as(uid uuid) returns void language sql as $$
   select set_config('request.jwt.claims', json_build_object('sub', uid, 'role', 'authenticated')::text, true);
@@ -53,12 +56,13 @@ end
 $$;
 
 -- ------------------------------------------------------------------ people
--- c...01 alice  opted in               c...06 fay    opted in, no username
--- c...02 bob    viewer (no row)        c...07 hana   opted in; bob blocks her
--- c...03 cara   no preferences row     c...08 ivy    opted in; she blocks bob
--- c...04 dan    row, include_posts off c...09 gus    opted in; bob follows him
--- c...05 eve    opted in, then banned  c...10 kim    opted in (account deleted)
--- c...0a admin                         c...11 max    opted in (bulk posts for limits)
+-- "no row" = never opened the Listen settings, so included by default.
+-- c...01 alice  row, include_posts on  c...06 fay    no row, no username
+-- c...02 bob    viewer (no row)        c...07 hana   no row; bob blocks her
+-- c...03 cara   no row                 c...08 ivy    no row; she blocks bob
+-- c...04 dan    row, opted out (off)   c...09 gus    no row; bob follows him
+-- c...05 eve    row on, then banned    c...10 kim    row on (account deleted)
+-- c...0a admin                         c...11 max    default row (bulk posts for limits)
 insert into auth.users (id, email) values
   ('c0000000-0000-4000-8000-000000000001', 'alice@test.dev'),
   ('c0000000-0000-4000-8000-000000000002', 'bob@test.dev'),
@@ -94,6 +98,11 @@ insert into public.app_config (key, value) values ('listen.enabled', 'true');
 -- ------------------------------------------------------------------ schema and grants
 select col_not_null('public', 'videos', 'listen_excluded', 'videos.listen_excluded is NOT NULL');
 select col_default_is('public', 'videos', 'listen_excluded', 'false', 'videos.listen_excluded defaults to false');
+select col_default_is('public', 'listen_preferences', 'include_posts', 'true',
+  'listen_preferences.include_posts defaults to true (opt-out)');
+select ok((select p.prosecdef and p.proconfig = array['search_path=""']
+             from pg_proc p where p.oid = 'public.listen_creator_included(uuid)'::regprocedure),
+  'listen_creator_included stays security definer with an empty search_path');
 select ok((select relrowsecurity from pg_class where oid = 'public.listen_preferences'::regclass),
   'listen_preferences has row level security');
 select ok(has_column_privilege('authenticated', 'public.videos', 'listen_excluded', 'UPDATE'),
@@ -158,20 +167,31 @@ select pg_temp.as_admin_db();
 select is((select include_posts from public.listen_preferences where user_id = 'c0000000-0000-4000-8000-000000000001'), true,
   'another user cannot change alice''s row');
 
--- Everyone else's settings, as their own upserts would leave them.
-insert into public.listen_preferences (user_id, include_posts) values
-  ('c0000000-0000-4000-8000-000000000004', false),
-  ('c0000000-0000-4000-8000-000000000005', true),
-  ('c0000000-0000-4000-8000-000000000006', true),
-  ('c0000000-0000-4000-8000-000000000007', true),
-  ('c0000000-0000-4000-8000-000000000008', true),
-  ('c0000000-0000-4000-8000-000000000009', true),
-  ('c0000000-0000-4000-8000-000000000010', true),
-  ('c0000000-0000-4000-8000-000000000011', true);
+-- A first save that sends no value gets the column default: included.
+select pg_temp.act_as('c0000000-0000-4000-8000-000000000011');
+select lives_ok($$ insert into public.listen_preferences (include_posts) values (default) $$,
+  'owner creates a row without choosing a value');
+select is((select include_posts from public.listen_preferences), true, 'a new row defaults to included');
+select pg_temp.as_admin_db();
 
-select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000001'), true, 'opted-in creator is included');
-select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000003'), false, 'no row means not included');
-select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000004'), false, 'include_posts off means not included');
+-- Dan opts out for all his posts with the settings toggle's upsert.
+select pg_temp.act_as('c0000000-0000-4000-8000-000000000004');
+select lives_ok($$ insert into public.listen_preferences (include_posts) values (false)
+                   on conflict (user_id) do update set include_posts = excluded.include_posts $$,
+  'a creator with no row opts out with the settings upsert');
+select pg_temp.as_admin_db();
+
+-- Explicit rows written before the opt-out migration keep their value.
+insert into public.listen_preferences (user_id, include_posts) values
+  ('c0000000-0000-4000-8000-000000000005', true),
+  ('c0000000-0000-4000-8000-000000000010', true);
+
+select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000001'), true, 'include_posts on: included');
+select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000003'), true, 'no row means included (opt-out default)');
+select is(public.listen_creator_included('c0000000-0000-4000-8000-000000000004'), false, 'include_posts off (opted out) means not included');
+select is((select count(*)::int from public.listen_preferences
+            where user_id in ('c0000000-0000-4000-8000-000000000003', 'c0000000-0000-4000-8000-000000000009')), 0,
+  'cara and gus have no preferences row');
 
 -- ------------------------------------------------------------------ posts
 -- d...NN; created_at is fixed so the orderings below are exact.
@@ -251,16 +271,19 @@ select pg_temp.as_admin_db();
 
 -- ------------------------------------------------------------------ visibility (viewer: bob)
 select pg_temp.act_as('c0000000-0000-4000-8000-000000000002');
--- case:public_opted_in_included
-select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000001'), 'public_opted_in_included: an opted-in public post is a track');
--- case:creator_not_opted_in_excluded
-select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000002'), 'creator_not_opted_in_excluded: no preferences row');
+-- case:public_included
+select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000001'), 'public_included: a public post is a track');
+-- case:creator_no_row_included
+select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000002'), 'creator_no_row_included: no preferences row means included');
 -- case:creator_opted_out_excluded
 select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000003'), 'creator_opted_out_excluded: include_posts off');
 -- case:post_excluded
 select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000004'), 'post_excluded: the owner left the post out');
+select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000001'),
+  'post_excluded: leaving one post out keeps the creator''s other posts');
 -- case:play_along_excluded
-select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000006'), 'play_along_excluded: play-alongs are never tracks');
+select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000006'),
+  'play_along_excluded: play-alongs are never tracks, even from a creator with no row');
 -- case:hidden_excluded
 select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000007'), 'hidden_excluded: hidden posts are not tracks');
 -- case:banned_excluded
@@ -301,26 +324,37 @@ delete from auth.users where id = 'c0000000-0000-4000-8000-000000000010';
 select is((select count(*)::int from public.listen_preferences where user_id = 'c0000000-0000-4000-8000-000000000010'), 0,
   'deleted_absent: deleting an account deletes its listen preferences');
 
--- Turning the account setting off removes every post at once.
-update public.listen_preferences set include_posts = false where user_id = 'c0000000-0000-4000-8000-000000000009';
+-- Opting out (gus had no row) removes every post at once; opting back in restores them.
+select pg_temp.act_as('c0000000-0000-4000-8000-000000000009');
+select lives_ok($$ insert into public.listen_preferences (include_posts) values (false)
+                   on conflict (user_id) do update set include_posts = excluded.include_posts $$,
+  'gus opts out from the settings toggle');
 select pg_temp.act_as('c0000000-0000-4000-8000-000000000002');
-select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000020'), 'turning include_posts off removes the creator''s posts');
+select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000020'), 'opting out removes the creator''s posts');
+select is(array(select id from public.listen_tracks('ios', '1.0.3', 'creator', 'c0000000-0000-4000-8000-000000000009', p_limit => 30)),
+  '{}'::uuid[], 'opting out removes all of them, old and new');
+select pg_temp.act_as('c0000000-0000-4000-8000-000000000009');
+update public.listen_preferences set include_posts = true;
+select pg_temp.act_as('c0000000-0000-4000-8000-000000000002');
+select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000020'), 'turning the setting back on restores the posts');
 select pg_temp.as_admin_db();
-update public.listen_preferences set include_posts = true where user_id = 'c0000000-0000-4000-8000-000000000009';
+-- Back to no row, as in the fixture.
+delete from public.listen_preferences where user_id = 'c0000000-0000-4000-8000-000000000009';
 
 -- ------------------------------------------------------------------ modes (viewer: bob)
 select pg_temp.act_as('c0000000-0000-4000-8000-000000000002');
 select is(array(select id from public.listen_tracks('ios', '1.0.3', 'latest', p_limit => 30)),
-  array['d0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000020',
+  array['d0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000001',
+        'd0000000-0000-4000-8000-000000000020',
         'd0000000-0000-4000-8000-000000000005', 'd0000000-0000-4000-8000-000000000021',
         'd0000000-0000-4000-8000-000000000017', 'd0000000-0000-4000-8000-000000000018',
         'd0000000-0000-4000-8000-000000000022', 'd0000000-0000-4000-8000-000000000016']::uuid[],
-  'Latest: newest first, id breaks ties, only opted-in visible posts');
+  'Latest: newest first, id breaks ties, every visible post not opted out');
 select is(array(select id from public.listen_tracks('ios', '1.0.3', 'top', p_limit => 30)),
   array['d0000000-0000-4000-8000-000000000020', 'd0000000-0000-4000-8000-000000000001',
         'd0000000-0000-4000-8000-000000000021', 'd0000000-0000-4000-8000-000000000017',
         'd0000000-0000-4000-8000-000000000005', 'd0000000-0000-4000-8000-000000000022',
-        'd0000000-0000-4000-8000-000000000018']::uuid[],
+        'd0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000018']::uuid[],
   'Top: last 30 days by likes, then newest, then id');
 select ok(not exists (select 1 from public.listen_tracks('ios', '1.0.3', 'top', p_limit => 30)
                        where id = 'd0000000-0000-4000-8000-000000000016'),
@@ -335,7 +369,9 @@ select is(array(select id from public.listen_tracks('ios', '1.0.3', 'creator', '
         'd0000000-0000-4000-8000-000000000016']::uuid[],
   'Creator: only that creator, newest first');
 select is(array(select id from public.listen_tracks('ios', '1.0.3', 'creator', 'c0000000-0000-4000-8000-000000000003', p_limit => 30)),
-  '{}'::uuid[], 'Creator: a creator who has not opted in has no tracks');
+  array['d0000000-0000-4000-8000-000000000002']::uuid[], 'Creator: a creator with no preferences row has tracks');
+select is(array(select id from public.listen_tracks('ios', '1.0.3', 'creator', 'c0000000-0000-4000-8000-000000000004', p_limit => 30)),
+  '{}'::uuid[], 'Creator: a creator who opted out has no tracks');
 select results_eq(
   $$ select username, display_name, video_key, caption, duration_s, like_count, liked_by_me
        from public.listen_tracks('ios', '1.0.3', 'creator', 'c0000000-0000-4000-8000-000000000009', p_limit => 1) $$,
@@ -346,7 +382,7 @@ select results_eq(
 -- Keyset paging: every page joined equals the single list, with no duplicates or gaps.
 select is(pg_temp.paged('latest', null, 3),
   array(select id from public.listen_tracks('ios', '1.0.3', 'latest', p_limit => 30)),
-  'Latest pages of 3 (three pages) join to the full list');
+  'Latest pages of 3 (three full pages) join to the full list');
 select is(pg_temp.paged('top', null, 3),
   array(select id from public.listen_tracks('ios', '1.0.3', 'top', p_limit => 30)),
   'Top pages of 3 (three pages, likes cursor) join to the full list');
@@ -365,7 +401,7 @@ select pg_temp.as_admin_db();
 
 select pg_temp.as_anon();
 select is((select count(*)::int from public.listen_tracks('ios', '1.0.3', 'following')), 0, 'Following is empty for anon');
-select is((select count(*)::int from public.listen_tracks('android', '1.0.3', 'latest', p_limit => 30)), 11,
+select is((select count(*)::int from public.listen_tracks('android', '1.0.3', 'latest', p_limit => 30)), 12,
   'anon gets Latest on Android too, without bob''s blocks and reports');
 select pg_temp.as_admin_db();
 
@@ -493,7 +529,14 @@ select is((select listen_excluded from public.videos where id = 'd0000000-0000-4
   'a published post starts with listen_excluded = false');
 select pg_temp.as_anon();
 select ok(pg_temp.listed('d0000000-0000-4000-8000-000000000030', 'c0000000-0000-4000-8000-000000000001'),
-  'a new post by an opted-in creator is a track with no extra step');
+  'a new post is a track with no extra step');
+-- Opting out also covers posts made after the switch was turned off.
+update public.listen_preferences set include_posts = false where user_id = 'c0000000-0000-4000-8000-000000000001';
+select pg_temp.as_anon();
+select ok(not pg_temp.listed('d0000000-0000-4000-8000-000000000030', 'c0000000-0000-4000-8000-000000000001'),
+  'a new post by a creator who opted out is not a track');
+select pg_temp.as_admin_db();
+update public.listen_preferences set include_posts = true where user_id = 'c0000000-0000-4000-8000-000000000001';
 select pg_temp.as_admin_db();
 
 -- Owners read the opt-out flag with their post (the post sheet's select).
