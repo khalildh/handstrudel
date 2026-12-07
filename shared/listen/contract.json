@@ -1,0 +1,118 @@
+{
+  "version": 2,
+  "switches": {
+    "enabled": { "key": "listen.enabled", "type": "bool", "default": false, "server_enforced": true },
+    "creator_controls": { "key": "listen.creator_controls", "type": "bool", "default": false, "server_enforced": false, "implied_by": "listen.enabled" }
+  },
+  "rpc": {
+    "name": "listen_tracks",
+    "params": ["p_platform", "p_app_version", "p_mode", "p_creator", "p_after_likes", "p_after_created_at", "p_after_id", "p_limit"],
+    "platforms": ["ios", "android"],
+    "modes": ["top", "latest", "following", "creator"],
+    "limit": { "default": 20, "min": 1, "max": 30 },
+    "top_window_days": 30,
+    "columns": ["id", "user_id", "username", "display_name", "avatar_key", "video_key", "thumb_key", "caption", "instrument", "instrument_spec_name", "duration_s", "like_count", "liked_by_me", "created_at"],
+    "nullable_columns": ["display_name", "avatar_key", "thumb_key", "caption", "instrument", "instrument_spec_name", "duration_s"],
+    "cursor": {
+      "top": ["like_count", "created_at", "id"],
+      "latest": ["created_at", "id"],
+      "following": ["created_at", "id"],
+      "creator": ["created_at", "id"]
+    },
+    "errors": { "off": "LISTEN_OFF", "bad_request": "LISTEN_BAD_REQUEST" }
+  },
+  "consent": {
+    "account_table": "listen_preferences",
+    "account_column": "include_posts",
+    "account_default": false,
+    "post_column": "listen_excluded",
+    "post_default": false,
+    "track_when": "include_posts and not listen_excluded and not is_play_along"
+  },
+  "visibility_cases": [
+    { "id": "public_opted_in_included", "expect_listed": true },
+    { "id": "creator_not_opted_in_excluded", "expect_listed": false },
+    { "id": "creator_opted_out_excluded", "expect_listed": false },
+    { "id": "post_excluded", "expect_listed": false },
+    { "id": "play_along_excluded", "expect_listed": false },
+    { "id": "hidden_excluded", "expect_listed": false },
+    { "id": "owner_hidden_excluded", "expect_listed": false },
+    { "id": "banned_excluded", "expect_listed": false },
+    { "id": "blocked_by_viewer_excluded", "expect_listed": false },
+    { "id": "blocked_viewer_excluded", "expect_listed": false },
+    { "id": "reported_by_me_excluded", "expect_listed": false },
+    { "id": "no_username_excluded", "expect_listed": false },
+    { "id": "pending_upload_absent", "expect_listed": false },
+    { "id": "deleted_absent", "expect_listed": false },
+    { "id": "switch_off_refused", "expect_error": "LISTEN_OFF" }
+  ],
+  "player": {
+    "previous_restart_threshold_s": 3,
+    "max_consecutive_failures": 3,
+    "load_more_within_rows": 3,
+    "scrubber_step_s": 5,
+    "buffered_ahead_items": 1
+  },
+  "player_cases": [
+    { "id": "previous_restarts_after_threshold", "queue": 3, "index": 1, "position_s": 4.0, "action": "previous", "expect_index": 1, "expect_position_s": 0 },
+    { "id": "previous_goes_back_before_threshold", "queue": 3, "index": 1, "position_s": 2.0, "action": "previous", "expect_index": 0, "expect_position_s": 0 },
+    { "id": "previous_at_start_restarts", "queue": 3, "index": 0, "position_s": 1.0, "action": "previous", "expect_index": 0, "expect_position_s": 0 },
+    { "id": "end_advances", "queue": 3, "index": 0, "action": "ended", "expect_index": 1, "expect_playing": true },
+    { "id": "end_of_queue_requests_page", "queue": 3, "index": 2, "has_more": true, "action": "ended", "expect_load_more": true },
+    { "id": "end_of_last_page_stops", "queue": 3, "index": 2, "has_more": false, "action": "ended", "expect_index": 2, "expect_playing": false },
+    { "id": "no_audio_skips", "queue": 3, "index": 0, "action": "no_audio", "expect_index": 1, "expect_failed": [0] },
+    { "id": "three_failures_stop", "queue": 4, "index": 0, "action": "fail_x3", "expect_playing": false, "expect_error": "play_failed" },
+    { "id": "background_pauses_no_resume", "queue": 2, "index": 0, "playing": true, "action": "background_then_foreground", "expect_playing": false },
+    { "id": "inactive_keeps_playing", "queue": 2, "index": 0, "playing": true, "action": "inactive_then_active", "expect_playing": true },
+    { "id": "interruption_resumes_if_was_playing", "queue": 2, "index": 0, "playing": true, "action": "interruption_should_resume", "expect_playing": true },
+    { "id": "interruption_no_resume_if_paused", "queue": 2, "index": 0, "playing": false, "action": "interruption_should_resume", "expect_playing": false },
+    { "id": "gone_removes_row", "queue": 3, "index": 1, "action": "http_404", "expect_queue": 2, "expect_index": 1 },
+    { "id": "switch_mode_keeps_queue", "queue": 3, "index": 1, "playing": true, "action": "switch_mode", "expect_queue": 3, "expect_index": 1, "expect_playing": true },
+    { "id": "refresh_keeps_current", "queue": 3, "index": 1, "playing": true, "action": "refresh_source_list", "expect_index": 1, "expect_playing": true },
+    { "id": "tap_in_other_list_replaces_queue", "queue": 3, "index": 1, "action": "tap_row_0_of_other_list_of_2", "expect_queue": 2, "expect_index": 0, "expect_playing": true },
+    { "id": "creator_blocked_leaves_queue", "queue": 3, "index": 0, "action": "block_creator_of_index_0", "expect_queue_excludes_creator": true, "expect_index": 0 }
+  ],
+  "sample_page": [
+    { "id": "00000000-0000-4000-8000-000000000001", "user_id": "00000000-0000-4000-8000-0000000000a1", "username": "lina", "display_name": "Lina", "avatar_key": null, "video_key": "videos/00000000-0000-4000-8000-0000000000a1/screened/00000000-0000-4000-8000-000000000001.mp4", "thumb_key": "thumbs/00000000-0000-4000-8000-0000000000a1/screened/00000000-0000-4000-8000-000000000001.jpg", "caption": "night wheel", "instrument": "Glass Pad", "instrument_spec_name": null, "duration_s": 42.5, "like_count": 12, "liked_by_me": false, "created_at": "2026-12-01T10:00:00+00:00" },
+    { "id": "00000000-0000-4000-8000-000000000002", "user_id": "00000000-0000-4000-8000-0000000000a2", "username": "omar", "display_name": null, "avatar_key": "avatars/00000000-0000-4000-8000-0000000000a2/a.jpg", "video_key": "videos/00000000-0000-4000-8000-0000000000a2/screened/00000000-0000-4000-8000-000000000002.mp4", "thumb_key": "thumbs/00000000-0000-4000-8000-0000000000a2/screened/00000000-0000-4000-8000-000000000002.jpg", "caption": "", "instrument": null, "instrument_spec_name": null, "duration_s": 15, "like_count": 3, "liked_by_me": true, "created_at": "2026-11-30T09:30:00+00:00" },
+    { "id": "00000000-0000-4000-8000-000000000003", "user_id": "00000000-0000-4000-8000-0000000000a1", "username": "lina", "display_name": "Lina", "avatar_key": null, "video_key": "videos/00000000-0000-4000-8000-0000000000a1/legacy.mp4", "thumb_key": null, "caption": "", "instrument": "Pad", "instrument_spec_name": "Night Glass", "duration_s": null, "like_count": 0, "liked_by_me": false, "created_at": "2026-11-29T08:00:00+00:00" }
+  ],
+  "sample_next_cursor": {
+    "top": { "p_after_likes": 0, "p_after_created_at": "2026-11-29T08:00:00+00:00", "p_after_id": "00000000-0000-4000-8000-000000000003" },
+    "latest": { "p_after_created_at": "2026-11-29T08:00:00+00:00", "p_after_id": "00000000-0000-4000-8000-000000000003" }
+  },
+  "sample_row_labels": [
+    "night wheel, by @lina, 0:43",
+    "Performance, by @omar, 0:15",
+    "Night Glass, by @lina"
+  ],
+  "ui_fixture": {
+    "launch_env": "HANDSTRUDEL_LISTEN_FIXTURE",
+    "tracks": "sample_page",
+    "off_value": "off",
+    "fake_duration_s": 3,
+    "note": "The UI test process reads this file via #filePath and passes the sample_page JSON (or \"off\") in the launch environment; the app never reads repo files."
+  },
+  "accessibility_ids": ["listen-open", "listen-options-item", "listen-close", "listen-mode-top", "listen-mode-latest", "listen-mode-following", "listen-row-<videoId>", "listen-mini", "listen-mini-play", "listen-mini-next", "listen-player", "listen-player-play", "listen-player-next", "listen-player-previous", "listen-player-scrubber", "listen-player-like", "listen-player-view-post", "listen-creator-follow", "listen-empty", "listen-error", "listen-off", "listen-post-item", "listen-post-toggle", "listen-settings-row", "listen-settings-toggle", "profile-play-tracks"],
+  "strings": {
+    "open_button_label": "Listen", "title": "Listen", "close": "Close",
+    "mode_top": "Top", "mode_latest": "Latest", "mode_following": "Following",
+    "fallback_title": "Performance", "no_sound": "No sound",
+    "empty_title": "Nothing to listen to yet", "empty_body": "Posts show up here when their creators include them in Listen.",
+    "empty_top_title": "Nothing in Top this month", "see_latest": "See Latest",
+    "following_none_body": "Follow creators to hear their new posts here.",
+    "empty_following_title": "No tracks from people you follow yet", "browse_top": "Browse Top",
+    "signed_out_following": "Sign in to hear people you follow.", "sign_in": "Sign in",
+    "error_title": "Couldn't load tracks", "error_body": "Check your connection and try again.", "try_again": "Try again",
+    "play_failed": "Couldn't play these tracks.", "off_title": "Listen isn't available right now.",
+    "creator_empty": "No tracks yet", "creator_empty_own": "Your posts aren't in Listen", "open_settings": "Listen settings",
+    "follow": "Follow", "following_button": "Following",
+    "play": "Play", "pause": "Pause", "next": "Next track", "previous": "Previous track", "open_player_hint": "Opens the player",
+    "view_post": "View post", "like": "Like", "unlike": "Unlike", "play_tracks": "Play tracks",
+    "post_menu_item": "Listen", "post_toggle": "Include this post in Listen",
+    "post_play_along": "Play-alongs aren't included in Listen.", "post_account_off": "Your posts aren't in Listen.",
+    "settings_row": "Listen", "settings_title": "Listen", "settings_toggle": "Include my posts in Listen",
+    "settings_footer": "Covers your old and new posts. To leave one out, use Listen in that post's menu. Posts recorded in a jam include the other players' sound.",
+    "save_failed": "Couldn't save. Try again."
+  }
+}

@@ -79,6 +79,11 @@ jobs:
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterOrbsAndPulsePlayFromTouchThenTheWheelComesBack \
             -only-testing:HandStrudelUITests/RemoteConfigUITests \
             -only-testing:HandStrudelUITests/AIInstrumentUITests \
+            -only-testing:HandStrudelUITests/ListenUITests/testListenHiddenByDefault \
+            -only-testing:HandStrudelUITests/ListenUITests/testCreatorControlsWithoutListen \
+            -only-testing:HandStrudelUITests/ListenUITests/testListenPlaysAndAdvances \
+            -only-testing:HandStrudelUITests/ListenUITests/testListenOffShowsUnavailable \
+            -only-testing:HandStrudelUITests/ListenUITests/testDeepLinkClosesListen \
             -only-testing:HandStrudelUITests/PostInstrumentUITests \
             -parallel-testing-enabled NO \
             -test-timeouts-enabled YES \

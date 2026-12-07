@@ -403,6 +403,7 @@ struct ContentView: View {
         .preferredColorScheme(destination == .feed && feedHasVideo && !engine.isRunning ? .dark : theme.colorScheme)
         .onChange(of: engine.isRunning) { running in
             if running {
+                ListenPresence.shared.close()
                 startingSession = false
                 replyTarget = pendingReply
                 pendingReply = nil
@@ -799,6 +800,7 @@ struct ContentView: View {
     }
 
     private func openSocialLink(_ url: URL) {
+        if ListenPresence.shared.closeThen({ openSocialLink(url) }) { return }
         if InstrumentDocument.isInstrumentFile(url) { return openInstrumentFile(url) }
         if AISongLink.matches(url) {
             AISongCenter.shared.openFromLink()
