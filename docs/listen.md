@@ -52,7 +52,7 @@ Design decisions made in this spec. The owner can overturn any of them; see sect
 - **Remote config keys** (bool, default `false`), added to `shared/remote-config/keys.json`, iOS `RemoteConfigKeys` and Android `RemoteConfigKeys` / `RemoteValues`:
   - `listen.enabled`: listening surface plus server switch.
   - `listen.creator_controls`: creator settings only. The creator UI shows when `creator_controls || enabled`.
-- **One migration**, `supabase/migrations/20261207000000_listen.sql`, containing:
+- **One migration**, `supabase/migrations/20261207000100_listen.sql`, containing:
   - `videos.listen_excluded` and its owner column grant
   - the `listen_preferences` table and its touch trigger
   - `listen_creator_included()`, `listen_enabled_for()` and `listen_tracks()`
@@ -334,7 +334,7 @@ When ipad/native and ipad/native-social merge:
 
 ## 4. Data model and migration
 
-The migration is `supabase/migrations/20261207000000_listen.sql`. It sorts after `20261206000001_ai_songs_validate_notification_kinds.sql` on both branches. It is **purely additive**. It redefines no existing function, view, trigger or constraint, so `publish_screened_video`, `feed_videos`, the funnel and `protect_video_columns` are untouched.
+The migration is `supabase/migrations/20261207000100_listen.sql`. It sorts after `20261206000001_ai_songs_validate_notification_kinds.sql` on both branches. Its version is `20261207000100`, not `20261207000000`, because the AI-songs Suno branches already use `20261207000000_ai_songs_suno_live.sql` and Supabase keys `schema_migrations` on the version prefix. The two migrations touch disjoint objects, so they can apply in either order. It is **purely additive**. It redefines no existing function, view, trigger or constraint, so `publish_screened_video`, `feed_videos`, the funnel and `protect_video_columns` are untouched.
 
 ```sql
 -- 1. Per-post opt-out. Fast default (no table rewrite). Owners may change it.
@@ -744,7 +744,7 @@ Branches (never push to protected branches):
   - Database Tests do not run on `android/**`.
 
 ### Backend (B). Owns `supabase/**` and `shared/**`
-- **B1.** `supabase/migrations/20261207000000_listen.sql` (section 4).
+- **B1.** `supabase/migrations/20261207000100_listen.sql` (section 4).
 - **B2.** `shared/remote-config/keys.json` (both keys) and `shared/listen/contract.json` (Appendix A).
 - **B3.** `supabase/tests/database/listen.test.sql`.
 
