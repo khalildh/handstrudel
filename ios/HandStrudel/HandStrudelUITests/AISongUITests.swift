@@ -209,7 +209,9 @@ final class AISongUITests: XCTestCase {
         XCTAssertTrue(open.waitForExistence(timeout: 10), "the HandStrudel+ page")
         let used = element("ai-song-plus-free-used")
         XCTAssertTrue(used.exists)
-        XCTAssertEqual(used.label, "You've used your free AI song. HandStrudel+ includes 5 AI songs a month.")
+        // The number is the allowance's limit (the fake's is 3), else 5.
+        XCTAssertTrue(used.label.hasPrefix("You've used your free AI song. HandStrudel+ includes "), used.label)
+        XCTAssertTrue(used.label.hasSuffix(" AI songs a month."), used.label)
         XCTAssertTrue(element("ai-song-plus-note").exists, "the server's plus_note under it")
         XCTAssertFalse(element("ai-song-create").exists)
         XCTAssertFalse(fakeCalls().contains("create"), "nothing is sent")
