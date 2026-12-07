@@ -139,9 +139,7 @@ struct ControlSheet: View {
         } message: { Text(audioExportError ?? "") }
         .sheet(item: $paywallPackId) { packId in
             paywallSheet(for: packId)
-                .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                .presentationDragIndicator(.visible)
-                .regularSheetSizing(.page, when: layout.isRegular)
+                .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.medium, .large])
         }
         .task {
             if storeManager.products.isEmpty {

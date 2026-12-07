@@ -15,6 +15,18 @@ extension View {
         }
     }
 
+    /// A paywall (or other tall) sheet: compact keeps the detents given and a drag indicator, exactly as
+    /// before; regular width is a page sheet with no detents, because a sheet given detents stays form-sized
+    /// on iPad whatever its `presentationSizing`, which cut off the plan cards.
+    @ViewBuilder
+    func paywallSheetSizing(regular: Bool, compactDetents: Set<PresentationDetent>) -> some View {
+        if regular {
+            adaptiveSheetSizing(.page)
+        } else {
+            presentationDetents(compactDetents).presentationDragIndicator(.visible)
+        }
+    }
+
     /// `.keyboardShortcut(.cancelAction)`, for the Done, Cancel and Close buttons of the sheets home owns, so
     /// Escape and Command-period close them (section 1.8).
     func closesWithEscape() -> some View {

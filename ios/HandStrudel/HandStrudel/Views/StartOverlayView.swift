@@ -190,9 +190,7 @@ struct StartOverlayView: View {
         }
         .sheet(isPresented: $showRootPaywall) {
             proPaywall(storeManager: storeManager)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
-                .regularSheetSizing(.page, when: layout.isRegular)
+                .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.large])
         }
         .onChange(of: scenePhase) { if $0 != .active { stopPreview() } }
         .onChange(of: starting) { if $0 { stopPreview() } }
@@ -1322,9 +1320,7 @@ struct InstrumentPickerSheet: View {
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
                     // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
-                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(.page, when: layout.isRegular)
-                    .presentationDragIndicator(.visible)
+                    .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.medium, .large])
             }
         }
     }
@@ -1416,9 +1412,7 @@ struct ProgressionPickerSheet: View {
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
                     // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
-                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(.page, when: layout.isRegular)
-                    .presentationDragIndicator(.visible)
+                    .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.medium, .large])
             }
         }
     }
@@ -1549,9 +1543,7 @@ struct ScalePickerSheet: View {
             .sheet(isPresented: $showPaywall) {
                 proPaywall(storeManager: storeManager)
                     // Regular width: a whole page sheet, tall enough for the plan cards and their buttons.
-                    .presentationDetents(layout.isRegular ? [.large] : [.medium, .large])
-                    .regularSheetSizing(.page, when: layout.isRegular)
-                    .presentationDragIndicator(.visible)
+                    .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.medium, .large])
             }
         }
     }

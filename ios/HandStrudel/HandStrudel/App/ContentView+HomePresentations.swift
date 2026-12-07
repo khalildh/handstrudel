@@ -40,10 +40,8 @@ extension ContentView {
         }
         .sheet(item: $lockedSound, onDismiss: resumeUnlockedSound) { offer in
             proPaywall(storeManager: storeManager, title: offer.title, detail: offer.detail)
-                .presentationDetents([.large])
-                .presentationDragIndicator(.visible)
                 // Regular width: a page sheet, so the plan cards and their buttons fit without scrolling.
-                .regularSheetSizing(.page, when: layout.isRegular)
+                .paywallSheetSizing(regular: layout.isRegular, compactDetents: [.large])
         }
         // "Store..." in the app menu, and the Store row of the Account settings list in regular width.
         .sheet(isPresented: $homeUI.showStore) {
