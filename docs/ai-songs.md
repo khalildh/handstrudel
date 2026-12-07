@@ -60,7 +60,7 @@ All cost control is on the server: a master switch (off), a per-account allowanc
 calendar month (default 3 AI songs, and at most 2 more failed tries), a global cap per UTC day
 (default 20) that is taken at the moment a job is queued, one AI song in the making per player,
 an optional HandStrudel+ requirement checked against RevenueCat by the server (with one free AI
-song per account before it applies, 15.13), a breaker that
+song per account before it applies, 15.12), a breaker that
 pauses the public path when the provider keeps failing, and counts that are derived from job
 rows so nothing can be refunded twice.
 
@@ -220,8 +220,8 @@ Each app holds the last **successful** answer of `ai_song_status` for the curren
    shown: a full-width `.bordered` button, SF Symbol `wand.and.stars`, title **Make an AI song**,
    identifier `draft-ai-song`, and under it in `.caption` / `.secondary`: `copy.button_note`.
    If `status.active_job` belongs to this draft the title is **AI song in the making…**; if it
-   belongs to another take the title stays and the tap explains (2.5). When
-   `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
+   belongs to another take the title stays and the tap explains (2.5). When the player is
+   signed in, `status.requires_plus`, `status.free_remaining` is 0 and the device says the player has no
    HandStrudel+, the title carries a small "PLUS" capsule built in the feature's own file (the app's existing badge views are
    private). The button is disabled while the editor is busy or cannot export.
    **The button owns its own sheets**: one `.sheet(item:)` attached to the button view presents
@@ -368,7 +368,7 @@ becomes false and the page is shown again before the next AI song.
 
 ### 2.7 HandStrudel+ (only when `status.requires_plus` is true)
 
-Owner decision of 2026-12-07 (15.13): AI songs are a HandStrudel+ feature, and every account
+Owner decision of 2026-12-07 (15.12): AI songs are a HandStrudel+ feature, and every account
 gets **one free AI song for its whole life** (`status.free_remaining`, from the server setting
 `free_creations`). HandStrudel+ means the subscription entitlement `plus_features`; the one-time
 Pro purchase does not count. Members make `allowance.limit` (5) AI songs per UTC month.
@@ -378,25 +378,46 @@ The device's own purchase state (`storeManager.hasPlusFeatures` on iOS,
 decides (8.3). It is asked after consent and after the capacity checks, so nobody pays and then
 meets a full day.
 
-- `free_remaining > 0`: no HandStrudel+ page. Unless the device says HandStrudel+, the create
-  page shows, instead of the allowance line of 2.8, "Your free AI song" with "After this one, AI
-  songs come with HandStrudel+." in secondary text (`ai-song-free-note`).
-- `free_remaining == 0` and the device says no Plus: the flow sheet shows a page titled **AI
-  songs come with HandStrudel+** with "You've made your free AI song." over `copy.plus_note`
-  (its `{limit}` replaced), a primary button **See HandStrudel+** (`ai-song-plus-open`) and
-  **Not now**. The button opens the existing store as a nested sheet (iOS
+- `free_remaining > 0`: no HandStrudel+ page. Unless the device says HandStrudel+, the draft
+  button carries "1 free AI song" (in place of the PLUS capsule; "{n} free AI songs" when more
+  are left), and the create page shows, instead of the allowance line of 2.8, "Your first AI
+  song is free. After that, AI songs come with HandStrudel+." (`ai-song-free-note`; with more
+  than one left: "Your next {n} AI songs are free. After that, AI songs come with
+  HandStrudel+."). The library's top line and a failed job's page show the same line.
+- `free_remaining == 0` and the device says no Plus: the PLUS capsule on the draft button, and no
+  line in place of the allowance line on the create page, in the library or on a failed job (a
+  month's count would mislead). The flow sheet shows a page titled **AI
+  songs come with HandStrudel+** with "You've used your free AI song. HandStrudel+ includes
+  {limit} AI songs a month." (`ai-song-plus-free-used`; `{limit}` is `allowance.limit` when
+  positive, else 5), under it as secondary text `copy.plus_note` with its `{limit}` replaced
+  (`ai-song-plus-note`), a primary button
+  **See HandStrudel+** (`ai-song-plus-open`) and
+  **Not now**. The first line only when the answer carried a valid `free_remaining` (iOS
+  `freeRemainingKnown`, Android `AISongStatus.freeRemainingKnown`); without it (a server before
+  20261207000200, or a bad value) the page shows `copy.plus_note` alone, in body text. An answer
+  under `free_creations` 0 ("HandStrudel+ only", 5.3) carries `free_remaining` 0 exactly like a
+  used free AI song and cannot be told apart from it; the page then says the free AI song is
+  used. The button opens the existing store as a nested sheet (iOS
   `StoreView(storeManager:highlight: .plus, …)`; Android a `StoreEntryPoints` opener). When
   `hasPlusFeatures` becomes true, close the store and go on to the create page.
 - `create` answers `PLUS_REQUIRED` although the device says Plus: show on the create page "Your
   HandStrudel+ membership isn't linked to this account yet. Open HandStrudel+ and tap Restore
   purchases, then try again." with a button to the store.
 - `create` answers `PLUS_REQUIRED` while the device says no Plus (the free AI song was used
-  meanwhile, for example on another device): refresh `status` and show the HandStrudel+ page.
+  meanwhile, for example on another device): refresh `status`, show the HandStrudel+ page and
+  announce "You've used your free AI song." (VoiceOver; TalkBack hears it after the page title).
+- Signed out there is no badge, no free note and no HandStrudel+ page: the signed-out answer
+  has neither `requires_plus` nor `free_remaining`, and the account signed in with decides.
 - `status.plus_active` is the server's view (its newest RevenueCat lookup for the account in
   the last day found HandStrudel+). It is display information only: false means "not seen",
   never "has no HandStrudel+", and the apps never gate on it.
 - When `requires_plus` is false nothing about HandStrudel+ is shown (and `free_remaining` is 0:
   everyone creates within the month's allowance).
+- **One wording, two apps.** The words and rules above are the same on iOS (`AISongPlusOffer`,
+  `AISongText.freeBadge` / `freeNote` / `plusFreeUsed`) and Android (`AISongPlusGate`,
+  `res/values/strings.xml`); change them on both together and here first. How the apps read
+  `free_remaining` and `plus_active` is the one table
+  `supabase/functions/_shared/ai-songs/status-lenient-cases.json`, read by the tests of both.
 
 The owner must not set `requires_plus = true` (with or without free creations) before Suno has
 agreed in writing that AI songs may be offered as a feature of a paid subscription, with one
@@ -854,7 +875,7 @@ Signed out, available (exactly these eight keys):
 ```
 
 Signed in (always all of these keys, whether or not `available` is true; `free_remaining` and
-`plus_active` since 20261207000200, 15.13):
+`plus_active` since 20261207000200, 15.12):
 
 ```json
 {
@@ -920,8 +941,8 @@ Field meanings:
 | `available` | the caller may start AI songs right now (section 5.4 gives the exact rule) |
 | `library` | this build is supported, serving results is enabled, and the caller has at least one AI song that was queued and is not deleted |
 | `requires_plus` | the feature needs HandStrudel+ beyond the free creations; the server checks it at `create` |
-| `free_remaining` | (15.13, additive) the free AI songs this account can still make without HandStrudel+: `max(0, min(free − made, free + slack − sent))` over the account's whole life, where `made` is its AI songs that were queued and have not failed (deleted ones included, whether made with HandStrudel+ or not), `sent` its jobs sent to the provider whatever their outcome, `free` the server's `free_creations` (1) and `slack` its `failure_slack`. 0 whenever `requires_plus` is false. Only in the signed-in answer; missing reads as 0 |
-| `plus_active` | (15.13, additive) true when the server's newest HandStrudel+ lookup for this account, in the last 24 hours, found it. Display only: false means "not seen", never "no membership"; only `create` decides. Only in the signed-in answer; missing reads as false |
+| `free_remaining` | (15.12, additive) the free AI songs this account can still make without HandStrudel+: `max(0, min(free − made, free + slack − sent))` over the account's whole life, where `made` is its AI songs that were queued and have not failed (deleted ones included, whether made with HandStrudel+ or not), `sent` its jobs sent to the provider whatever their outcome, `free` the server's `free_creations` (1) and `slack` its `failure_slack`. 0 whenever `requires_plus` is false. Only in the signed-in answer; missing reads as 0 |
+| `plus_active` | (15.12, additive) true when the server's newest HandStrudel+ lookup for this account, in the last 24 hours, found it. Display only: false means "not seen", never "no membership"; only `create` decides. Only in the signed-in answer; missing reads as false |
 | `consent.accepted` | the caller's newest consent event is an agreement to the current `consent.version`; `accepted_at` is its time, else null |
 | `allowance.limit` | AI songs per UTC month (for a caller without HandStrudel+ while `requires_plus` is true, `create` honours `min(free_remaining, allowance.remaining)`) |
 | `allowance.used` | the caller's jobs queued this UTC month whose status is `queued`, `generating` or `ready` (deleted ones included) |
@@ -1112,7 +1133,7 @@ Rules, in the order the server applies them (the first that fails is the answer)
    `queued` or `generating` → `ANOTHER_IN_PROGRESS`; too many reservations in the last hour →
    `RATE_LIMITED`; the month used up (4.2) → `ALLOWANCE_USED`; today full → `DAILY_CAP`.
 4. The provider is not ready, or storage is not configured → `AI_SONG_UNAVAILABLE`.
-5. HandStrudel+ is required **and the caller has no free creation left** (15.13): too many
+5. HandStrudel+ is required **and the caller has no free creation left** (15.12): too many
    membership lookups in the last hour → `RATE_LIMITED`; RevenueCat could not be asked →
    `PLUS_CHECK_FAILED`; no membership → `PLUS_REQUIRED`. With a free creation left RevenueCat is
    not asked.
@@ -1618,7 +1639,7 @@ lowercase in keys. Nothing else may be put in a key.
 | `min_ios_build`, `min_android_build` | 0 | builds below this see nothing |
 | `min_contract` | 1 | raise to retire contract version 1 |
 | `blocked_regions` | `{}` | upper-case region codes that see nothing (client-declared, best effort) |
-| `requires_plus` | false | AI songs need HandStrudel+ beyond `free_creations` (checked by the server against RevenueCat; 15.13) |
+| `requires_plus` | false | AI songs need HandStrudel+ beyond `free_creations` (checked by the server against RevenueCat; 15.12) |
 | `free_creations` | 1 | AI songs an account may make in its whole life without HandStrudel+ while `requires_plus` is true; counted like the month (queued and not failed, plus the `failure_slack` bound on tries), never given back by deleting or by HandStrudel+ ending; 0 makes it HandStrudel+ only |
 | `plus_counts_promotional` | false | whether promotional HandStrudel+ time (invite rewards) satisfies `requires_plus` |
 | `monthly_allowance` | 5 (3 before 20261207000200) | AI songs per account per UTC calendar month (for HandStrudel+ members while `requires_plus` is true); a row still at the old default 3 was moved to 5 |
@@ -1968,7 +1989,7 @@ Why this holds:
 - `ai_song_reserve` is the only code that inserts jobs; `ai_song_mark_uploaded` is the only
   code that queues them.
 - A replay restamps `upload_url_expires_at`, because the handler is about to sign a new link.
-- The free creation (15.13) is checked the same way: under the account lock, after every other
+- The free creation (15.12) is checked the same way: under the account lock, after every other
   refusal, in the transaction that inserts the reservation, and only a reservation can become
   `queued`; so two requests at once can never both take the single free creation
   (`ai_songs_free_trial.test.sql` and scenario E of the concurrency script).
@@ -2669,7 +2690,7 @@ credits, Suno pages are bot-protected). Songs are public on Suno and played in t
    still false. Watch `ai_song.step` logs, the songs on the "HandStrudel" playlist, and
    `ai_song_suno_status()`. (`fake-embed` rehearses the apps' embed player without Suno.)
 5. **Open it**: `enabled = true`. To launch it as a HandStrudel+ feature with one free AI song
-   per account (owner decision of 2026-12-07, 15.13), and only once Suno has agreed in writing
+   per account (owner decision of 2026-12-07, 15.12), and only once Suno has agreed in writing
    that AI songs may sit behind a paid subscription with a free creation (section 13, step 11):
    `update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;`
    Run it only after step 1 (the migration, then `ai-songs` from this tree) is live.
@@ -2775,7 +2796,7 @@ be redefined (5.1); the library's first row is the job.
 | Provider readiness | not ready | `provider`, and for Suno `SUNO_API_KEY` or a stored, working Suno sign-in (6.7) |
 | Per-account AI songs | 5 per UTC month (3 before 20261207000200) | counted under the account lock (5.6) |
 | Per-account tries | 5 + 2 per UTC month | `failure_slack`; counts everything sent to the provider |
-| Free AI songs without HandStrudel+ | 1 per account, for life (1 + 2 tries) | `free_creations`, only while `requires_plus` (15.13) |
+| Free AI songs without HandStrudel+ | 1 per account, for life (1 + 2 tries) | `free_creations`, only while `requires_plus` (15.12) |
 | Global cap | 45 per UTC day (20 before 1.0.3) | taken under the global lock when a job is queued (5.6) |
 | One AI song in the making per account | always | `ANOTHER_IN_PROGRESS` |
 | Reservations | 6 per account per hour | `RATE_LIMITED` |
@@ -2805,7 +2826,7 @@ accepted bound for 1.0.2 (Appendix C, SEC-01).
 ### 8.3 HandStrudel+ (`plus.ts`)
 
 Only when `requires_plus` is true and the dry run says no free creation is left
-(`free_remaining` 0, 15.13), at `create`, after every cheap refusal and the provider check and
+(`free_remaining` 0, 15.12), at `create`, after every cheap refusal and the provider check and
 before the reservation (a confirmed membership is passed to the reservation as `p_plus`):
 
 1. `ai_song_plus_begin(user)`: `'cached'` → allowed without a lookup; `'limited'` →
@@ -3185,7 +3206,7 @@ are injected fakes):
 | `safe-fetch_test.ts` | every rule of 8.6: http, IP literal, port, user info, host not listed, subdomain listed, redirect to a listed and to an unlisted host, a third redirect, a body over the cap, a time-out; `safeRequest`: exact host only, redirects refused |
 | `mcp-client_test.ts` | against a fake in-process MCP server (`fakeMcpServer`): JSON and SSE answers, session id and protocol header, session reuse and re-initialize after a 404 (a failed re-open still means not executed), a per-call time limit, version negotiation, pagination, `isError`, JSON-RPC errors, HTTP statuses (transient / permanent / not executed), malformed answers, byte limit, time-out and abort, unsafe endpoints and redirects, the key never logged |
 | `suno-mcp-inspect_test.ts` | the inspect tool lists every tool and calls none; the key is never printed, even when echoed; unsafe URLs send nothing |
-| `api-free-trial_test.ts` | (15.13) the free creation: no RevenueCat call while one is left; `PLUS_REQUIRED` after it; the order dry run → provider → RevenueCat → reservation with `p_plus`; the free creation taken between dry run and reservation (one lookup); an older database without `free_remaining` fails closed; replays never ask |
+| `api-free-trial_test.ts` | (15.12) the free creation: no RevenueCat call while one is left; `PLUS_REQUIRED` after it; the order dry run → provider → RevenueCat → reservation with `p_plus`; the free creation taken between dry run and reservation (one lookup); an older database without `free_remaining` fails closed; replays never ask |
 | `plus_test.ts` | cached (no fetch), limited, active, lifetime (null expiry), expired, absent, promotional-only refused and accepted with `plus_counts_promotional`, 404, 500, time-out, key missing; the upper-cased id is used |
 | `provider-fake_test.ts` | every scenario of 6.6 against an injected clock; two jobs submitted in the same millisecond get different ids; the WAV is valid by `source-audio.ts`'s own reader |
 | `provider-suno_test.ts` | (1.0.3, 15.10) against an in-process fake Suno with the real result shapes (JSON text blocks, no session id) and argument schemas (`suno-mcp-tools.fixture.json`): the pipeline of 6.7 step by step; the upload link used only on a listed host and without the token; costless failures `not_accepted`; the cover error mapping; a lost answer recovered with the same idempotency key (one charge); a retry after a refusal with a new key; publish (`publish_pending`, 409, quota) and unpublish; playlist failures and find-or-create; SUNO_API_KEY wins over the sign-in; a 401 refreshes once; no secret in errors |
@@ -3508,14 +3529,14 @@ function, secret or Suno call was touched.
     on lyric moderation and the adversarial rehearsal of 8.4. **Set `requires_plus = true`
     only with Suno's written yes** (question 14) that AI songs may be offered as a feature of a
     paid subscription with one free creation per account, and then fix `plus_note` to the
-    approved wording. The owner decision of 2026-12-07 (15.13) is launched with exactly:
+    approved wording. The owner decision of 2026-12-07 (15.12) is launched with exactly:
 
     ```sql
     update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;
     ```
 
     Run it only after every pending migration (including `20261207000200_ai_songs_free_trial.sql`)
-    and then `ai-songs` from 1.0.3 are deployed (6.8 step 1, 15.13).
+    and then `ai-songs` from 1.0.3 are deployed (6.8 step 1, 15.12).
 
     Everyone keeps one free AI song for life; after it, HandStrudel+ members make 5 a UTC
     month; the one-time Pro purchase does not count. Without Suno's written yes keep
@@ -3554,7 +3575,7 @@ unfavourable one.
 | 11 | Do the consumer download limits or any per-download fee apply to API output; may users save and share the file, or only stream it? | `allow_save` and `allow_share` are server switches, on by default, set before switching on |
 | 12 | Rate limits, concurrent jobs, any beta quota, how throttling and "no credit" are signalled? | One job per account, 20 per day, the worker handles one job at a time; "busy" answers are retried three times; "no credit" pauses the feature |
 | 13 | What causes a rejection, are reasons distinguishable, does Suno want a stable per-user identifier, what should be pre-filtered? | One generic rejection message; no user identifier is sent; names, links, imitation phrases and obvious sexual or violent requests are filtered before sending |
-| 14 | May a third-party consumer app offer this through one server-side key; may it sit behind a paid subscription; any revenue share? | Free for signed-in players within the allowance; `requires_plus` (with `free_creations`, one free AI song per account, 15.13) exists, is off, and is not to be turned on without a written yes that covers the subscription and the free creation |
+| 14 | May a third-party consumer app offer this through one server-side key; may it sit behind a paid subscription; any revenue share? | Free for signed-in players within the allowance; `requires_plus` (with `free_creations`, one free AI song per account, 15.12) exists, is off, and is not to be turned on without a written yes that covers the subscription and the free creation |
 | 15 | Who owns the output, what licence do app and user get, commercial use or personal only? | "For personal use." and no ownership claim anywhere |
 | 16 | May a result be posted in HandStrudel's public feed, and combined with the take's video? | Not built; follow-up 1 in section 1.2 |
 | 17 | Required or preferred attribution wording or logo; brand guidelines; use of the name in the app, the store listings, screenshots and release notes? | Text label "AI-generated · Made with Suno", changeable on the server; no logo, no store-listing mention until approved |
@@ -3869,7 +3890,7 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
 - **Not done here**: the consent and copy wording for public songs. The embed players are in
-  15.11 (iOS) and 15.12 (Android).
+  15.11 (iOS) and 15.13 (Android).
 
 ### 15.11 iOS: Suno's embed player (1.0.3, `release/1.0.3-suno-embed`)
 
@@ -3930,59 +3951,7 @@ versions.
   local stand-in page at the embed's address, so no network; tapping its SUNO link leaves it in
   place). Added to the iOS CI list.
 
-### 15.12 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
-
-What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
-
-- **Rollout**: iOS (15.11) and Android both decode embed versions as of 1.0.3, so the 1.0.3 clients are ready; the server still ships with AI songs switched off.
-- **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
-  `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
-  else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
-  never uses `url`. `embed_url` is kept only when it is exactly `https://suno.com/embed/<uuid>`
-  and the version is not reported; `song_url` only when exactly `https://suno.com/song/<uuid>`
-  and not reported; `cover_image_url` only when `https` on `suno.ai`/`suno.com` (or a
-  subdomain), default port, no user info, query or fragment. Blank `title`/`style` read as null.
-  A bad value drops only that field, never the version. Rules and tests:
-  `aisong/AISongEmbed.kt`, `AISongEmbedTest.kt`.
-- **States of a version card** (2.11): reported → the reported text, as before; unknown kind, or
-  an embed without a usable `embed_url` → "This version can't be played in this version of
-  HandStrudel." (`ai-song-version-<n>-unavailable`); an embed → Suno's cover art (56 dp,
-  decorative), title and style shown natively, then the player, then the note **Plays from
-  Suno** where Save would be (`ai-song-version-<n>-plays-from-suno`) and **Share** when
-  `status.share` and `song_url` are there: plain text, `copy.share_text` (or the test text), a
-  space and `song_url`. No Save, no download, no native play button. Audio versions are
-  unchanged. The library row shows the first unreported version's cover (44 dp) when it has one.
-- **The player** (`ui/aisong/SunoEmbedPlayer.kt`, `ai-song-version-<n>-embed`, TalkBack "Suno
-  player for version <n>"): an `AndroidView` WebView, 160 dp tall, dark background; JavaScript
-  and DOM storage on, `mediaPlaybackRequiresUserGesture` true (the person taps Suno's play
-  button), no file or content access, no multiple windows, no mixed content, no JavaScript
-  interface. It loads only an `embed_url` that passes the check above. Navigation
-  (`AISongEmbed.navigation`): the main frame may only reload the same clip's embed (a fragment
-  is allowed); everything else, a tapped Suno logo or song link included, is blocked and
-  nothing opens outside the app; frames inside the embed may load `https` only. While loading:
-  a spinner and "Loading the player…"; a main-frame error, HTTP 408, 429 or ≥ 500, TLS error or
-  a dead renderer: "Couldn't load the player. Check your connection and try again." and **Try
-  again** (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView; any other HTTP 4xx
-  on the embed page (the clip is private, deleted or unpublished on Suno's side,
-  `AISongEmbed.httpFailure`): "This version can't be played in this version of HandStrudel."
-  without Try again (`ai-song-version-<n>-embed-gone`). Until the page has loaded, the loading
-  or failure overlay takes every touch and the WebView is hidden from TalkBack; the TalkBack
-  name is set once, on the card's player box, not on the WebView. **One thing plays at a time**
-  (as 2.11 for audio): touching one embed player pauses the media of every other embed player on
-  the screen (the pause script only; they stay loaded) and the native audio player, and starting
-  the native player pauses every embed player. This needs no JavaScript interface: the WebView's
-  touch listener sees the touch and never consumes it. A player started by TalkBack (no touch)
-  does not stop the others. On `ON_STOP` the page's
-  media is paused (a script pauses every `audio`/`video`) and the WebView paused; on `ON_START`
-  it is resumed (without playing). Leaving the composition (screen closed, delete) pauses,
-  stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
-  would stop the instrument's WebView.
-- **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
-  decoding, link checks, navigation policy, HTTP errors, share text). iOS mirrors the decoding
-  and link cases in `SunoEmbedTests` (15.11). The app has no Compose UI test setup
-  (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
-
-### 15.13 One free AI song, then HandStrudel+ (1.0.3, `release/1.0.3-ai-free-trial`)
+### 15.12 One free AI song, then HandStrudel+ (1.0.3, `release/1.0.3-ai-free-trial`)
 
 Owner decision of 2026-12-07: AI songs are a HandStrudel+ feature (subscription, RevenueCat
 entitlement `plus_features`; the one-time Pro purchase does not count). Every account gets
@@ -4051,43 +4020,95 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   path and is counted here, and such a member's `plus_active` stays false until a later create
   looks the membership up. Entitlements are unaffected; only these counts and the display are.
 
+### 15.13 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
+
+What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
+
+- **Rollout**: iOS (15.11) and Android both decode embed versions as of 1.0.3, so the 1.0.3 clients are ready; the server still ships with AI songs switched off.
+- **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
+  `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
+  else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
+  never uses `url`. `embed_url` is kept only when it is exactly `https://suno.com/embed/<uuid>`
+  and the version is not reported; `song_url` only when exactly `https://suno.com/song/<uuid>`
+  and not reported; `cover_image_url` only when `https` on `suno.ai`/`suno.com` (or a
+  subdomain), default port, no user info, query or fragment. Blank `title`/`style` read as null.
+  A bad value drops only that field, never the version. Rules and tests:
+  `aisong/AISongEmbed.kt`, `AISongEmbedTest.kt`.
+- **States of a version card** (2.11): reported → the reported text, as before; unknown kind, or
+  an embed without a usable `embed_url` → "This version can't be played in this version of
+  HandStrudel." (`ai-song-version-<n>-unavailable`); an embed → Suno's cover art (56 dp,
+  decorative), title and style shown natively, then the player, then the note **Plays from
+  Suno** where Save would be (`ai-song-version-<n>-plays-from-suno`) and **Share** when
+  `status.share` and `song_url` are there: plain text, `copy.share_text` (or the test text), a
+  space and `song_url`. No Save, no download, no native play button. Audio versions are
+  unchanged. The library row shows the first unreported version's cover (44 dp) when it has one.
+- **The player** (`ui/aisong/SunoEmbedPlayer.kt`, `ai-song-version-<n>-embed`, TalkBack "Suno
+  player for version <n>"): an `AndroidView` WebView, 160 dp tall, dark background; JavaScript
+  and DOM storage on, `mediaPlaybackRequiresUserGesture` true (the person taps Suno's play
+  button), no file or content access, no multiple windows, no mixed content, no JavaScript
+  interface. It loads only an `embed_url` that passes the check above. Navigation
+  (`AISongEmbed.navigation`): the main frame may only reload the same clip's embed (a fragment
+  is allowed); everything else, a tapped Suno logo or song link included, is blocked and
+  nothing opens outside the app; frames inside the embed may load `https` only. While loading:
+  a spinner and "Loading the player…"; a main-frame error, HTTP 408, 429 or ≥ 500, TLS error or
+  a dead renderer: "Couldn't load the player. Check your connection and try again." and **Try
+  again** (`ai-song-version-<n>-embed-retry`), which builds a fresh WebView; any other HTTP 4xx
+  on the embed page (the clip is private, deleted or unpublished on Suno's side,
+  `AISongEmbed.httpFailure`): "This version can't be played in this version of HandStrudel."
+  without Try again (`ai-song-version-<n>-embed-gone`). Until the page has loaded, the loading
+  or failure overlay takes every touch and the WebView is hidden from TalkBack; the TalkBack
+  name is set once, on the card's player box, not on the WebView. **One thing plays at a time**
+  (as 2.11 for audio): touching one embed player pauses the media of every other embed player on
+  the screen (the pause script only; they stay loaded) and the native audio player, and starting
+  the native player pauses every embed player. This needs no JavaScript interface: the WebView's
+  touch listener sees the touch and never consumes it. A player started by TalkBack (no touch)
+  does not stop the others. On `ON_STOP` the page's
+  media is paused (a script pauses every `audio`/`video`) and the WebView paused; on `ON_START`
+  it is resumed (without playing). Leaving the composition (screen closed, delete) pauses,
+  stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
+  would stop the instrument's WebView.
+- **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
+  decoding, link checks, navigation policy, HTTP errors, share text). iOS mirrors the decoding
+  and link cases in `SunoEmbedTests` (15.11). The app has no Compose UI test setup
+  (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
+
 ### 15.14 Android: one free AI song (1.0.3, `android/1.0.3-ai-free-trial`)
 
-What the Android app does with 15.13. iOS is to follow the same rules and words.
+What the Android app does with 15.12; the rules and words are those of 2.7, shared with iOS
+(`release/1.0.3-ai-free-trial-ios`, `AISongPlusOffer`).
 
 - **Decoding** (`AISongStatus.decode`): `free_remaining` is a JSON number that is a
-  non-negative integer, else 0 (missing, null, a string, a boolean, a fraction, a negative
-  number, an object or an array); `plus_active` is a JSON boolean, else false. A bad value never
-  fails the answer. The cases are the tables `FREE_REMAINING_CASES` and `PLUS_ACTIVE_CASES` in
-  `AISongFreeTrialTest.kt`, for iOS to mirror.
-- **The decision** (`aisong/AISongPlusGate.kt`, pure): `requires_plus` false → nothing about
-  HandStrudel+; the device says HandStrudel+ → the allowance line; `free_remaining > 0` → the
-  free path; otherwise the HandStrudel+ page. `plus_active` is never read. `PLUS_REQUIRED` from
-  `create`: the device says HandStrudel+ → the "isn't linked" text and a store button, as
-  before; it says no → refresh `status` and show the HandStrudel+ page.
-- **Words** (in `res/values/strings.xml`): on the create page, the library's top line and a
-  failed job's page, the free path replaces the allowance line with **1 free AI song** and
-  "After this one, AI songs come with HandStrudel+." (`ai-song-free-note`, one TalkBack
-  element; plurals for a `free_creations` above 1). Once it is used and the device has no
-  HandStrudel+, the HandStrudel+ page (heading **AI songs come with HandStrudel+**, announced)
-  says "You've used your free AI song. HandStrudel+ includes {limit} AI songs a month."
-  (`ai-song-plus-free-used`; `{limit}` is `allowance.limit`, 5 when unknown) over
-  `copy.plus_note`, then **See HandStrudel+** and **Not now** (`ai-song-plus-decline`); the
-  library's top line and a failed job's page say the same sentence (`ai-song-plus-needed`).
-- **The PLUS capsule** on the draft button only when signed in, `requires_plus`,
-  `free_remaining` 0 and the device has no HandStrudel+. Signed out it is not shown: the
-  signed-out answer has no `free_remaining`, and the account may still have its free AI song.
-  TalkBack reads it as "Needs HandStrudel+" (`draft-ai-song-plus`).
+  non-negative integer (1.0 counts as 1), else 0 and `freeRemainingKnown` false (missing, null, a
+  string, a boolean, a fraction, a negative number, an object or an array); `plus_active` is a
+  JSON boolean, else false. A bad value never fails the answer. The cases are the shared table
+  `_shared/ai-songs/status-lenient-cases.json` (12 for `free_remaining`, 8 for `plus_active`,
+  the union of what both apps tested before), read by `AISongFreeTrialTest`; iOS is to read the
+  same file in `AISongTests`.
+- **The decision** (`aisong/AISongPlusGate.kt`, pure, as iOS `AISongPlusOffer`): signed out or
+  `requires_plus` false → `NotRequired`, nothing about HandStrudel+; the device says
+  HandStrudel+ → `Member`, the allowance line; `free_remaining > 0` → `Free(n)`; otherwise
+  `PlusNeeded(usedFree = freeRemainingKnown)`. `plus_active` is never read. `badge` (the draft
+  button: `Free(n)`, `Plus` or none), `accountLine` (free note, allowance line or none) and
+  `saysFreeUsed` (the Plus page's first line) follow from it. `PLUS_REQUIRED` from `create`: the
+  device says HandStrudel+ → the "isn't linked" text and a store button, as before; it says no →
+  refresh `status`, show the HandStrudel+ page and announce its title with "You've used your
+  free AI song."
+- **Words** (`res/values/strings.xml`, the 2.7 text): `ai_song_free_label` (the badge,
+  `draft-ai-song-free`, TalkBack reads the same text), `ai_song_free_note` (`ai-song-free-note`),
+  `ai_song_plus_free_used` (`ai-song-plus-free-used`), `ai_song_free_used`, the page title, the
+  store button, the PLUS capsule (`draft-ai-song-plus`, read as "Needs HandStrudel+"). The badge
+  wraps under the button's title when both do not fit.
 - **Tests**: JVM only, `AISongFreeTrialTest` (the three new fixtures, signed-out and older
-  answers, the lenient tables, the gate, the capsule, `PLUS_REQUIRED`, the tap order and the
-  month's allowance on the free path).
+  answers, the shared lenient table, the gate, the badge, the account line, the Plus page's first
+  line without a known `free_remaining`, `PLUS_REQUIRED`, the tap order and the month's allowance
+  on the free path).
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
 One example of every request and response of section 4, one per line. The file is the text of
 the block below followed by a single newline (LF line endings, UTF-8, no byte-order mark):
 24587 bytes, SHA-256
-`4a0425e20dce58d3919527da8c7b15a2b077c6363de6175d599bec944f192ba2` (since 15.13; 18310 bytes
+`4a0425e20dce58d3919527da8c7b15a2b077c6363de6175d599bec944f192ba2` (since 15.12; 18310 bytes
 before).
 Whoever adds the file copies it exactly and checks the hash (`contract_test.ts` does it on the
 backend); the backend, iOS and Android tests all read this one file. The storage addresses in

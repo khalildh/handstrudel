@@ -98,12 +98,12 @@ internal fun AnnouncedText(text: String, modifier: Modifier = Modifier, error: B
  * node that is newly composed is not reliably announced, so this announces on entry instead.
  */
 @Composable
-internal fun AISongPageTitle(text: String, modifier: Modifier = Modifier) {
+internal fun AISongPageTitle(text: String, modifier: Modifier = Modifier, announcement: String = text) {
     val palette = LocalStudioPalette.current
     val view = LocalView.current
     LaunchedEffect(text) {
         @Suppress("DEPRECATION") // still the way to post an announcement from a view; no replacement below API 36
-        view.announceForAccessibility(text)
+        view.announceForAccessibility(announcement)
     }
     Text(text, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = modifier.semantics { heading() })
 }
@@ -135,12 +135,12 @@ internal fun SpinnerLine(text: String) {
  * TalkBack reads "Needs HandStrudel+" (with the button's title, as one element).
  */
 @Composable
-internal fun PlusCapsule() {
+internal fun PlusCapsule(modifier: Modifier = Modifier) {
     val palette = LocalStudioPalette.current
     val description = stringResource(R.string.ai_song_plus_capsule_description)
     Text(
         stringResource(R.string.ai_song_plus_capsule), fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent, maxLines = 1,
-        modifier = Modifier.clip(CircleShape).background(palette.accent.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp)
+        modifier = modifier.clip(CircleShape).background(palette.accent.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp)
             .testTag("draft-ai-song-plus").semantics { contentDescription = description },
     )
 }
@@ -190,33 +190,36 @@ internal fun openHttps(context: Context, url: String) {
 }
 
 /**
- * The allowance line of 2.8, or what replaces it under the HandStrudel+ rule (2.7, 15.13):
- * "1 free AI song" with "After this one, AI songs come with HandStrudel+." while a free AI song
- * is left and the device has no HandStrudel+; once it is used, "You've used your free AI song.
- * HandStrudel+ includes 5 AI songs a month." Nothing when there is no allowance to show.
+ * "1 free AI song" next to the draft button's title while a free AI song is left (2.3, 15.14),
+ * in the PLUS capsule's place; TalkBack reads the same text. As iOS `AISongPlusBadge(.free)`.
+ */
+@Composable
+internal fun FreeCapsule(remaining: Int, modifier: Modifier = Modifier) {
+    val palette = LocalStudioPalette.current
+    val text = pluralStringResource(R.plurals.ai_song_free_label, remaining, remaining)
+    Text(
+        text, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = palette.accent,
+        modifier = modifier.clip(CircleShape).background(palette.accent.copy(alpha = 0.10f)).padding(horizontal = 8.dp, vertical = 3.dp)
+            .testTag("draft-ai-song-free").semantics { contentDescription = text },
+    )
+}
+
+/**
+ * The account line of the create page, the library and a failed job ([AISongPlusGate.accountLine]):
+ * the allowance line of 2.8, or, while a free AI song is left and the device has no HandStrudel+,
+ * the one free note "Your first AI song is free. After that, AI songs come with HandStrudel+."
+ * (2.7, 15.14). Nothing when HandStrudel+ is needed (a month's count would mislead) or there is
+ * no allowance. The same rule and words as iOS `AISongPlusOffer.accountLine`.
  */
 @Composable
 internal fun AllowanceOrFreeLine(status: AISongStatus, hasPlus: Boolean, modifier: Modifier = Modifier) {
-    val palette = LocalStudioPalette.current
-    when (AISongPlusGate.gate(status, hasPlus)) {
-        AISongPlusGate.Gate.FREE -> {
-            val count = status.freeRemaining
-            val label = pluralStringResource(R.plurals.ai_song_free_label, count, count)
-            val after = pluralStringResource(R.plurals.ai_song_free_after, count)
-            // One element for TalkBack: "1 free AI song. After this one, …".
-            Column(
-                modifier.testTag("ai-song-free-note").semantics(mergeDescendants = true) {},
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(label, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                Text(after, color = palette.muted, fontSize = 15.sp)
-            }
-        }
-        AISongPlusGate.Gate.PLUS_NEEDED -> SecondaryText(
-            stringResource(R.string.ai_song_plus_free_used, AISongPlusGate.memberLimit(status)),
-            modifier.testTag("ai-song-plus-needed"),
+    when (val line = AISongPlusGate.accountLine(status, hasPlus)) {
+        is AISongPlusGate.AccountLine.Free -> SecondaryText(
+            pluralStringResource(R.plurals.ai_song_free_note, line.remaining, line.remaining),
+            modifier.testTag("ai-song-free-note"),
         )
-        AISongPlusGate.Gate.NOT_REQUIRED, AISongPlusGate.Gate.MEMBER ->
-            status.allowance?.let { SecondaryText(AISongText.allowanceLine(it), modifier.testTag("ai-song-allowance")) }
+        is AISongPlusGate.AccountLine.Allowance ->
+            SecondaryText(AISongText.allowanceLine(line.allowance), modifier.testTag("ai-song-allowance"))
+        null -> Unit
     }
 }

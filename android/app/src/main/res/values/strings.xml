@@ -7,16 +7,18 @@
     <string name="draft_save_audio_failed">Couldn’t save the audio. Check there’s free space and try again.</string>
     <string name="draft_preparing_video">Preparing video</string>
     <string name="draft_preparing_audio">Preparing audio</string>
-    <!-- AI songs: one free AI song per account, then HandStrudel+ (docs/ai-songs.md 2.7, 15.13). -->
+    <!-- AI songs: one free AI song per account, then HandStrudel+ (docs/ai-songs.md 2.3, 2.7, 15.14).
+         The same words as iOS AISongText.freeBadge / freeNote / plusFreeUsed. -->
     <plurals name="ai_song_free_label">
         <item quantity="one">%d free AI song</item>
         <item quantity="other">%d free AI songs</item>
     </plurals>
-    <plurals name="ai_song_free_after">
-        <item quantity="one">After this one, AI songs come with HandStrudel+.</item>
-        <item quantity="other">After these, AI songs come with HandStrudel+.</item>
+    <plurals name="ai_song_free_note">
+        <item quantity="one">Your first AI song is free. After that, AI songs come with HandStrudel+.</item>
+        <item quantity="other">Your next %d AI songs are free. After that, AI songs come with HandStrudel+.</item>
     </plurals>
     <string name="ai_song_plus_title">AI songs come with HandStrudel+</string>
+    <string name="ai_song_free_used">You\'ve used your free AI song.</string>
     <string name="ai_song_plus_free_used">You\'ve used your free AI song. HandStrudel+ includes %d AI songs a month.</string>
     <string name="ai_song_plus_open">See HandStrudel+</string>
     <string name="ai_song_plus_capsule">PLUS</string>

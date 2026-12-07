@@ -1,0 +1,33 @@
+{
+  "about": "docs/ai-songs.md 4.2 and 15.14: how the apps read free_remaining and plus_active of a signed-in ai_song_status answer. Each case puts `value` under `key` in the contract fixture `fixture` (\"missing\": true removes the key) and expects the decoded fields in `reads`. A bad value never fails the answer. Android AISongFreeTrialTest and iOS AISongTests read this one table.",
+  "free_remaining": {
+    "fixture": "status_signed_in_free_trial",
+    "cases": [
+      { "missing": true, "reads": { "free_remaining": 0, "known": false } },
+      { "value": null, "reads": { "free_remaining": 0, "known": false } },
+      { "value": 0, "reads": { "free_remaining": 0, "known": true } },
+      { "value": 1, "reads": { "free_remaining": 1, "known": true } },
+      { "value": 2, "reads": { "free_remaining": 2, "known": true } },
+      { "value": 1.0, "reads": { "free_remaining": 1, "known": true } },
+      { "value": -1, "reads": { "free_remaining": 0, "known": false } },
+      { "value": 1.5, "reads": { "free_remaining": 0, "known": false } },
+      { "value": "1", "reads": { "free_remaining": 0, "known": false } },
+      { "value": true, "reads": { "free_remaining": 0, "known": false } },
+      { "value": {}, "reads": { "free_remaining": 0, "known": false } },
+      { "value": [1], "reads": { "free_remaining": 0, "known": false } }
+    ]
+  },
+  "plus_active": {
+    "fixture": "status_signed_in_plus_member",
+    "cases": [
+      { "missing": true, "reads": { "plus_active": false } },
+      { "value": null, "reads": { "plus_active": false } },
+      { "value": true, "reads": { "plus_active": true } },
+      { "value": false, "reads": { "plus_active": false } },
+      { "value": "true", "reads": { "plus_active": false } },
+      { "value": 1, "reads": { "plus_active": false } },
+      { "value": {}, "reads": { "plus_active": false } },
+      { "value": [true], "reads": { "plus_active": false } }
+    ]
+  }
+}

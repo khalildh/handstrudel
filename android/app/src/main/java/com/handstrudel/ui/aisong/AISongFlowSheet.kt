@@ -82,6 +82,7 @@ import java.util.UUID
  * unless the create rule held when the editor appeared. Owns its sheets: sign-in, the alert and
  * the one flow sheet.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AISongDraftButton(
     draft: RecordingDraft,
@@ -108,8 +109,8 @@ fun AISongDraftButton(
 
     val inProgress = status?.activeJob?.sourceId == draft.id
     @Suppress("UNUSED_VARIABLE") val storeRead = storeState // recompose on purchases
-    // 2.3: the PLUS capsule only once this account's free AI song is used (15.13).
-    val showsPlus = AISongPlusGate.showsCapsule(status, holder.services.store.hasPlusFeatures)
+    // 2.3: "1 free AI song" while one is left, the PLUS capsule once it is used (15.14), as iOS.
+    val badge = AISongPlusGate.badge(status, holder.services.store.hasPlusFeatures)
 
     fun tap() {
         if (tapping != null || outputSeconds == null) return
@@ -148,13 +149,21 @@ fun AISongDraftButton(
             enabled = !busy && outputSeconds != null && tapping == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("draft-ai-song"),
         ) { ink ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.AutoAwesome, null, tint = ink, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (inProgress) AISongText.BUTTON_IN_PROGRESS else AISongText.BUTTON, color = ink, fontSize = 17.sp)
-                if (showsPlus) {
+            // The badge wraps under the title when both do not fit (large text), instead of squeezing it.
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.AutoAwesome, null, tint = ink, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    PlusCapsule()
+                    Text(if (inProgress) AISongText.BUTTON_IN_PROGRESS else AISongText.BUTTON, color = ink, fontSize = 17.sp)
+                }
+                when (badge) {
+                    is AISongPlusGate.Badge.Free -> FreeCapsule(badge.remaining, Modifier.align(Alignment.CenterVertically))
+                    AISongPlusGate.Badge.Plus -> PlusCapsule(Modifier.align(Alignment.CenterVertically))
+                    null -> Unit
                 }
             }
         }
@@ -199,6 +208,9 @@ internal fun AISongFlowSheet(
     var running by remember { mutableStateOf(false) }
     val cancel = remember { CancelBox() }
     var privacy by remember { mutableStateOf(false) }
+    // The HandStrudel+ page came from `create` answering PLUS_REQUIRED: it also announces
+    // "You've used your free AI song." (2.7, as iOS).
+    var plusFromCreate by remember { mutableStateOf(false) }
     val title = when (page) {
         is AISongFlow.Page.Create -> AISongText.CREATE_TITLE
         is AISongFlow.Page.Job -> AISongText.FEATURE
@@ -230,7 +242,7 @@ internal fun AISongFlowSheet(
                 }
             }
             is AISongFlow.Page.Consent -> ConsentPage(onNext = { page = it }, onDecline = onDismiss)
-            is AISongFlow.Page.Plus -> PlusPage(onNext = { page = AISongFlow.Page.Create }, onDecline = onDismiss)
+            is AISongFlow.Page.Plus -> PlusPage(fromCreate = plusFromCreate, onNext = { page = AISongFlow.Page.Create }, onDecline = onDismiss)
             is AISongFlow.Page.Create -> if (draft != null && drafts != null) {
                 CreatePage(
                     draft = draft, drafts = drafts, outputSeconds = outputSeconds,
@@ -238,7 +250,7 @@ internal fun AISongFlowSheet(
                     cancel = cancel,
                     onStarted = { page = AISongFlow.Page.Job(it) },
                     onConsent = { page = AISongFlow.Page.Consent },
-                    onPlus = { page = AISongFlow.Page.Plus },
+                    onPlus = { plusFromCreate = true; page = AISongFlow.Page.Plus },
                     onPrivacy = { privacy = true },
                     onClose = onDismiss,
                 )
@@ -306,11 +318,14 @@ private fun ConsentPage(onNext: (AISongFlow.Page) -> Unit, onDecline: () -> Unit
 }
 
 /**
- * The HandStrudel+ page (2.7), only when `requires_plus`, the free AI song is used and the device
- * has no HandStrudel+ ([AISongPlusGate.Gate.PLUS_NEEDED]).
+ * The HandStrudel+ page (2.7), only when `requires_plus`, no free AI song is left and the device
+ * has no HandStrudel+ ([AISongPlusGate.Gate.PlusNeeded]). "You've used your free AI song.
+ * HandStrudel+ includes {limit} AI songs a month." only when the server said so
+ * ([AISongPlusGate.saysFreeUsed]); otherwise `copy.plus_note` alone. [fromCreate]: `create`
+ * answered PLUS_REQUIRED, so entering the page also announces "You've used your free AI song."
  */
 @Composable
-private fun PlusPage(onNext: () -> Unit, onDecline: () -> Unit) {
+private fun PlusPage(fromCreate: Boolean, onNext: () -> Unit, onDecline: () -> Unit) {
     val holder = AISongServices.current ?: return
     val status by holder.center.status.collectAsState()
     val store by holder.services.store.state.collectAsState()
@@ -323,12 +338,19 @@ private fun PlusPage(onNext: () -> Unit, onDecline: () -> Unit) {
         }
     }
     AISongPage(tag = "ai-song-plus") {
-        AISongPageTitle(stringResource(R.string.ai_song_plus_title))
-        BodyText(
-            stringResource(R.string.ai_song_plus_free_used, AISongPlusGate.memberLimit(status)),
-            Modifier.testTag("ai-song-plus-free-used"),
-        )
-        SecondaryText((status?.copy ?: com.handstrudel.aisong.AISongCopy()).plusNote(status?.allowance?.limit))
+        val pageTitle = stringResource(R.string.ai_song_plus_title)
+        val freeUsed = stringResource(R.string.ai_song_free_used)
+        AISongPageTitle(pageTitle, announcement = if (fromCreate) "$pageTitle. $freeUsed" else pageTitle)
+        val plusNote = (status?.copy ?: com.handstrudel.aisong.AISongCopy()).plusNote(status?.allowance?.limit)
+        if (AISongPlusGate.saysFreeUsed(status)) {
+            BodyText(
+                stringResource(R.string.ai_song_plus_free_used, AISongPlusGate.memberLimit(status)),
+                Modifier.testTag("ai-song-plus-free-used"),
+            )
+            SecondaryText(plusNote, Modifier.testTag("ai-song-plus-note"))
+        } else {
+            BodyText(plusNote, Modifier.testTag("ai-song-plus-note"))
+        }
         StudioActionButton(Modifier.testTag("ai-song-plus-open"), onClick = { storeOpen = true }) {
             ActionLabel(stringResource(R.string.ai_song_plus_open))
         }
