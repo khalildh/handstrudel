@@ -152,7 +152,12 @@ export const newId = () => {
 export class MemoryDb implements ApiDb {
   jobs: MemoryJob[] = [];
   calls: string[] = [];
-  settings = { provider: "suno", requiresPlus: false, plusCountsPromotional: false, libraryEnabled: true };
+  /** `freeCreations` is 0 unless a test of the free creation (15.12) sets it, so HandStrudel+
+   *  answers as before whenever `requiresPlus` is on. */
+  settings = { provider: "suno", requiresPlus: false, plusCountsPromotional: false, libraryEnabled: true, freeCreations: 0 };
+  /** A refusal for the real (not dry) reservation only, after the dry run passed: what another
+   *  request changed in between (5.6). Used once, then cleared. */
+  refuseReal: AISongErrorCode | null = null;
   /** The refusal `ai_song_reserve` answers after the replay check (dry run and real call alike). */
   refuse: AISongErrorCode | null = null;
   /** What `ai_song_mark_uploaded` decides for a valid upload. */
@@ -168,8 +173,16 @@ export class MemoryDb implements ApiDb {
     return this.jobs.find((j) => j.id === id && j.user === user);
   }
 
-  async reserve(a: ReserveArgs, dryRun: boolean): Promise<ReserveAnswer> {
-    this.calls.push(dryRun ? "reserve(dry)" : "reserve");
+  /** `free_remaining` of 5.6 / 4.2 over the account's AI songs (the slack bound is SQL's alone). */
+  freeRemaining(user: string): number {
+    if (!this.settings.requiresPlus) return 0;
+    const used = this.jobs.filter((j) => j.user === user && j.uploaded &&
+      (j.status === "queued" || j.status === "generating" || j.status === "ready")).length;
+    return Math.max(0, this.settings.freeCreations - used);
+  }
+
+  async reserve(a: ReserveArgs, dryRun: boolean, plus = false): Promise<ReserveAnswer> {
+    this.calls.push(dryRun ? "reserve(dry)" : plus ? "reserve(plus)" : "reserve");
     const existing = this.jobs.find((j) => j.user === a.user && j.request === a.request);
     if (existing) {
       if (existing.deleted) throw new AISongError("NOT_FOUND");
@@ -179,8 +192,14 @@ export class MemoryDb implements ApiDb {
     if (a.preset !== null && !PRESETS[a.preset]) throw new AISongError("STYLE_INVALID");
     if (dryRun) {
       return { replayed: false, dry_run: true, provider: this.settings.provider, requires_plus: this.settings.requiresPlus,
-               plus_counts_promotional: this.settings.plusCountsPromotional };
+               plus_counts_promotional: this.settings.plusCountsPromotional, free_remaining: this.freeRemaining(a.user) };
     }
+    if (this.refuseReal) {
+      const code = this.refuseReal;
+      this.refuseReal = null;
+      throw new AISongError(code);
+    }
+    if (this.settings.requiresPlus && !plus && this.freeRemaining(a.user) <= 0) throw new AISongError("PLUS_REQUIRED");
     for (const j of this.jobs) {
       if (j.user === a.user && j.status === "awaiting_upload") this.end(j, "failed", "canceled");
     }

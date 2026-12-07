@@ -39,10 +39,10 @@ cleanup() {
     psql -X -q -t -A -v saved="$SAVED" "$DB_URL" >/dev/null <<SQL
 update public.ai_song_settings s set
   (enabled, provider, tester_ids, paused_reason, paused_at, ios_enabled, min_ios_build, min_contract,
-   blocked_regions, requires_plus, monthly_allowance, failure_slack, daily_global_cap, hourly_attempts,
+   blocked_regions, requires_plus, free_creations, monthly_allowance, failure_slack, daily_global_cap, hourly_attempts,
    allow_vocals, source_format, min_source_seconds, max_source_seconds)
   = (select o.enabled, o.provider, o.tester_ids, o.paused_reason, o.paused_at, o.ios_enabled, o.min_ios_build,
-            o.min_contract, o.blocked_regions, o.requires_plus, o.monthly_allowance, o.failure_slack,
+            o.min_contract, o.blocked_regions, o.requires_plus, o.free_creations, o.monthly_allowance, o.failure_slack,
             o.daily_global_cap, o.hourly_attempts, o.allow_vocals, o.source_format, o.min_source_seconds,
             o.max_source_seconds
        from jsonb_populate_record(null::public.ai_song_settings, :'saved'::jsonb) o);
@@ -91,7 +91,7 @@ delete from public.ai_song_jobs where user_id in (select id from public.profiles
 update public.ai_song_settings set
   enabled = true, provider = 'suno', tester_ids = '{}', paused_reason = null, paused_at = null,
   ios_enabled = true, min_ios_build = 0, min_contract = 1, blocked_regions = '{}', requires_plus = false,
-  monthly_allowance = $2, failure_slack = 2, hourly_attempts = 1000, allow_vocals = false,
+  free_creations = 1, monthly_allowance = $2, failure_slack = 2, hourly_attempts = 1000, allow_vocals = false,
   source_format = 'wav', min_source_seconds = 6, max_source_seconds = 60,
   daily_global_cap = (select ai_song_internal.day_count())::integer + $1;
 SQL
@@ -171,6 +171,24 @@ for round in $(seq 1 "$ROUNDS"); do
        where user_id in (select id from public.profiles where $OURS) and status in ('queued', 'generating', 'ready') group by user_id) x")"
   expect "D: places taken today" 2 "$(($(q "select ai_song_internal.day_count()") - BASE))"
   expect "D: reservations left open" 0 "$(mine "status = 'awaiting_upload'")"
-  echo "round $round: all four scenarios held"
+
+  # E. The single free creation (HandStrudel+ required, none confirmed): one account, six
+  # different requests at once, each then submitted; the month has room for all of them.
+  reset 20 5
+  q "update public.ai_song_settings set requires_plus = true, free_creations = 1" >/dev/null || fail "E: settings"
+  T=$(start_at)
+  for s in $(seq 1 6); do
+    reserve_and_submit "$T" 1 "$(rid "$round" "$((50 + s))")" | session > "$OUT/e$s" 2>&1 &
+  done
+  wait
+  expect "E: jobs queued" 1 "$(mine "status = 'queued'")"
+  expect "E: jobs that are not failed" 1 "$(mine "status <> 'failed'")"
+  expect "E: the queued job took the free path" 1 "$(mine "status = 'queued' and free_trial")"
+  # Made: the free creation is used, so the next request without HandStrudel+ is refused.
+  q "select ai_song_internal.finish(id, 'ready', null, false) from public.ai_song_jobs
+       where user_id = '$(uid 1)' and status = 'queued'" >/dev/null || fail "E: finish"
+  expect "E: the next request without HandStrudel+" "PLUS_REQUIRED" \
+    "$(printf 'select %s;\n' "$(reserve 1 "$(rid "$round" 59)")" | session 2>&1 | sed -nE 's/.*ERROR: +([A-Z_]+).*/\1/p')"
+  echo "round $round: all five scenarios held"
 done
 echo "ai_song_reserve.sh: every scenario held in $ROUNDS rounds"
