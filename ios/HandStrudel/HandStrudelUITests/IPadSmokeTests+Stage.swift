@@ -250,6 +250,16 @@ extension IPadSmokeTests {
         XCTAssertTrue(element("ai-make-button").isHittable, "ai-make-button above the keyboard")
     }
 
+    /// Taps the corner of the window farthest from the given element, which closes the popover it is in.
+    func tapOutside(_ element: XCUIElement) {
+        let window = app.windows.firstMatch.frame
+        let frame = element.frame
+        let x: CGFloat = frame.midX > window.midX ? 0.03 : 0.97
+        let y: CGFloat = frame.midY > window.midY ? 0.08 : 0.95
+        app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: y)).tap()
+        Thread.sleep(forTimeInterval: 0.6)
+    }
+
     /// Share video and Delete from the review open and close without leaving the app.
     func testStageSharesAndDialogs() throws {
         guard let fixtureDirectory else { throw XCTSkip("Needs HANDSTRUDEL_FIXTURE_DIR.") }
@@ -267,11 +277,12 @@ extension IPadSmokeTests {
         let deadline = Date().addingTimeInterval(20)
         while !activity.exists && !activityBar.exists && Date() < deadline { Thread.sleep(forTimeInterval: 0.3) }
         XCTAssertTrue(activity.exists || activityBar.exists, "the activity view opens")
-        // The activity view is a sheet over the review sheet: its Close button when it has one, else a tap above
-        // both sheets, else a swipe down. (The popover dismiss region's centre lies under the sheet.)
+        // The activity view is a popover pointing at Share (section 4.4): a tap in the window's corner farthest
+        // from it closes it. Its Close button, a tap above both sheets and a swipe down remain as fallbacks.
         let activityShown = { activity.exists || activityBar.exists }
+        if activityShown() { tapOutside(activity.exists ? activity : activityBar) }
         let close = app.buttons["Close"].firstMatch
-        if close.exists { close.tap() }
+        if activityShown(), close.exists { close.tap() }
         if activityShown(), !activity.waitForNonExistence(timeout: 2) {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
         }
@@ -286,8 +297,9 @@ extension IPadSmokeTests {
         app.buttons["Delete draft"].firstMatch.tap()
         let title = app.staticTexts["Delete this private draft?"].firstMatch
         XCTAssertTrue(title.waitForExistence(timeout: 5), "the delete dialog")
+        // On iPad the dialog is a popover on the Delete button, with no Cancel: tap away from it.
         let cancel = app.buttons["Cancel"].firstMatch
-        if cancel.exists { cancel.tap() } else { dismissPopover() }
+        if cancel.exists { cancel.tap() } else { tapOutside(title) }
         XCTAssertTrue(title.waitForNonExistence(timeout: 5), "Cancel closes the dialog")
         XCTAssertTrue(app.navigationBars["Review take"].exists, "the draft is kept")
         XCTAssertEqual(app.state, .runningForeground, "still in the app after Delete")
