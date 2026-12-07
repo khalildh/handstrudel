@@ -2,7 +2,7 @@
 -- 15.12; migration 20261207000200_ai_songs_free_trial.sql). Simultaneous requests for the single
 -- free creation are also run for real by supabase/tests/concurrency/ai_song_reserve.sh (scenario E).
 begin;
-select plan(85);
+select plan(86);
 
 -- ------------------------------------------------------------ fixtures
 insert into auth.users (id, email)
@@ -88,13 +88,24 @@ begin
   return job;
 end
 $$;
--- Sent to the provider, then failed; p_nothing_started marks an answer that said nothing was made.
+-- Sent to the provider (through the gate), then failed. With nothing_started the provider's answer
+-- said nothing was made, which only counts before it accepted the job (ai_song_finish), so that
+-- job stops at the gate; the other is accepted first.
 create function pg_temp.failed_after_sending(n integer, nothing_started boolean default false) returns uuid
 language plpgsql as $$
 declare
-  job uuid := pg_temp.generating(n);
-  c timestamptz := pg_temp.claim(job);
+  job uuid;
+  c timestamptz;
 begin
+  if nothing_started then
+    job := pg_temp.job_of(pg_temp.reserve(n));
+    perform pg_temp.upload(n, job);
+    c := pg_temp.claim(job);
+    perform public.ai_song_begin_submission(job, c);
+  else
+    job := pg_temp.generating(n);
+    c := pg_temp.claim(job);
+  end if;
   perform public.ai_song_finish(job, c, 'failed', 'provider_error', nothing_started);
   return job;
 end
@@ -203,6 +214,8 @@ select pg_temp.seed(3, 'failed', 'upload_expired', uploaded => null);
 select is(pg_temp.free(3), 1, 'failures before the provider was asked do not use the free creation');
 select is(pg_temp.refusal(3), 'ok', 'and the account can still create without HandStrudel+');
 select pg_temp.failed_after_sending(3, nothing_started => true);
+select is((select count(*) from public.ai_song_jobs where user_id = pg_temp.u(3) and submit_started_at is not null),
+          0::bigint, '(that job is stamped as nothing started)');
 select is(pg_temp.free(3), 1, 'nor does an answer that said nothing was started');
 select pg_temp.failed_after_sending(3);
 select is(pg_temp.free(3), 1, 'a failure after sending gives the free creation back: min(1 - 0, 1 + 2 - 1)');
