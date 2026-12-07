@@ -3806,21 +3806,73 @@ The Suno adapter is real, built from the live test of 2026-12-06 against Suno's 
   playlist failures; unpublish; error mapping; API key wins), `suno-signin_test.ts`, new cases
   in `advance_test.ts`, `api_test.ts`, `contract_test.ts`, `provider-fake_test.ts`,
   `mcp-client_test.ts`, and `supabase/tests/database/ai_songs_suno.test.sql`.
-- **Not done here**: the iOS embed player (WKWebView, navigation locked to the embed, FINDINGS
-  "Client playback"; Android's is 15.11) and the consent and copy wording for public songs.
-- **Rollout gate**: iOS 1.0.3 does not decode `playback` yet. It reads an embed version as an
-  audio version with `url` null, so Play, Save and Share fail with "Couldn't load this version".
-  Neither `provider = 'suno'` nor `fake-embed` may be enabled in production (or on any server
-  that iOS builds talk to) until an iOS build that decodes `playback` (15.11) has shipped, with
-  iOS `AISongTests` cases that mirror Android's `AISongEmbedTest.playbackDecodesLeniently` and
-  `onlyTheExactEmbedLinkIsTrusted` against the fixture `get_response_ready_embed`.
+- **Not done here**: the consent and copy wording for public songs. The embed players are in
+  15.11 (iOS) and 15.12 (Android).
 
-### 15.11 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
+### 15.11 iOS: Suno's embed player (1.0.3, `release/1.0.3-suno-embed`)
+
+Embed versions (4.5) play inside the app in Suno's own player. Nothing else changes for audio
+versions.
+
+- **Decoding** (`AISongModels.swift`, the rules Android follows too): `versions[].playback`
+  missing or null → `audio` (a 1.0.2 answer); `{kind: "audio"}` → `audio`; `{kind: "embed"}` →
+  embed with `embed_url` only when it is exactly `https://suno.com/embed/<uuid>` (lowercase
+  scheme and host; no port, credentials, trailing slash, query or fragment; the id's hex digits
+  in either case, rebuilt lowercased), else embed without a player; any other `kind`, a `kind`
+  that is not a string, or a `playback` that is not an object → `unavailable`. A bad version
+  never drops its neighbours (`AISongLossyArray`). `url` / `url_expires_at` are ignored unless
+  the version is `audio`. `song_url` is kept only as exactly `https://suno.com/song/<uuid>`,
+  `cover_image_url` only as `https` on `suno.ai` / `suno.com` or their subdomains with the
+  default port, no credentials, query or fragment and a path other than `/`, `clip_id` only as a
+  UUID; `title` and `style` are trimmed, blank → null. These are the same rules as Android's
+  `AISongEmbed` (the shared test vectors are in `SunoEmbedTests` and `AISongEmbedTest`). A
+  `reported` version keeps no player, `song_url`, `clip_id`, cover, title or style
+  (`AISongVersion.hideReported()`, also used by the fake's report), and its card shows only
+  "Version {n}" and the reported line.
+- **The player** (`SunoEmbedPlayer.swift`): a `WKWebView` in a 120 pt card (up to 160 pt with
+  large text) on the palette's background, inline playback, no autoplay
+  (`mediaTypesRequiringUserActionForPlayback = .all`), no picture in picture, link previews or
+  back/forward gestures, a non-persistent website data store shared by all embeds. States:
+  loading ("Loading the Suno player…"), failed ("You're offline. Connect to the internet to play
+  this version." or "Couldn't load the Suno player.", with **Try again**), and gone ("This
+  version isn't available on Suno anymore.", no Try again). A top-level HTTP status follows
+  Android's `AISongEmbed.httpFailure`: 408, 429 and 5xx are failed (retry), any other 4xx is
+  gone (the clip is private, deleted or unpublished). A crashed web content process is failed.
+  While the player first loads, every error of that load fails the card, including a redirect
+  the policy blocked (WebKit 102, e.g. a removed clip sent to suno.com or a sign-in page) and a
+  cancelled load (-999); once loaded, those two are ignored. Only the latest load's
+  `WKNavigation` moves the card, so a load superseded by Try again never fails the new one. The
+  card's accessibility label is "Suno player for {title}".
+- **Navigation policy** (`SunoEmbedPolicy`, pure and unit-tested): the top level may only load
+  exactly `https://suno.com/embed/<the same clip id>`, at most with a fragment (no query), as on
+  Android; everything else is blocked, so the SUNO logo and other links do nothing. Frames inside the
+  page may load https, `about:blank` and `about:srcdoc`, but a link tapped inside a frame is
+  blocked. `target="_blank"` and `window.open` never open a window.
+- **Audio**: WebKit plays through the app's audio session. The AI song screens already pause
+  the instrument while they are up and call `restoreInstrumentAudio()` when they close (2.11).
+  Every embed pauses (page script pausing `audio`/`video` plus `pauseAllMediaPlayback`) when its
+  card goes away, when another embed starts (a page script reports `play`), when a native
+  version starts, and when the last AI song screen hands the instrument back. The native
+  `AISongPlayer` pauses when an embed starts (`.sunoEmbedStartedPlaying`), so one version plays
+  at a time either way.
+- **Result screen**: an embed version's card shows the cover image, title, style and
+  "Version {n} · m:ss" natively, the label, the player, and "Plays from Suno"
+  (`ai-song-version-<n>-plays-from-suno`). Save and the native play button are not shown (there
+  is no file); Share (when `status.share`) shares `song_url` with the share text. An
+  `unavailable` version or an embed without a player shows "This version can't be played here.
+  Updating HandStrudel may help." (`ai-song-version-<n>-unavailable`). Library rows of Suno
+  songs show the cover. The screen keeps its 520 pt column on iPad.
+- **Tests**: `SunoEmbedTests` (the fixture `get_response_ready_embed`, lenient decoding, link
+  checks, the navigation policy, error mapping, the fake); UI test
+  `AISongUITests/testAISongEmbedPlaysInsideTheApp` (`--uitest-ai-songs=embed`: the player loads a
+  local stand-in page at the embed's address, so no network; tapping its SUNO link leaves it in
+  place). Added to the iOS CI list.
+
+### 15.12 The Android embed player (1.0.3, `android/1.0.3-suno-embed`)
 
 What Android does with `versions[].playback` (4.5). iOS is to follow the same rules and words.
 
-- **Rollout**: Android is ready for embed versions; iOS is not (15.10 "Rollout gate"). The
-  server must not hand out embed versions in production before iOS decodes them.
+- **Rollout**: iOS (15.11) and Android both decode embed versions as of 1.0.3, so the 1.0.3 clients are ready; the server still ships with AI songs switched off.
 - **Decoding** (`AISongVersion.decode`, item by item as in 4.2): `playback` missing or null is
   `audio` (a 1.0.2 server); an object with `kind` `"audio"` or `"embed"` is that kind; anything
   else (an unknown or missing `kind`, `playback` not an object) is *unknown*. An embed version
@@ -3864,9 +3916,8 @@ What Android does with `versions[].playback` (4.5). iOS is to follow the same ru
   stops and destroys it. `WebView.pauseTimers()` is never called: it is process-wide and
   would stop the instrument's WebView.
 - **Tests**: JVM only (`AISongEmbedTest`: the fixture `get_response_ready_embed`, lenient
-  decoding, link checks, navigation policy, HTTP errors, share text). iOS must mirror the
-  decoding and link cases in `AISongTests` before embed versions reach iOS users (15.10
-  "Rollout gate"). The app has no Compose UI test setup
+  decoding, link checks, navigation policy, HTTP errors, share text). iOS mirrors the decoding
+  and link cases in `SunoEmbedTests` (15.11). The app has no Compose UI test setup
   (no Robolectric or `ui-test` dependency), so the screens are not UI-tested.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)

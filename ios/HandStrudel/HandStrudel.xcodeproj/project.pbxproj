@@ -71,6 +71,7 @@
 		9B83EC14E3A35B0607524BD3 /* AISongCreateFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AA4503456DB6B80FF8DB4AA /* AISongCreateFlow.swift */; };
 		05F274DD1BB4CF5E0975C237 /* AISongSourceAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0441F7A4A4280B8559ADCCB /* AISongSourceAudio.swift */; };
 		A6DFBC77BEBB154EDC62EF9A /* AISongFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8758DAB2682B9EAB2116B635 /* AISongFlow.swift */; };
+		5A1E0B0D0000000000000001 /* SunoEmbedPlayer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0B0D0000000000000002 /* SunoEmbedPlayer.swift */; };
 		BB71CB61BF51CF82DF657D6C /* AISongEligibility.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6237FF7436C97C72EC9FBE02 /* AISongEligibility.swift */; };
 		4000B2E63226566CB42E0AFF /* AISongCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7B0CD8790BE4AE54152031B9 /* AISongCenter.swift */; };
 		D20E2E85BDECF80130C464F6 /* AISongService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4BC6D982F9A38F5692E8EB91 /* AISongService.swift */; };
@@ -102,6 +103,7 @@
 		B865D46CF40CD2EB491FEB86 /* SocialTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1FD63E1E2EC2BFA39147EDD /* SocialTests.swift */; };
 		A7F100000000000000000003 /* PushNotificationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7F100000000000000000004 /* PushNotificationTests.swift */; };
 		E8105A6D7D7B086DA43603AE /* AISongTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 586709124AF85F4642B118F2 /* AISongTests.swift */; };
+		5A1E0B0D0000000000000003 /* SunoEmbedTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1E0B0D0000000000000004 /* SunoEmbedTests.swift */; };
 		5D0A11C0A1B2C3D4E5F60703 /* SoundPageTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D0A11C0A1B2C3D4E5F60704 /* SoundPageTests.swift */; };
 		DBE138E1F2F80EB502E7D203 /* InviteRewardsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68CFFE1C5240DED071E167B6 /* InviteRewardsTests.swift */; };
 		C0FFEE0000000000000A0005 /* DiagnosticsFunnelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE0000000000000A0006 /* DiagnosticsFunnelTests.swift */; };
@@ -246,6 +248,7 @@
 		1AA4503456DB6B80FF8DB4AA /* AISongCreateFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongCreateFlow.swift; sourceTree = "<group>"; };
 		A0441F7A4A4280B8559ADCCB /* AISongSourceAudio.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongSourceAudio.swift; sourceTree = "<group>"; };
 		8758DAB2682B9EAB2116B635 /* AISongFlow.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongFlow.swift; sourceTree = "<group>"; };
+		5A1E0B0D0000000000000002 /* SunoEmbedPlayer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SunoEmbedPlayer.swift; sourceTree = "<group>"; };
 		6237FF7436C97C72EC9FBE02 /* AISongEligibility.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongEligibility.swift; sourceTree = "<group>"; };
 		7B0CD8790BE4AE54152031B9 /* AISongCenter.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongCenter.swift; sourceTree = "<group>"; };
 		4BC6D982F9A38F5692E8EB91 /* AISongService.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongService.swift; sourceTree = "<group>"; };
@@ -316,6 +319,7 @@
 		D1FD63E1E2EC2BFA39147EDD /* SocialTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SocialTests.swift; sourceTree = "<group>"; };
 		A7F100000000000000000004 /* PushNotificationTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = PushNotificationTests.swift; sourceTree = "<group>"; };
 		586709124AF85F4642B118F2 /* AISongTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = AISongTests.swift; sourceTree = "<group>"; };
+		5A1E0B0D0000000000000004 /* SunoEmbedTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SunoEmbedTests.swift; sourceTree = "<group>"; };
 		5D0A11C0A1B2C3D4E5F60704 /* SoundPageTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = SoundPageTests.swift; sourceTree = "<group>"; };
 		68CFFE1C5240DED071E167B6 /* InviteRewardsTests.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = InviteRewardsTests.swift; sourceTree = "<group>"; };
 		C0FFEE0000000000000A0006 /* DiagnosticsFunnelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiagnosticsFunnelTests.swift; sourceTree = "<group>"; };
@@ -581,6 +585,7 @@
 				A7F100000000000000000004 /* PushNotificationTests.swift */,
 				586709124AF85F4642B118F2 /* AISongTests.swift */,
 				39DB154F72E8DCE16551004B /* ListenTests.swift */,
+				5A1E0B0D0000000000000004 /* SunoEmbedTests.swift */,
 				5D0A11C0A1B2C3D4E5F60704 /* SoundPageTests.swift */,
 				C0FFEE0000000000000A0006 /* DiagnosticsFunnelTests.swift */,
 				A7E1D3C5B9F2400A8C6D1E04 /* NoteTrackTests.swift */,
@@ -611,6 +616,7 @@
 				1AA4503456DB6B80FF8DB4AA /* AISongCreateFlow.swift */,
 				A0441F7A4A4280B8559ADCCB /* AISongSourceAudio.swift */,
 				8758DAB2682B9EAB2116B635 /* AISongFlow.swift */,
+				5A1E0B0D0000000000000002 /* SunoEmbedPlayer.swift */,
 				6237FF7436C97C72EC9FBE02 /* AISongEligibility.swift */,
 				7B0CD8790BE4AE54152031B9 /* AISongCenter.swift */,
 				4BC6D982F9A38F5692E8EB91 /* AISongService.swift */,
@@ -861,6 +867,7 @@
 				9B83EC14E3A35B0607524BD3 /* AISongCreateFlow.swift in Sources */,
 				05F274DD1BB4CF5E0975C237 /* AISongSourceAudio.swift in Sources */,
 				A6DFBC77BEBB154EDC62EF9A /* AISongFlow.swift in Sources */,
+				5A1E0B0D0000000000000001 /* SunoEmbedPlayer.swift in Sources */,
 				BB71CB61BF51CF82DF657D6C /* AISongEligibility.swift in Sources */,
 				4000B2E63226566CB42E0AFF /* AISongCenter.swift in Sources */,
 				D20E2E85BDECF80130C464F6 /* AISongService.swift in Sources */,
@@ -906,6 +913,7 @@
 				A7F100000000000000000003 /* PushNotificationTests.swift in Sources */,
 				E8105A6D7D7B086DA43603AE /* AISongTests.swift in Sources */,
 				EF5B36E6574837FA196757FB /* ListenTests.swift in Sources */,
+				5A1E0B0D0000000000000003 /* SunoEmbedTests.swift in Sources */,
 				5D0A11C0A1B2C3D4E5F60703 /* SoundPageTests.swift in Sources */,
 				DBE138E1F2F80EB502E7D203 /* InviteRewardsTests.swift in Sources */,
 				C0FFEE0000000000000A0005 /* DiagnosticsFunnelTests.swift in Sources */,
