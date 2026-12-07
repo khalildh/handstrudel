@@ -208,8 +208,6 @@ final class ListenPresence: ObservableObject {
     @Published private(set) var isOff = false
     @Published var postTarget: ListenPostTarget?
     @Published var settingsHost: String?
-    /// The host showing the one-time notice.
-    @Published var noticeHost: String?
     @Published private(set) var viewer: UUID?
 
     let player: ListenPlayer
@@ -227,7 +225,6 @@ final class ListenPresence: ObservableObject {
     private var dismissing = false
     private var dismissToken = UUID()
     private var pendingLikes = Set<UUID>()
-    private var noticeChecking = false
 
     init(service: ListenServicing? = nil, makeEngine: (() -> ListenPlaybackEngine)? = nil,
          defaults: UserDefaults = .standard, pageSize: Int = RemoteConfig.launchFeedPageSize) {
@@ -437,26 +434,5 @@ final class ListenPresence: ObservableObject {
 
     func openSettings(host: String) {
         settingsHost = host
-    }
-
-    // MARK: One-time notice (docs/listen.md 3.2)
-
-    /// Asks a host at a calm moment whether to show "Your posts are in Listen". Sets `noticeHost`
-    /// (and remembers it for this user on this device) when every condition holds. Only asks the
-    /// server whether the user has posts once the local conditions pass.
-    func considerNotice(host: String, user: UUID?) async {
-        guard noticeHost == nil, !noticeChecking, let user,
-              ListenNotice.shouldShow(enabled: isEnabled(), signedIn: true, hasPosts: true,
-                                      shownForUser: ListenNotice.wasShown(user: user, defaults: defaults),
-                                      capturing: false) else { return }
-        noticeChecking = true
-        defer { noticeChecking = false }
-        let hasPosts = await service.hasPosts(user: user) ?? false
-        guard !Task.isCancelled, noticeHost == nil,
-              ListenNotice.shouldShow(enabled: isEnabled(), signedIn: true, hasPosts: hasPosts,
-                                      shownForUser: ListenNotice.wasShown(user: user, defaults: defaults),
-                                      capturing: false) else { return }
-        ListenNotice.markShown(user: user, defaults: defaults)
-        noticeHost = host
     }
 }

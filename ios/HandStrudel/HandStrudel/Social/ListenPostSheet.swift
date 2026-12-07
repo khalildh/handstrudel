@@ -8,7 +8,7 @@ enum ListenPostSheetState: Equatable {
     case signedOut
     /// Play-alongs carry another creator's backing and are never tracks.
     case playAlong
-    /// The creator turned the account setting off, so no post is in Listen.
+    /// The account setting is off, so no post is in Listen.
     case accountOff
     /// On means `listen_excluded = false`.
     case toggle(included: Bool)
