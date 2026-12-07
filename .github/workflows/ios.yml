@@ -71,6 +71,9 @@ jobs:
             -only-testing:HandStrudelUITests/AISongUITests/testAISongsLibraryShowsReadySong \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongCreateAsksBeforeSending \
             -only-testing:HandStrudelUITests/AISongUITests/testAISongEmbedPlaysInsideTheApp \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongFreeCreationSkipsThePlusPage \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongFreeUsedShowsThePlusPage \
+            -only-testing:HandStrudelUITests/AISongUITests/testAISongStaleFreeCreationLeadsToThePlusPage \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testWheelPlaysFromAnInstrumentFile \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterGridsPlayFromTouch \
             -only-testing:HandStrudelUITests/HandStrudelUITests/testStarterKeysAndLadderPlayFromTouch \

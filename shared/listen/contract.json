@@ -46,8 +46,8 @@
     { "id": "capturing_waits", "enabled": true, "signed_in": true, "has_posts": true, "shown_for_user": false, "capturing": true, "expect_show": false }
   ],
   "visibility_cases": [
-    { "id": "public_opted_in_included", "expect_listed": true },
-    { "id": "creator_not_opted_in_excluded", "expect_listed": false },
+    { "id": "public_included", "expect_listed": true },
+    { "id": "creator_no_row_included", "expect_listed": true },
     { "id": "creator_opted_out_excluded", "expect_listed": false },
     { "id": "post_excluded", "expect_listed": false },
     { "id": "play_along_excluded", "expect_listed": false },

@@ -21,9 +21,30 @@ final class AISongUITests: XCTestCase {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    private func launch(_ scenario: String) {
-        app.launchArguments = ["--uitesting", "-hasSeenOnboarding", "YES", "--uitest-ai-songs=\(scenario)"]
+    private func launch(_ scenario: String, extra: [String] = []) {
+        app.launchArguments = ["--uitesting", "-hasSeenOnboarding", "YES", "--uitest-ai-songs=\(scenario)"] + extra
         app.launch()
+    }
+
+    /// The draft editor's AI song button, scrolled into view and enabled.
+    private func draftButton() -> XCUIElement {
+        let button = element("draft-ai-song")
+        XCTAssertTrue(button.waitForExistence(timeout: 20), "the editor shows the AI song button")
+        scrollTo(button)
+        XCTAssertTrue(waitUntilEnabled(button), "enabled once the take has loaded")
+        return button
+    }
+
+    private func chooseLofiAndCreate() {
+        let lofi = element("ai-song-style-lofi")
+        XCTAssertTrue(lofi.waitForExistence(timeout: 10))
+        lofi.tap()
+        if !waitUntilSelected(lofi, timeout: 5) { lofi.tap() }
+        XCTAssertTrue(waitUntilSelected(lofi, timeout: 5), "the tapped style is selected")
+        let create = element("ai-song-create")
+        scrollTo(create)
+        XCTAssertTrue(waitUntilEnabled(create, timeout: 10))
+        create.tap()
     }
 
     private func waitUntilEnabled(_ element: XCUIElement, timeout: TimeInterval = 15) -> Bool {
@@ -155,6 +176,60 @@ final class AISongUITests: XCTestCase {
         XCTAssertTrue(waitUntilEnabled(create, timeout: 10))
         create.tap()
         XCTAssertTrue(element("ai-song-waiting").waitForExistence(timeout: 30), "the job screen shows the waiting state")
+    }
+
+    /// 15.12: HandStrudel+ is required but the free AI song is left. The entry says so, there is
+    /// no HandStrudel+ page, and the create page says the first one is free.
+    func testAISongFreeCreationSkipsThePlusPage() throws {
+        launch("free", extra: ["--uitest-store-state=none"])
+        let button = draftButton()
+        XCTAssertTrue(button.label.contains("1 free AI song"), "the entry says it's free: \(button.label)")
+        button.tap()
+
+        let note = element("ai-song-free-note")
+        XCTAssertTrue(note.waitForExistence(timeout: 10), "straight to the create page")
+        XCTAssertEqual(note.label, "Your first AI song is free. After that, AI songs come with HandStrudel+.")
+        XCTAssertFalse(element("ai-song-plus-open").exists, "no HandStrudel+ page")
+        XCTAssertFalse(element("ai-song-allowance").exists, "the free note replaces the month's count")
+
+        chooseLofiAndCreate()
+        XCTAssertTrue(element("ai-song-waiting").waitForExistence(timeout: 30), "the job screen shows the waiting state")
+    }
+
+    /// 15.12: the free AI song was used and the device has no HandStrudel+: PLUS on the entry and
+    /// the HandStrudel+ page before anything is sent.
+    func testAISongFreeUsedShowsThePlusPage() throws {
+        launch("free-used", extra: ["--uitest-store-state=none"])
+        let button = draftButton()
+        XCTAssertTrue(button.label.contains("HandStrudel+"), "the entry carries PLUS: \(button.label)")
+        XCTAssertFalse(button.label.contains("free AI song"))
+        button.tap()
+
+        let open = element("ai-song-plus-open")
+        XCTAssertTrue(open.waitForExistence(timeout: 10), "the HandStrudel+ page")
+        let used = element("ai-song-plus-free-used")
+        XCTAssertTrue(used.exists)
+        // The number is the allowance's limit (the fake's is 3), else 5.
+        XCTAssertTrue(used.label.hasPrefix("You've used your free AI song. HandStrudel+ includes "), used.label)
+        XCTAssertTrue(used.label.hasSuffix(" AI songs a month."), used.label)
+        XCTAssertTrue(element("ai-song-plus-note").exists, "the server's plus_note under it")
+        XCTAssertFalse(element("ai-song-create").exists)
+        XCTAssertFalse(fakeCalls().contains("create"), "nothing is sent")
+    }
+
+    /// 15.12: the status said a free AI song was left, but `create` answers `PLUS_REQUIRED` (it
+    /// was used on another device): the HandStrudel+ page, not an error.
+    func testAISongStaleFreeCreationLeadsToThePlusPage() throws {
+        launch("free-stale", extra: ["--uitest-store-state=none"])
+        draftButton().tap()
+        XCTAssertTrue(element("ai-song-free-note").waitForExistence(timeout: 10))
+        chooseLofiAndCreate()
+
+        let used = element("ai-song-plus-free-used")
+        XCTAssertTrue(used.waitForExistence(timeout: 20), "the HandStrudel+ page after PLUS_REQUIRED")
+        XCTAssertTrue(used.label.hasPrefix("You've used your free AI song."), used.label)
+        XCTAssertTrue(element("ai-song-plus-open").exists)
+        XCTAssertFalse(element("ai-song-error").exists, "no inline error")
     }
 }
 
