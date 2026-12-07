@@ -129,21 +129,27 @@ struct StoreView: View {
 
     // MARK: - Hero
 
+    /// A regular-width page sheet in a short window (iPad landscape): the sheet is about 700 pt tall, so the
+    /// hero drops its badge and uses a smaller headline, and the plans and their buttons fit without scrolling.
+    private var shortHero: Bool { layout.isRegular && layout.size.height < 900 }
+
     private var hero: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ZStack {
-                Circle().fill(palette.accent.opacity(0.14))
-                Circle().strokeBorder(palette.accent.opacity(0.35))
-                Image(systemName: "waveform")
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(palette.accent)
+        VStack(alignment: .leading, spacing: shortHero ? 6 : 10) {
+            if !shortHero {
+                ZStack {
+                    Circle().fill(palette.accent.opacity(0.14))
+                    Circle().strokeBorder(palette.accent.opacity(0.35))
+                    Image(systemName: "waveform")
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(palette.accent)
+                }
+                .frame(width: 60, height: 60)
+                .accessibilityHidden(true)
+                .padding(.top, 6)
             }
-            .frame(width: 60, height: 60)
-            .accessibilityHidden(true)
-            .padding(.top, 6)
 
             Text(headline ?? "Play every sound")
-                .font(.system(.largeTitle, design: .serif).weight(.semibold))
+                .font(.system(shortHero ? .title : .largeTitle, design: .serif).weight(.semibold))
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("store-headline")
