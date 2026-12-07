@@ -275,6 +275,14 @@ struct AISongStatus: Equatable {
     var signedIn: Bool
     var library: Bool
     var requiresPlus: Bool = true
+    /// Free AI songs this account can still make without HandStrudel+ (4.2, 15.12). Missing, null
+    /// or not a non-negative integer reads as 0 (an older server, or a signed-out answer).
+    var freeRemaining: Int = 0
+    /// Whether the answer carried a usable `free_remaining`, so the app can tell "you've used
+    /// your free AI song" from a server that has no free creations at all.
+    var freeRemainingKnown = false
+    /// The server's newest HandStrudel+ lookup found a membership. Display only: never gate on it.
+    var plusActive = false
     var consent: AISongConsent?
     var allowance: AISongAllowance?
     var dailyCapacityFull = false
@@ -297,6 +305,8 @@ struct AISongStatus: Equatable {
         var signedIn: Bool?
         var library: Bool?
         var requiresPlus: Bool?
+        var freeRemaining: Int?
+        var plusActive: Bool?
         var consent: AISongConsent?
         var allowance: AISongAllowance?
         var dailyCapacity: String?
@@ -312,6 +322,7 @@ struct AISongStatus: Equatable {
 
         enum CodingKeys: String, CodingKey {
             case contract, available, signedIn = "signed_in", library, requiresPlus = "requires_plus", consent
+            case freeRemaining = "free_remaining", plusActive = "plus_active"
             case allowance, dailyCapacity = "daily_capacity", dailyResetsAt = "daily_resets_at"
             case activeJob = "active_job", vocals, save, share, source, style, copy, pollSeconds = "poll_seconds"
         }
@@ -323,6 +334,9 @@ struct AISongStatus: Equatable {
             signedIn = try? c.decode(Bool.self, forKey: .signedIn)
             library = try? c.decode(Bool.self, forKey: .library)
             requiresPlus = try? c.decode(Bool.self, forKey: .requiresPlus)
+            // Lenient (4.2): a wrong type, a fraction or a negative number is "missing".
+            if let free = try? c.decode(Int.self, forKey: .freeRemaining), free >= 0 { freeRemaining = free }
+            plusActive = try? c.decode(Bool.self, forKey: .plusActive)
             consent = try? c.decode(AISongConsent.self, forKey: .consent)
             allowance = try? c.decode(AISongAllowance.self, forKey: .allowance)
             dailyCapacity = try? c.decode(String.self, forKey: .dailyCapacity)
@@ -345,6 +359,9 @@ struct AISongStatus: Equatable {
               let signedIn = raw.signedIn, let library = raw.library else { return nil }
         var status = AISongStatus(contract: contract, available: available, signedIn: signedIn, library: library)
         status.requiresPlus = raw.requiresPlus ?? true
+        status.freeRemaining = raw.freeRemaining ?? 0
+        status.freeRemainingKnown = raw.freeRemaining != nil
+        status.plusActive = raw.plusActive ?? false
         status.consent = raw.consent
         status.allowance = raw.allowance
         status.dailyCapacityFull = raw.dailyCapacity == "full"
@@ -1048,6 +1065,44 @@ enum AISongText {
             return "You've made your \(allowance.limit) AI songs for this month. You can make more from \(date(allowance.resetsAt))."
         }
         return "You've used this month's tries. You can try again from \(date(allowance.resetsAt))."
+    }
+
+    // MARK: One free AI song, then HandStrudel+ (2.3, 2.7, 2.8, 15.12)
+
+    /// Next to the entry button's title while a free AI song is left.
+    static func freeBadge(remaining: Int) -> String {
+        remaining == 1 ? "1 free AI song" : "\(remaining) free AI songs"
+    }
+
+    /// The create page's line (in place of the allowance line) while a free AI song is left.
+    static func freeNote(remaining: Int) -> String {
+        if remaining == 1 {
+            return "Your first AI song is free. After that, AI songs come with HandStrudel+."
+        }
+        return "Your next \(remaining) AI songs are free. After that, AI songs come with HandStrudel+."
+    }
+
+    static let plusPageTitle = "AI songs come with HandStrudel+"
+    static let freeUsed = "You've used your free AI song."
+    static let plusBadge = "PLUS"
+    static let plusBadgeLabel = "Needs HandStrudel+"
+
+    /// The HandStrudel+ page's text: the server's `plus_note` when it sent one (with `{limit}`
+    /// replaced), else "HandStrudel+ includes {limit} AI songs a month."
+    static func plusPageNote(_ copy: AISongCopy, limit: Int?) -> String {
+        if let sent = copy.values[AISongCopy.Key.plusNote.rawValue],
+           !sent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return plusNote(copy, limit: limit)
+        }
+        guard let limit else { return "HandStrudel+ includes AI songs every month." }
+        return "HandStrudel+ includes \(limit) AI songs a month."
+    }
+
+    /// The HandStrudel+ page's text under its title: "You've used your free AI song." first when
+    /// the server said the free one is gone.
+    static func plusPageBody(_ copy: AISongCopy, limit: Int?, usedFree: Bool) -> String {
+        let note = plusPageNote(copy, limit: limit)
+        return usedFree ? "\(freeUsed) \(note)" : note
     }
 
     static func plusNote(_ copy: AISongCopy, limit: Int?) -> String {

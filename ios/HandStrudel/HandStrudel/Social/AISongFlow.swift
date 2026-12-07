@@ -65,9 +65,108 @@ enum AISongFlow {
         }
         // 7. Consent.
         if status.consent?.accepted != true { return .consent }
-        // 8. HandStrudel+.
-        if status.requiresPlus && !input.deviceHasPlus { return .plus }
+        // 8. HandStrudel+, unless a free AI song is left (2.7, 15.12).
+        if AISongPlusOffer.decide(status, deviceHasPlus: input.deviceHasPlus).showsPlusPage { return .plus }
         // 9. Create.
         return .create
+    }
+}
+
+/// What HandStrudel+ means for the player right now (docs/ai-songs.md 2.3, 2.7, 2.8, 15.12), as a
+/// pure function of the last status and the device's own purchase state. It decides the label on
+/// the entry button, the line on the create page and whether the HandStrudel+ page comes before
+/// creating. The server decides who may create (8.3); `status.plus_active` is never read here.
+enum AISongPlusOffer: Equatable {
+    /// `requires_plus` is off (or there is no answer yet): nothing about HandStrudel+ is shown.
+    case none
+    /// The device says HandStrudel+: the month's allowance, as before.
+    case member
+    /// A free AI song is left: the entry says so, the create page says it is free, and there is
+    /// no HandStrudel+ page.
+    case free(remaining: Int)
+    /// No free AI song left and no HandStrudel+ on this device: the PLUS capsule and the
+    /// HandStrudel+ page. `usedFree` is true when the server said so (`free_remaining` 0), false
+    /// for an older server that has no free creations.
+    case needsPlus(usedFree: Bool)
+
+    /// What the entry button carries next to its title.
+    enum Badge: Equatable {
+        case free(remaining: Int)
+        case plus
+    }
+
+    /// What to do when `create` answers `PLUS_REQUIRED` (2.7).
+    enum PlusRequiredStep: Equatable {
+        /// The device says no HandStrudel+ (the free AI song was used meanwhile, for example on
+        /// another device): refresh `status` and show the HandStrudel+ page.
+        case plusPage
+        /// The device says HandStrudel+ but the server doesn't know it: "isn't linked yet" with
+        /// a button to the store.
+        case notLinked
+    }
+
+    /// The account line of the create page, the library and a failed job.
+    enum AccountLine: Equatable {
+        case allowance(String)
+        case free(String)
+
+        var text: String {
+            switch self {
+            case .allowance(let text), .free(let text): return text
+            }
+        }
+
+        /// `ai-song-allowance` or `ai-song-free-note`.
+        var identifier: String {
+            switch self {
+            case .allowance: return "ai-song-allowance"
+            case .free: return "ai-song-free-note"
+            }
+        }
+    }
+
+    static func decide(requiresPlus: Bool, freeRemaining: Int, freeRemainingKnown: Bool,
+                       deviceHasPlus: Bool) -> AISongPlusOffer {
+        guard requiresPlus else { return .none }
+        if deviceHasPlus { return .member }
+        if freeRemaining > 0 { return .free(remaining: freeRemaining) }
+        return .needsPlus(usedFree: freeRemainingKnown)
+    }
+
+    static func decide(_ status: AISongStatus?, deviceHasPlus: Bool) -> AISongPlusOffer {
+        guard let status else { return .none }
+        return decide(requiresPlus: status.requiresPlus, freeRemaining: status.freeRemaining,
+                      freeRemainingKnown: status.freeRemainingKnown, deviceHasPlus: deviceHasPlus)
+    }
+
+    static func afterPlusRequired(deviceHasPlus: Bool) -> PlusRequiredStep {
+        deviceHasPlus ? .notLinked : .plusPage
+    }
+
+    var badge: Badge? {
+        switch self {
+        case .none, .member: return nil
+        case .free(let remaining): return .free(remaining: remaining)
+        case .needsPlus: return .plus
+        }
+    }
+
+    var showsPlusPage: Bool {
+        if case .needsPlus = self { return true }
+        return false
+    }
+
+    /// The free note while a free AI song is left, else the allowance line of 2.8: nil without an
+    /// allowance, and on the way to the HandStrudel+ page, where a month's count would mislead.
+    func accountLine(_ allowance: AISongAllowance?,
+                     date: (Date) -> String = AISongText.mediumDate) -> AccountLine? {
+        switch self {
+        case .free(let remaining):
+            return .free(AISongText.freeNote(remaining: remaining))
+        case .needsPlus:
+            return nil
+        case .none, .member:
+            return allowance.map { .allowance(AISongText.allowanceLine($0, date: date)) }
+        }
     }
 }

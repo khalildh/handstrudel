@@ -589,6 +589,185 @@ final class AISongTests: XCTestCase {
         XCTAssertEqual(AISongFlow.next(input(draft(), status: making)), .activeElsewhere(active.id))
     }
 
+    // MARK: 5b. One free AI song, then HandStrudel+ (15.12)
+
+    func testFreeCreationKeysDecodeLeniently() throws {
+        let trial = try status("status_signed_in_free_trial")
+        XCTAssertTrue(trial.available)
+        XCTAssertTrue(trial.requiresPlus)
+        XCTAssertEqual(trial.freeRemaining, 1)
+        XCTAssertTrue(trial.freeRemainingKnown)
+        XCTAssertFalse(trial.plusActive)
+
+        let used = try status("status_signed_in_free_used")
+        XCTAssertEqual(used.freeRemaining, 0)
+        XCTAssertTrue(used.freeRemainingKnown)
+        XCTAssertFalse(used.plusActive)
+
+        let member = try status("status_signed_in_plus_member")
+        XCTAssertEqual(member.freeRemaining, 0)
+        XCTAssertTrue(member.plusActive)
+        XCTAssertEqual(member.allowance?.limit, 5)
+
+        // Missing (an older server): 0 and false, and the answer is still usable.
+        var old = try fixture("status_signed_in_free_trial")
+        old.removeValue(forKey: "free_remaining")
+        old.removeValue(forKey: "plus_active")
+        let older = try XCTUnwrap(AISongStatus.decode(try data(old)))
+        XCTAssertTrue(older.available)
+        XCTAssertEqual(older.freeRemaining, 0)
+        XCTAssertFalse(older.freeRemainingKnown)
+        XCTAssertFalse(older.plusActive)
+
+        // Wrong types, null, negative and fractional numbers read as missing; neighbours keep theirs.
+        let badFree: [Any] = [NSNull(), "1", -1, 1.5, ["n": 1], [1]]
+        for value in badFree {
+            var object = try fixture("status_signed_in_free_trial")
+            object["free_remaining"] = value
+            let decoded = try XCTUnwrap(AISongStatus.decode(try data(object)), "free_remaining \(value)")
+            XCTAssertEqual(decoded.freeRemaining, 0, "free_remaining \(value)")
+            XCTAssertFalse(decoded.freeRemainingKnown, "free_remaining \(value)")
+            XCTAssertTrue(decoded.available, "free_remaining \(value) never fails the answer")
+            XCTAssertTrue(decoded.requiresPlus)
+        }
+        let badPlus: [Any] = [NSNull(), "true", ["a": true], [true]]
+        for value in badPlus {
+            var object = try fixture("status_signed_in_plus_member")
+            object["plus_active"] = value
+            let decoded = try XCTUnwrap(AISongStatus.decode(try data(object)), "plus_active \(value)")
+            XCTAssertFalse(decoded.plusActive, "plus_active \(value)")
+            XCTAssertTrue(decoded.available)
+        }
+        var many = try fixture("status_signed_in_free_trial")
+        many["free_remaining"] = 2
+        XCTAssertEqual(AISongStatus.decode(try data(many))?.freeRemaining, 2)
+
+        // The signed-out answers carry neither key.
+        for key in ["status_signed_out_available", "status_signed_out_unavailable"] {
+            let signedOut = try status(key)
+            XCTAssertEqual(signedOut.freeRemaining, 0)
+            XCTAssertFalse(signedOut.plusActive)
+        }
+    }
+
+    func testPlusOfferDecision() throws {
+        // requires_plus off: nothing about HandStrudel+, whatever else is said.
+        for (free, plus) in [(0, false), (1, false), (0, true), (1, true)] {
+            let offer = AISongPlusOffer.decide(requiresPlus: false, freeRemaining: free, freeRemainingKnown: true,
+                                               deviceHasPlus: plus)
+            XCTAssertEqual(offer, .none)
+            XCTAssertNil(offer.badge)
+            XCTAssertFalse(offer.showsPlusPage)
+        }
+        // A member sees the month's allowance, free creation left or not.
+        XCTAssertEqual(AISongPlusOffer.decide(requiresPlus: true, freeRemaining: 1, freeRemainingKnown: true,
+                                              deviceHasPlus: true), .member)
+        XCTAssertEqual(AISongPlusOffer.decide(requiresPlus: true, freeRemaining: 0, freeRemainingKnown: true,
+                                              deviceHasPlus: true), .member)
+        // Free left: the free label, no HandStrudel+ page.
+        let free = AISongPlusOffer.decide(requiresPlus: true, freeRemaining: 1, freeRemainingKnown: true,
+                                          deviceHasPlus: false)
+        XCTAssertEqual(free, .free(remaining: 1))
+        XCTAssertEqual(free.badge, .free(remaining: 1))
+        XCTAssertFalse(free.showsPlusPage)
+        // Free used: PLUS and the HandStrudel+ page.
+        let used = AISongPlusOffer.decide(requiresPlus: true, freeRemaining: 0, freeRemainingKnown: true,
+                                          deviceHasPlus: false)
+        XCTAssertEqual(used, .needsPlus(usedFree: true))
+        XCTAssertEqual(used.badge, .plus)
+        XCTAssertTrue(used.showsPlusPage)
+        // An older server without the key: the HandStrudel+ page, without "used your free AI song".
+        XCTAssertEqual(AISongPlusOffer.decide(requiresPlus: true, freeRemaining: 0, freeRemainingKnown: false,
+                                              deviceHasPlus: false), .needsPlus(usedFree: false))
+        // No answer yet: nothing.
+        XCTAssertEqual(AISongPlusOffer.decide(nil, deviceHasPlus: false), .none)
+
+        // From the contract fixtures. plus_active never decides anything.
+        XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in_free_trial"), deviceHasPlus: false),
+                       .free(remaining: 1))
+        XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in_free_used"), deviceHasPlus: false),
+                       .needsPlus(usedFree: true))
+        XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in_plus_member"), deviceHasPlus: false),
+                       .needsPlus(usedFree: true), "plus_active is display only")
+        XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in_plus_member"), deviceHasPlus: true), .member)
+        XCTAssertEqual(AISongPlusOffer.decide(try status("status_signed_in"), deviceHasPlus: false), .none)
+
+        // PLUS_REQUIRED from create.
+        XCTAssertEqual(AISongPlusOffer.afterPlusRequired(deviceHasPlus: false), .plusPage)
+        XCTAssertEqual(AISongPlusOffer.afterPlusRequired(deviceHasPlus: true), .notLinked)
+    }
+
+    func testPlusOfferLinesAndCopy() throws {
+        let allowance = AISongAllowance(limit: 5, used: 3, remaining: 2, resetsAt: Self.date("2027-01-01T00:00:00.000Z"))
+        let date: (Date) -> String = { _ in "Jan 1, 2027" }
+        XCTAssertEqual(AISongPlusOffer.member.accountLine(allowance, date: date),
+                       .allowance("2 of 5 AI songs left this month"))
+        XCTAssertEqual(AISongPlusOffer.none.accountLine(allowance, date: date)?.identifier, "ai-song-allowance")
+        XCTAssertNil(AISongPlusOffer.none.accountLine(nil, date: date))
+        let free = try XCTUnwrap(AISongPlusOffer.free(remaining: 1).accountLine(allowance, date: date))
+        XCTAssertEqual(free.text, "Your first AI song is free. After that, AI songs come with HandStrudel+.")
+        XCTAssertEqual(free.identifier, "ai-song-free-note")
+        XCTAssertEqual(AISongPlusOffer.free(remaining: 2).accountLine(nil)?.text,
+                       "Your next 2 AI songs are free. After that, AI songs come with HandStrudel+.")
+        XCTAssertNil(AISongPlusOffer.needsPlus(usedFree: true).accountLine(allowance, date: date))
+
+        XCTAssertEqual(AISongText.freeBadge(remaining: 1), "1 free AI song")
+        XCTAssertEqual(AISongText.freeBadge(remaining: 3), "3 free AI songs")
+
+        // The HandStrudel+ page: the built-in sentence without a server plus_note…
+        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(), limit: 5, usedFree: true),
+                       "You've used your free AI song. HandStrudel+ includes 5 AI songs a month.")
+        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(values: ["plus_note": "  "]), limit: 5, usedFree: false),
+                       "HandStrudel+ includes 5 AI songs a month.")
+        XCTAssertEqual(AISongText.plusPageBody(AISongCopy(), limit: nil, usedFree: false),
+                       "HandStrudel+ includes AI songs every month.")
+        // …and the server's, with {limit} filled in, when it sends one.
+        let used = try status("status_signed_in_free_used")
+        XCTAssertEqual(AISongText.plusPageBody(used.copy, limit: used.allowance?.limit, usedFree: true),
+                       "You've used your free AI song. Make up to 5 AI songs a month, inspired by your takes. A limited number can be made each day. HandStrudel+ also includes camera filters, hand themes and everything in Pro.")
+    }
+
+    func testFlowWithAFreeCreation() throws {
+        let take = draft()
+        // Consent still comes first.
+        XCTAssertEqual(AISongFlow.next(input(take, status: try status("status_signed_in_free_trial"))), .consent)
+        var trial = try status("status_signed_in_free_trial")
+        trial.consent?.accepted = true
+        // A free AI song left: straight to create, no HandStrudel+ page.
+        XCTAssertEqual(AISongFlow.next(input(take, status: trial)), .create)
+        // Used: the HandStrudel+ page, unless the device says HandStrudel+.
+        let used = try status("status_signed_in_free_used")
+        XCTAssertEqual(AISongFlow.next(input(take, status: used)), .plus)
+        XCTAssertEqual(AISongFlow.next(input(take, status: used, plus: true)), .create)
+        let member = try status("status_signed_in_plus_member")
+        XCTAssertEqual(AISongFlow.next(input(take, status: member, plus: true)), .create)
+    }
+
+    @MainActor
+    func testAStaleFreeCreationAnswersPlusRequiredAndTheNextStatusSaysUsed() async throws {
+        let h = try Harness()
+        h.fake.requiresPlus = true
+        h.fake.freeRemaining = 1
+        h.fake.refuseCreateAsPlusRequired = true
+        let stale = h.status
+        XCTAssertEqual(AISongPlusOffer.decide(stale, deviceHasPlus: false), .free(remaining: 1))
+        let outcome = await h.runner.run(h.request(), status: stale)
+        XCTAssertEqual(outcome, .plusRequired)
+        XCTAssertEqual(AISongPlusOffer.afterPlusRequired(deviceHasPlus: false), .plusPage)
+        XCTAssertEqual(AISongPlusOffer.decide(h.status, deviceHasPlus: false), .needsPlus(usedFree: true))
+    }
+
+    @MainActor
+    func testTheFreeCreationIsUsedOnceQueued() async throws {
+        let h = try Harness()
+        h.fake.requiresPlus = true
+        h.fake.freeRemaining = 1
+        let outcome = await h.runner.run(h.request(), status: h.status)
+        guard case .started = outcome else { return XCTFail("\(outcome)") }
+        XCTAssertEqual(h.status.freeRemaining, 0)
+        XCTAssertEqual(AISongPlusOffer.decide(h.status, deviceHasPlus: false), .needsPlus(usedFree: true))
+    }
+
     @MainActor
     func testNothingButStatusIsCalledBeforeAgreeingOrAfterDeclining() async throws {
         let fake = AISongFakeService(consentAccepted: false)
