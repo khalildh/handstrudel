@@ -460,14 +460,17 @@ extension ContentView {
                         .padding(.bottom, 4)
                 }
 
-                // Bottom controls, or the "Make an instrument" panel in their place
-                if showMakeInstrument && canMakeInstrument {
+                // Bottom controls, or the "Make an instrument" panel in their place. In regular width there is
+                // room for both, so the panel sits above the controls and the record button stays in reach.
+                let makingInstrument = showMakeInstrument && canMakeInstrument
+                if makingInstrument {
                     MakeInstrumentPanel(engine: engine, store: storeManager) { showMakeInstrument = false }
                         .stageMaxWidth(layout.isRegular ? 520 : nil)
                         .padding(.horizontal, 12)
                         .padding(.bottom, 12)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
-                } else {
+                }
+                if !makingInstrument || layout.isRegular {
                     bottomControls
                         .stageMaxWidth(layout.isRegular ? stage.barMaxWidth : nil)
                         .padding(.horizontal, 16)
