@@ -2641,8 +2641,12 @@ result shapes, the credits (10 per cover call, two songs each; uploads free), th
 credits, Suno pages are bot-protected). Songs are public on Suno and played in the apps through
 `https://suno.com/embed/<clip id>`.
 
-1. **Deploy** the migration `20261207000000_ai_songs_suno_live.sql` and the functions. Suno
-   stays dark: `enabled = false`, `provider = 'none'`.
+1. **Deploy** every pending migration first, including `20261207000000_ai_songs_suno_live.sql`
+   and `20261207000200_ai_songs_free_trial.sql`, and only then the functions. Suno stays dark:
+   `enabled = false`, `provider = 'none'`. The order matters: `ai-songs` from this tree calls
+   `ai_song_reserve` with `p_plus`, which a database without 20261207000200 does not have (every
+   create would fail), and an older `ai-songs` never passes `p_plus`, so with `requires_plus` on
+   it would refuse HandStrudel+ members who have used their free creation (`PLUS_REQUIRED`).
 2. **Sign in once** (the owner, on their own computer, against the project being connected;
    never by an agent, and never against production before step 5 is wanted):
 
@@ -2668,6 +2672,7 @@ credits, Suno pages are bot-protected). Songs are public on Suno and played in t
    per account (owner decision of 2026-12-07, 15.12), and only once Suno has agreed in writing
    that AI songs may sit behind a paid subscription with a free creation (section 13, step 11):
    `update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;`
+   Run it only after step 1 (the migration, then `ai-songs` from this tree) is live.
 6. **When the sign-in breaks** (`status: "broken"`, `last_error: "invalid_grant"`): Suno AI songs
    close by themselves; run step 2 again.
 7. **When Suno's developer API key arrives**: set the function secret `SUNO_API_KEY` (it wins
@@ -3507,6 +3512,9 @@ function, secret or Suno call was touched.
     update public.ai_song_settings set requires_plus = true, free_creations = 1, monthly_allowance = 5;
     ```
 
+    Run it only after every pending migration (including `20261207000200_ai_songs_free_trial.sql`)
+    and then `ai-songs` from 1.0.3 are deployed (6.8 step 1, 15.12).
+
     Everyone keeps one free AI song for life; after it, HandStrudel+ members make 5 a UTC
     month; the one-time Pro purchase does not count. Without Suno's written yes keep
     `requires_plus = false`: AI songs are then free for everyone within the month's allowance. Update the store forms and, if it mentions the
@@ -3965,9 +3973,21 @@ get 5 AI songs per UTC calendar month. Ships with nothing switched (`requires_pl
   HandStrudel+ ends, `free_creations` 0 and 2, signed-out shapes, testers, `plus_active`,
   replays); concurrency scenario E (six simultaneous requests, one free creation: exactly one
   queued, the next refused `PLUS_REQUIRED`); `api-free-trial_test.ts`; contract cases.
+- **Deploy order**: apply all pending migrations, including
+  `20261207000200_ai_songs_free_trial.sql`, before deploying `ai-songs` (6.8 step 1). A new
+  `ai-songs` against an old database fails every create (no `ai_song_reserve` with `p_plus`); an
+  old `ai-songs` against a new database with `requires_plus` on refuses members who have used
+  their free creation. Run the launch statement only once `ai-songs` from this tree is deployed.
+- **Signed out**: `free_remaining` and `plus_active` are missing from both signed-out answers (and
+  from servers before 20261207000200); the apps read them as 0 and false (4.2).
 - **Owner**: launch with the statement of section 13 step 11 (also 6.8 step 5), only with
-  Suno's written yes. How many free creations were used:
+  Suno's written yes, and only after the deploy order above. How many creations took the free
+  path:
   `select count(*) from public.ai_song_jobs where free_trial and uploaded_at is not null and status in ('queued', 'generating', 'ready');`
+  `free_trial` means "reserved on the free path" (`free_remaining > 0`, so RevenueCat was not
+  asked), not "made by a non-member": a HandStrudel+ member's first AI song also takes the free
+  path and is counted here, and such a member's `plus_active` stays false until a later create
+  looks the membership up. Entitlements are unaffected; only these counts and the display are.
 
 ## Appendix A. `supabase/functions/_shared/ai-songs/contract-v1.json` (exact bytes)
 
