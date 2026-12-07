@@ -16,7 +16,6 @@ object AISongText {
     const val FEATURE = "AI songs"
     const val BUTTON = "Make an AI song"
     const val BUTTON_IN_PROGRESS = "AI song in the making…"
-    const val PLUS_BADGE = "PLUS"
     const val CREATE_TITLE = "Make an AI song"
     const val CREATE_BUTTON = "Make AI song"
     const val STYLE_SECTION = "Style"
@@ -43,8 +42,6 @@ object AISongText {
     const val STATUS_FAILED = "Couldn't check AI songs right now. Check your connection and try again."
     const val CONSENT_SAVE_FAILED = "Couldn't save your choice. Try again."
 
-    const val PLUS_TITLE = "AI songs come with HandStrudel+"
-    const val PLUS_OPEN = "See HandStrudel+"
     const val PLUS_NOT_LINKED = "Your HandStrudel+ membership isn't linked to this account yet. Open HandStrudel+ and tap Restore purchases, then try again."
 
     const val WAITING_TITLE = "Making your AI song"

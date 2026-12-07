@@ -91,6 +91,18 @@ data class AISongStatus(
     val signedIn: Boolean,
     val library: Boolean,
     val requiresPlus: Boolean = true,
+    /**
+     * 4.2 (15.12): the free AI songs this account can still make without HandStrudel+. 0 when
+     * missing, null or not a non-negative integer (a signed-out answer, an older server).
+     */
+    val freeRemaining: Int = 0,
+    /**
+     * Whether the answer carried a usable `free_remaining` (as iOS `freeRemainingKnown`), so the
+     * app can tell "you've used your free AI song" from a server that does not say (2.7).
+     */
+    val freeRemainingKnown: Boolean = false,
+    /** 4.2 (15.12): display only, never gated on (2.7). False when missing or not a boolean. */
+    val plusActive: Boolean = false,
     val consent: AISongConsent? = null,
     val allowance: AISongAllowance? = null,
     val dailyCapacityFull: Boolean = false,
@@ -131,6 +143,9 @@ data class AISongStatus(
                 signedIn = signedIn,
                 library = library,
                 requiresPlus = obj.bool("requires_plus") ?: true,
+                freeRemaining = decodeFreeRemaining(obj) ?: 0,
+                freeRemainingKnown = decodeFreeRemaining(obj) != null,
+                plusActive = obj.bool("plus_active") ?: false,
                 consent = consent,
                 allowance = allowance,
                 dailyCapacityFull = capacity == "full",
@@ -145,6 +160,14 @@ data class AISongStatus(
                 pollSeconds = obj.int("poll_seconds") ?: DEFAULT_POLL_SECONDS,
             )
         }
+
+        /**
+         * `free_remaining` (4.2): a JSON number that is a non-negative integer (1.0 counts as 1),
+         * else null. A string, boolean, fraction, negative number, object or array is null, like
+         * a missing key, and reads as 0. The cases are the shared table
+         * `supabase/functions/_shared/ai-songs/status-lenient-cases.json`, for iOS too.
+         */
+        internal fun decodeFreeRemaining(obj: JsonObject): Int? = obj.int("free_remaining")?.takeIf { it >= 0 }
 
         private fun decodeSource(o: JsonObject): AISongSourceSpec? {
             val format = AISongFormat.of(o.string("format")) ?: return null

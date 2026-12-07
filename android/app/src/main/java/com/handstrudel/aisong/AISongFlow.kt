@@ -61,10 +61,13 @@ object AISongFlow {
         return Step.Sheet(afterConsent(status, hasPlus, consentAccepted = status.consent?.accepted == true))
     }
 
-    /** Steps 7 to 9: consent, then the HandStrudel+ page, then the create page. */
+    /**
+     * Steps 7 to 9: consent, then the HandStrudel+ page, then the create page. The HandStrudel+
+     * page only once the free AI song is used (2.7, [AISongPlusGate]).
+     */
     fun afterConsent(status: AISongStatus, hasPlus: Boolean, consentAccepted: Boolean): Page = when {
         !consentAccepted -> Page.Consent
-        status.requiresPlus && !hasPlus -> Page.Plus
+        AISongPlusGate.showsPlusPage(status, hasPlus) -> Page.Plus
         else -> Page.Create
     }
 }

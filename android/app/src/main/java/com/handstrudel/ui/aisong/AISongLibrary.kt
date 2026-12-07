@@ -63,6 +63,7 @@ internal fun AISongLibraryScreen(onDismiss: () -> Unit) {
     val center = holder.center
     val account = center.accountId.collectAsState().value
     val status by center.status.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val storeRead = holder.services.store.state.collectAsState().value // recompose on purchases
     val changes by AISongLibraryEvents.version.collectAsState()
     val palette = LocalStudioPalette.current
     val scope = rememberCoroutineScope()
@@ -148,11 +149,9 @@ internal fun AISongLibraryScreen(onDismiss: () -> Unit) {
             LazyColumn(Modifier.fillMaxSize().testTag("ai-song-library"), verticalArrangement = Arrangement.spacedBy(0.dp)) {
                 val current = status
                 if (current != null && current.available) {
-                    current.allowance?.let { allowance ->
-                        item {
-                            Text(AISongText.allowanceLine(allowance), color = palette.muted, fontSize = 15.sp,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp).testTag("ai-song-allowance"))
-                        }
+                    item {
+                        AllowanceOrFreeLine(current, hasPlus = holder.services.store.hasPlusFeatures,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp))
                     }
                 }
                 when {

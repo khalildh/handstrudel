@@ -31,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.handstrudel.R
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -51,6 +53,7 @@ import com.handstrudel.aisong.AISongCreateRunner
 import com.handstrudel.aisong.AISongEligibility
 import com.handstrudel.aisong.AISongException
 import com.handstrudel.aisong.AISongFlow
+import com.handstrudel.aisong.AISongPlusGate
 import com.handstrudel.aisong.AISongServices
 import com.handstrudel.aisong.AISongSourceAudio
 import com.handstrudel.aisong.AISongStatus
@@ -79,6 +82,7 @@ import java.util.UUID
  * unless the create rule held when the editor appeared. Owns its sheets: sign-in, the alert and
  * the one flow sheet.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AISongDraftButton(
     draft: RecordingDraft,
@@ -105,7 +109,8 @@ fun AISongDraftButton(
 
     val inProgress = status?.activeJob?.sourceId == draft.id
     @Suppress("UNUSED_VARIABLE") val storeRead = storeState // recompose on purchases
-    val showsPlus = status?.requiresPlus == true && !holder.services.store.hasPlusFeatures
+    // 2.3: "1 free AI song" while one is left, the PLUS capsule once it is used (15.14), as iOS.
+    val badge = AISongPlusGate.badge(status, holder.services.store.hasPlusFeatures)
 
     fun tap() {
         if (tapping != null || outputSeconds == null) return
@@ -144,13 +149,21 @@ fun AISongDraftButton(
             enabled = !busy && outputSeconds != null && tapping == null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("draft-ai-song"),
         ) { ink ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Outlined.AutoAwesome, null, tint = ink, modifier = Modifier.size(20.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(if (inProgress) AISongText.BUTTON_IN_PROGRESS else AISongText.BUTTON, color = ink, fontSize = 17.sp)
-                if (showsPlus) {
+            // The badge wraps under the title when both do not fit (large text), instead of squeezing it.
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.AutoAwesome, null, tint = ink, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
-                    PlusCapsule()
+                    Text(if (inProgress) AISongText.BUTTON_IN_PROGRESS else AISongText.BUTTON, color = ink, fontSize = 17.sp)
+                }
+                when (badge) {
+                    is AISongPlusGate.Badge.Free -> FreeCapsule(badge.remaining, Modifier.align(Alignment.CenterVertically))
+                    AISongPlusGate.Badge.Plus -> PlusCapsule(Modifier.align(Alignment.CenterVertically))
+                    null -> Unit
                 }
             }
         }
@@ -195,6 +208,9 @@ internal fun AISongFlowSheet(
     var running by remember { mutableStateOf(false) }
     val cancel = remember { CancelBox() }
     var privacy by remember { mutableStateOf(false) }
+    // The HandStrudel+ page came from `create` answering PLUS_REQUIRED: it also announces
+    // "You've used your free AI song." (2.7, as iOS).
+    var plusFromCreate by remember { mutableStateOf(false) }
     val title = when (page) {
         is AISongFlow.Page.Create -> AISongText.CREATE_TITLE
         is AISongFlow.Page.Job -> AISongText.FEATURE
@@ -226,7 +242,7 @@ internal fun AISongFlowSheet(
                 }
             }
             is AISongFlow.Page.Consent -> ConsentPage(onNext = { page = it }, onDecline = onDismiss)
-            is AISongFlow.Page.Plus -> PlusPage(onNext = { page = AISongFlow.Page.Create }, onDecline = onDismiss)
+            is AISongFlow.Page.Plus -> PlusPage(fromCreate = plusFromCreate, onNext = { page = AISongFlow.Page.Create }, onDecline = onDismiss)
             is AISongFlow.Page.Create -> if (draft != null && drafts != null) {
                 CreatePage(
                     draft = draft, drafts = drafts, outputSeconds = outputSeconds,
@@ -234,6 +250,7 @@ internal fun AISongFlowSheet(
                     cancel = cancel,
                     onStarted = { page = AISongFlow.Page.Job(it) },
                     onConsent = { page = AISongFlow.Page.Consent },
+                    onPlus = { plusFromCreate = true; page = AISongFlow.Page.Plus },
                     onPrivacy = { privacy = true },
                     onClose = onDismiss,
                 )
@@ -300,9 +317,15 @@ private fun ConsentPage(onNext: (AISongFlow.Page) -> Unit, onDecline: () -> Unit
     }
 }
 
-/** The HandStrudel+ page (2.7), only when `requires_plus` and the device has no Plus. */
+/**
+ * The HandStrudel+ page (2.7), only when `requires_plus`, no free AI song is left and the device
+ * has no HandStrudel+ ([AISongPlusGate.Gate.PlusNeeded]). "You've used your free AI song.
+ * HandStrudel+ includes {limit} AI songs a month." only when the server said so
+ * ([AISongPlusGate.saysFreeUsed]); otherwise `copy.plus_note` alone. [fromCreate]: `create`
+ * answered PLUS_REQUIRED, so entering the page also announces "You've used your free AI song."
+ */
 @Composable
-private fun PlusPage(onNext: () -> Unit, onDecline: () -> Unit) {
+private fun PlusPage(fromCreate: Boolean, onNext: () -> Unit, onDecline: () -> Unit) {
     val holder = AISongServices.current ?: return
     val status by holder.center.status.collectAsState()
     val store by holder.services.store.state.collectAsState()
@@ -315,10 +338,23 @@ private fun PlusPage(onNext: () -> Unit, onDecline: () -> Unit) {
         }
     }
     AISongPage(tag = "ai-song-plus") {
-        Text(AISongText.PLUS_TITLE, color = palette.ink, fontSize = 22.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.semantics { heading() })
-        BodyText((status?.copy ?: com.handstrudel.aisong.AISongCopy()).plusNote(status?.allowance?.limit))
-        StudioActionButton(Modifier.testTag("ai-song-plus-open"), onClick = { storeOpen = true }) { ActionLabel(AISongText.PLUS_OPEN) }
-        TextButton(onClick = onDecline, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        val pageTitle = stringResource(R.string.ai_song_plus_title)
+        val freeUsed = stringResource(R.string.ai_song_free_used)
+        AISongPageTitle(pageTitle, announcement = if (fromCreate) "$pageTitle. $freeUsed" else pageTitle)
+        val plusNote = (status?.copy ?: com.handstrudel.aisong.AISongCopy()).plusNote(status?.allowance?.limit)
+        if (AISongPlusGate.saysFreeUsed(status)) {
+            BodyText(
+                stringResource(R.string.ai_song_plus_free_used, AISongPlusGate.memberLimit(status)),
+                Modifier.testTag("ai-song-plus-free-used"),
+            )
+            SecondaryText(plusNote, Modifier.testTag("ai-song-plus-note"))
+        } else {
+            BodyText(plusNote, Modifier.testTag("ai-song-plus-note"))
+        }
+        StudioActionButton(Modifier.testTag("ai-song-plus-open"), onClick = { storeOpen = true }) {
+            ActionLabel(stringResource(R.string.ai_song_plus_open))
+        }
+        TextButton(onClick = onDecline, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("ai-song-plus-decline")) {
             Text(AISongText.NOT_NOW, color = palette.accent, fontSize = 17.sp)
         }
     }
@@ -336,6 +372,7 @@ private fun CreatePage(
     cancel: CancelBox,
     onStarted: (UUID) -> Unit,
     onConsent: () -> Unit,
+    onPlus: () -> Unit,
     onPrivacy: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -345,6 +382,7 @@ private fun CreatePage(
     val scope = rememberCoroutineScope()
     val palette = LocalStudioPalette.current
     val status by center.status.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val storeRead = holder.services.store.state.collectAsState().value // recompose on purchases
     val current: AISongStatus = status ?: return
     val account = center.accountId.collectAsState().value ?: return
     val style = current.style ?: return
@@ -416,7 +454,12 @@ private fun CreatePage(
                         when (code) {
                             "CONSENT_REQUIRED" -> { center.refresh(); onConsent() }
                             "SIGNED_OUT", "PROFILE_REQUIRED" -> signIn = true
-                            "PLUS_REQUIRED" -> { plusIssue = true; message = AISongText.PLUS_NOT_LINKED }
+                            "PLUS_REQUIRED" -> when (AISongPlusGate.onPlusRequired(holder.services.store.hasPlusFeatures)) {
+                                AISongPlusGate.PlusRequired.NOT_LINKED -> { plusIssue = true; message = AISongText.PLUS_NOT_LINKED }
+                                // The free AI song was used meanwhile (another device): the fresh
+                                // status says so, and the HandStrudel+ page follows (2.7).
+                                AISongPlusGate.PlusRequired.SHOW_PLUS_PAGE -> { center.refresh(); onPlus() }
+                            }
                             else -> message = if (backgrounded && phase == AISongCreateRunner.Phase.PREPARING && outcome.message == AISongText.EXPORT_FAILED) {
                                 AISongText.PREPARING_INTERRUPTED
                             } else {
@@ -511,7 +554,7 @@ private fun CreatePage(
         }
 
         SecondaryText(copy.createNote)
-        current.allowance?.let { SecondaryText(AISongText.allowanceLine(it), Modifier.testTag("ai-song-allowance")) }
+        AllowanceOrFreeLine(current, hasPlus = holder.services.store.hasPlusFeatures)
         SecondaryText(copy.sendNote)
 
         when (phase) {
@@ -531,7 +574,7 @@ private fun CreatePage(
         message?.let { AnnouncedText(it, Modifier.testTag("ai-song-create-message"), error = true) }
         if (plusIssue) {
             IosBorderedButton(onClick = { storeOpen = true }, modifier = Modifier.heightIn(min = 48.dp)) { ink ->
-                Text(AISongText.PLUS_OPEN, color = ink, fontSize = 17.sp)
+                Text(stringResource(R.string.ai_song_plus_open), color = ink, fontSize = 17.sp)
             }
         }
 
